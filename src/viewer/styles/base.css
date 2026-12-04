@@ -279,6 +279,32 @@ dialog.fonts h3 {
   display: block;
 }
 
+/* "Beta" badge next to the logo: the viewer is not yet complete */
+.beta-badge {
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--warning);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  line-height: 1.4;
+  cursor: help;
+  user-select: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .beta-badge {
+    color: #1d1300;
+  }
+}
+
+:root[data-theme="dark"] .beta-badge {
+  color: #1d1300;
+}
+
 .topbar .spacer {
   flex: 1;
 }

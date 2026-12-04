@@ -6,6 +6,8 @@
   },
   "messages": {
     "app.title": "neoPCL Viewer",
+    "app.beta": "Bèta",
+    "app.betaHint": "Bètaversie: de weergave kan nog afwijken van de printer. Meld problemen alstublieft.",
     "toolbar.open": "Openen",
     "toolbar.openTitle": "PCL-bestanden openen",
     "toolbar.job": "Geopende taak",

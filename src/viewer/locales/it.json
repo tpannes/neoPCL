@@ -6,6 +6,8 @@
   },
   "messages": {
     "app.title": "Visualizzatore neoPCL",
+    "app.beta": "Beta",
+    "app.betaHint": "Versione beta: la visualizzazione può ancora differire dalla stampante. Segnalate i problemi.",
     "toolbar.open": "Apri",
     "toolbar.openTitle": "Apri file PCL",
     "toolbar.job": "Lavoro aperto",

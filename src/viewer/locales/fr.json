@@ -6,6 +6,8 @@
   },
   "messages": {
     "app.title": "Visionneuse neoPCL",
+    "app.beta": "Bêta",
+    "app.betaHint": "Version bêta : le rendu peut encore différer de l’imprimante. Merci de signaler les problèmes.",
     "toolbar.open": "Ouvrir",
     "toolbar.openTitle": "Ouvrir des fichiers PCL",
     "toolbar.job": "Travail ouvert",

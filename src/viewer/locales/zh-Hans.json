@@ -6,6 +6,8 @@
   },
   "messages": {
     "app.title": "neoPCL 查看器",
+    "app.beta": "Beta",
+    "app.betaHint": "测试版：显示效果可能仍与打印机不同。请报告问题。",
     "toolbar.open": "打开",
     "toolbar.openTitle": "打开 PCL 文件",
     "toolbar.job": "已打开的作业",

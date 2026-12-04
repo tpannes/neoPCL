@@ -6,6 +6,8 @@
   },
   "messages": {
     "app.title": "neoPCL ビューアー",
+    "app.beta": "Beta",
+    "app.betaHint": "ベータ版：表示がプリンターと異なる場合があります。問題があればご報告ください。",
     "toolbar.open": "開く",
     "toolbar.openTitle": "PCL ファイルを開く",
     "toolbar.job": "開いているジョブ",
