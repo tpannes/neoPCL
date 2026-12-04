@@ -8,6 +8,7 @@ Graphics used by the viewer interface (not by PCL jobs).
 - `icons/neopcl-favicon.svg`: the favicon (the mark on a rounded square).
 - `icons/neopcl-app-icon.svg`: the app icon (1024 × 1024, mark and "neoPCL"), for an installed
   app or a store listing.
+- `flags/`: the flags of the language menu (taken over from neoAFP, see `flags/SOURCE.md`).
 
 Files are loaded from this folder only, never from other sites. Third-party graphics need a
 license that allows redistribution; note their source and license in a `SOURCE.md` next to

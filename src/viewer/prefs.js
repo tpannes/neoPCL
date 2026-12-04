@@ -11,7 +11,6 @@ export const DEFAULT_PREFS = Object.freeze({
   language: null, // null = follow the browser language
   theme: null, // 'light' or 'dark'; null = follow the system setting (theme.js)
   pageView: 'auto', // 'auto' = sheets as the job's duplex setting says, 'simplex' = one page after another
-  smoothing: 'smooth', // 'smooth' or 'exact' device dots when enlarged (FR-020)
   showThumbnails: true,
   showDetails: true,
   encodings: {}, // font name -> code page chosen by the user (FR-072)
@@ -21,7 +20,7 @@ export const DEFAULT_PREFS = Object.freeze({
 /**
  * Reads the stored preferences.
  * @returns {{language: string|null, theme: 'light'|'dark'|null, pageView: 'auto'|'simplex',
- *   smoothing: 'smooth'|'exact', showThumbnails: boolean, showDetails: boolean,
+ *   showThumbnails: boolean, showDetails: boolean,
  *   encodings: Record<string,string>, logSeverities: ('error'|'warning'|'info')[],
  *   hexCodePage: string}} Preferences,
  *   with defaults for anything missing or invalid.
@@ -37,7 +36,6 @@ export function loadPrefs() {
     language: typeof stored.language === 'string' ? stored.language : DEFAULT_PREFS.language,
     theme: stored.theme === 'light' || stored.theme === 'dark' ? stored.theme : null,
     pageView: stored.pageView === 'simplex' ? 'simplex' : 'auto',
-    smoothing: stored.smoothing === 'exact' ? 'exact' : 'smooth',
     showThumbnails: stored.showThumbnails !== false,
     showDetails: stored.showDetails !== false,
     encodings: stored.encodings && typeof stored.encodings === 'object' ? { ...stored.encodings } : {},

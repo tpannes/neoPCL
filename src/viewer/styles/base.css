@@ -252,31 +252,34 @@ dialog.fonts h3 {
   margin-right: 8px;
 }
 
+/* Same height as the neoAFP logo (both SVGs have the same viewBox height). */
 .brand img {
-  height: 26px;
+  height: 36px;
+  width: auto;
   display: block;
 }
 
-.brand .logo-dark {
-  display: none;
+/* Light and dark logo (app-shell.js logo()): the one matching the theme in effect is shown. */
+.logo-dark {
+  display: none !important;
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .brand .logo-light {
-    display: none;
+  :root:not([data-theme="light"]) .logo-light {
+    display: none !important;
   }
 
-  :root:not([data-theme="light"]) .brand .logo-dark {
-    display: block;
+  :root:not([data-theme="light"]) .logo-dark {
+    display: block !important;
   }
 }
 
-:root[data-theme="dark"] .brand .logo-light {
-  display: none;
+:root[data-theme="dark"] .logo-light {
+  display: none !important;
 }
 
-:root[data-theme="dark"] .brand .logo-dark {
-  display: block;
+:root[data-theme="dark"] .logo-dark {
+  display: block !important;
 }
 
 /* "Beta" badge next to the logo: the viewer is not yet complete */
@@ -382,6 +385,18 @@ dialog.fonts h3 {
   width: 32px;
   padding: 0;
   justify-content: center;
+}
+
+/* Line icons drawn with the text color (same style as neoAFP) */
+.ico {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .input,
@@ -492,10 +507,17 @@ dialog.fonts h3 {
   margin-top: 24px;
 }
 
-.welcome img.app-icon {
-  width: 72px;
-  height: 72px;
-  margin-bottom: 12px;
+/* The large written-out logo, as on the neoAFP start screen (about 88px high, narrower on phones). */
+.welcome .welcome-logo {
+  display: block;
+  width: min(315px, 100%);
+  margin: 0 auto 16px;
+}
+
+.welcome .welcome-logo img {
+  display: block;
+  width: 100%;
+  height: auto;
 }
 
 /* ---------------------------------------------------------------- thumbnails */
@@ -570,7 +592,8 @@ dialog.fonts h3 {
   height: 100%;
 }
 
-.page.exact canvas {
+/* Enlarged pages show the printer's device dots sharply (FR-020). */
+.page canvas {
   image-rendering: pixelated;
 }
 
@@ -1097,4 +1120,97 @@ dialog .actions {
   .inspector .detail-pane.open {
     display: block;
   }
+}
+
+/* ---------------------------------------------------------------- language menu with flags */
+
+language-menu {
+  position: relative;
+  display: inline-block;
+  flex: none;
+}
+
+language-menu[hidden] {
+  display: none;
+}
+
+.topbar:has(.language-list:not([hidden])) {
+  z-index: 50;
+}
+
+.language-button,
+.language-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.language-button {
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.language-button:hover {
+  background: var(--surface-alt);
+}
+
+.language-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.language-button .caret {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.flag {
+  display: inline-block;
+  width: 20px;
+  height: 14px;
+  flex: none;
+  object-fit: cover;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.15);
+}
+
+span.flag {
+  box-shadow: none;
+}
+
+.language-list {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  min-width: 100%;
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  white-space: nowrap;
+}
+
+.language-list[hidden] {
+  display: none;
+}
+
+.language-list li {
+  padding: 4px 12px;
+  cursor: default;
+}
+
+.language-list li.active {
+  background: var(--selection);
+}
+
+.language-list li[aria-selected="true"] {
+  font-weight: 600;
 }

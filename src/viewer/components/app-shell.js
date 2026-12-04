@@ -1,6 +1,6 @@
 /**
  * <neopcl-app>: the viewer's frame. Top bar (logo, Open, open jobs, page navigation, zoom,
- * device dots, sheets, trace, commands, export, theme, language), the main area (thumbnails,
+ * sheets, trace, commands, export, theme, language), the main area (thumbnails,
  * page view or command inspector, Details panel), the Log Viewer and the status bar with
  * indexing progress, problem counts and the version.
  *
@@ -23,6 +23,42 @@ import { listUserFonts, toLibraryFonts } from '../font-store.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
 import { storedTheme, nextTheme, setTheme } from '../theme.js';
 import { VERSION } from '../../version.js';
+import './language-menu.js';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/** Line icons on a 24 × 24 grid, same drawings as in neoAFP (icons.js there). */
+const ICONS = {
+  // crosshair in a circle: pick an element on the page
+  inspect: '<circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="1"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>',
+  // arrow down onto a line: export (download)
+  download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+};
+
+/**
+ * Creates a line icon drawn with the text color.
+ * @param {keyof ICONS} name Icon name.
+ * @returns {SVGSVGElement} Icon (decorative; the button's tooltip names it).
+ */
+function icon(name) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'ico');
+  svg.innerHTML = ICONS[name];
+  return svg;
+}
+
+/**
+ * The written-out neoPCL logo: one image per theme; CSS shows the one that fits the theme in effect.
+ * @returns {HTMLImageElement[]} Light and dark logo.
+ */
+function logo() {
+  return [
+    el('img', { className: 'logo-light', attrs: { src: 'src/viewer/assets/logos/neopcl-logo.svg', alt: 'neoPCL' } }),
+    el('img', { className: 'logo-dark', attrs: { src: 'src/viewer/assets/logos/neopcl-logo-dark.svg', alt: 'neoPCL' } }),
+  ];
+}
 
 /**
  * The application frame.
@@ -51,10 +87,11 @@ export class AppShell extends HTMLElement {
         this.thumbs.invalidate();
       }
     });
-    client.on('error', ({ message }) => this.#status(t('error.workerFailed', { message })));
+    client.on('error', ({ message }) => this.#status(() => t('error.workerFailed', { message })));
     onLanguageChange(() => {
       this.details.refresh();
       if (!this.log.element.hidden) this.log.toggle(true);
+      this.#status(this.statusText.source);
       this.#updateStatus();
       this.#updateThemeButton();
       this.pageOf.textContent = t('toolbar.pageOf', { count: this.#job()?.pages.length ?? 0 });
@@ -69,10 +106,7 @@ export class AppShell extends HTMLElement {
    * @returns {void}
    */
   #build() {
-    const brand = el('span', { className: 'brand' },
-      el('img', { className: 'logo-light', attrs: { src: 'src/viewer/assets/logos/neopcl-logo.svg', alt: 'neoPCL' } }),
-      el('img', { className: 'logo-dark', attrs: { src: 'src/viewer/assets/logos/neopcl-logo-dark.svg', alt: 'neoPCL' } }),
-      el('span', { className: 'beta-badge', i18n: 'app.beta', title: 'app.betaHint' }));
+    const brand = el('span', { className: 'brand' }, ...logo(), el('span', { className: 'beta-badge', i18n: 'app.beta', title: 'app.betaHint' }));
     const openBtn = el('button', { className: 'btn primary', i18n: 'toolbar.open', title: 'toolbar.openTitle', attrs: { type: 'button' }, on: { click: () => pickFiles((f) => this.openFiles(f)) } });
     this.jobSelect = el('select', { className: 'select', title: 'toolbar.job', attrs: { hidden: '' }, on: { change: () => this.showJob(Number(this.jobSelect.value)) } });
 
@@ -86,13 +120,14 @@ export class AppShell extends HTMLElement {
     this.zoomSelect = el('select', { className: 'select', on: { change: () => this.#setZoom(this.zoomSelect.value) } });
     const zoomOut = el('button', { className: 'btn icon', text: '−', title: 'toolbar.zoomOut', attrs: { type: 'button' }, on: { click: () => this.#stepZoom(-1) } });
     const zoomIn = el('button', { className: 'btn icon', text: '+', title: 'toolbar.zoomIn', attrs: { type: 'button' }, on: { click: () => this.#stepZoom(1) } });
-    this.exactBtn = el('button', { className: 'btn', i18n: 'toolbar.exact', title: 'toolbar.exactTitle', attrs: { type: 'button', 'aria-pressed': String(this.prefs.smoothing === 'exact') }, on: { click: () => this.#toggleExact() } });
     this.sheetBtn = el('button', { className: 'btn', i18n: 'toolbar.sheets', title: 'toolbar.sheetsTitle', attrs: { type: 'button', 'aria-pressed': String(this.prefs.pageView !== 'simplex') }, on: { click: () => this.#toggleSheets() } });
-    this.zoomGroup = el('span', { className: 'group' }, zoomOut, this.zoomSelect, zoomIn, this.exactBtn, this.sheetBtn);
+    this.zoomGroup = el('span', { className: 'group' }, zoomOut, this.zoomSelect, zoomIn, this.sheetBtn);
 
-    this.pickBtn = el('button', { className: 'btn', i18n: 'toolbar.pick', title: 'toolbar.pickTitle', attrs: { type: 'button', 'aria-pressed': 'false' }, on: { click: () => this.#togglePick() } });
+    this.pickBtn = el('button', { className: 'btn icon', title: 'toolbar.pickTitle', attrs: { type: 'button', 'aria-pressed': 'false' }, on: { click: () => this.#togglePick() } });
+    this.pickBtn.append(icon('inspect'));
     this.inspectorBtn = el('button', { className: 'btn', i18n: 'toolbar.inspector', title: 'toolbar.inspectorTitle', attrs: { type: 'button', 'aria-pressed': 'false' }, on: { click: () => this.toggleInspector() } });
-    this.exportBtn = el('button', { className: 'btn', i18n: 'toolbar.export', attrs: { type: 'button' }, on: { click: () => this.exportDialog.open(this.jobId, this.#job(), this.pageView.current) } });
+    this.exportBtn = el('button', { className: 'btn icon', title: 'toolbar.export', attrs: { type: 'button' }, on: { click: () => this.exportDialog.open(this.jobId, this.#job(), this.pageView.current) } });
+    this.exportBtn.append(icon('download'));
     this.fontsBtn = el('button', { className: 'btn', i18n: 'toolbar.fonts', title: 'toolbar.fontsTitle', attrs: { type: 'button' }, on: { click: () => this.fontsDialog.open(this.jobId) } });
     this.jobGroup = el('span', { className: 'group' }, this.pickBtn, this.inspectorBtn, this.fontsBtn, this.exportBtn);
     this.search = new PageSearch(this.client, {
@@ -101,11 +136,12 @@ export class AppShell extends HTMLElement {
     });
 
     this.themeBtn = el('button', { className: 'btn icon', attrs: { type: 'button' }, on: { click: () => { setTheme(nextTheme()); this.#updateThemeButton(); } } });
-    this.langSelect = el('select', { className: 'select', title: 'toolbar.language', on: { change: () => setLanguage(this.langSelect.value) } });
+    this.languageMenu = el('language-menu');
+    this.languageMenu.addEventListener('change', (e) => setLanguage(e.detail.tag));
 
     const bar = el('header', { className: 'topbar', attrs: { role: 'toolbar' } },
       brand, openBtn, this.jobSelect, el('span', { className: 'sep' }), this.navGroup, el('span', { className: 'sep' }),
-      this.zoomGroup, el('span', { className: 'sep' }), this.jobGroup, el('span', { className: 'sep' }), this.search.element, el('span', { className: 'spacer' }), this.themeBtn, this.langSelect);
+      this.zoomGroup, el('span', { className: 'sep' }), this.jobGroup, el('span', { className: 'sep' }), this.search.element, el('span', { className: 'spacer' }), this.themeBtn, this.languageMenu);
 
     // main area
     this.welcome = this.#buildWelcome();
@@ -114,7 +150,6 @@ export class AppShell extends HTMLElement {
       onPageChange: (n) => this.#onPageChange(n),
       onPick: (n, hit) => this.#onPick(n, hit),
     });
-    this.pageView.setExact(this.prefs.smoothing === 'exact');
     this.pageView.sheetMode = this.prefs.pageView !== 'simplex';
     this.details = new DetailsPanel(this.client, {
       onShowLog: () => this.log.toggle(true), onShowFonts: () => this.fontsDialog.open(this.jobId), onEncodingChange: () => this.search.refresh(),
@@ -147,7 +182,7 @@ export class AppShell extends HTMLElement {
     this.#fillZoom();
     this.#setJobControls(false);
     this.#updateThemeButton();
-    this.#status(t('status.ready'));
+    this.#status(() => t('status.ready'));
   }
 
   /**
@@ -156,7 +191,7 @@ export class AppShell extends HTMLElement {
    */
   #buildWelcome() {
     const drop = el('div', { className: 'drop' },
-      el('img', { className: 'app-icon', attrs: { src: 'src/viewer/assets/icons/neopcl-app-icon.svg', alt: '' } }),
+      el('span', { className: 'welcome-logo' }, ...logo()),
       el('h1', { i18n: 'welcome.title' }),
       el('p', { i18n: 'welcome.text' }),
       el('button', { className: 'btn primary', i18n: 'welcome.open', attrs: { type: 'button' }, on: { click: () => pickFiles((f) => this.openFiles(f)) } }),
@@ -170,9 +205,8 @@ export class AppShell extends HTMLElement {
    */
   async #fillLanguages() {
     const langs = await availableLanguages();
-    this.langSelect.replaceChildren(...langs.map((l) => el('option', { attrs: { value: l.tag }, text: l.name })));
-    this.langSelect.value = currentLanguage();
-    this.langSelect.hidden = langs.length < 2;
+    this.languageMenu.setLanguages(langs, currentLanguage());
+    this.languageMenu.hidden = langs.length < 2;
   }
 
   /**
@@ -237,7 +271,7 @@ export class AppShell extends HTMLElement {
           this.showJob(jobId);
         }
       } catch (error) {
-        this.#status(t('error.open', { name: file.name, message: error.message }));
+        this.#status(() => t('error.open', { name: file.name, message: error.message }));
       }
     }
     this.jobSelect.hidden = this.jobs.size < 2;
@@ -455,12 +489,15 @@ export class AppShell extends HTMLElement {
   }
 
   /**
-   * Sets the status text.
-   * @param {string} text Text.
+   * Sets the status text. A function is called again when the interface language changes, so
+   * a status without a job ("Ready", an error) is translated too.
+   * @param {string|(() => string)} text Text, or a function returning the translated text.
    * @returns {void}
    */
   #status(text) {
-    this.statusText.textContent = text;
+    const source = typeof text === 'function' ? text : () => text;
+    this.statusText.source = source;
+    this.statusText.textContent = source();
   }
 
   // ---------------------------------------------------------------- navigation and view
@@ -512,17 +549,6 @@ export class AppShell extends HTMLElement {
     if (!z) return;
     this.zoomSelect.value = String(z);
     this.pageView.setZoom(z);
-  }
-
-  /**
-   * Switches between smoothed and exact device dots (FR-020).
-   * @returns {void}
-   */
-  #toggleExact() {
-    const on = this.exactBtn.getAttribute('aria-pressed') !== 'true';
-    this.exactBtn.setAttribute('aria-pressed', String(on));
-    this.pageView.setExact(on);
-    savePrefs({ smoothing: on ? 'exact' : 'smooth' });
   }
 
   /**

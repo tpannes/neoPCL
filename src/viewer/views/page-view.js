@@ -3,8 +3,7 @@
  * lazily by the worker when they come near the visible area (FR-018, FR-019, FR-020).
  *
  * Zoom is kept as CSS pixels per device dot. The worker draws at most one output pixel per
- * device dot; larger views are enlarged by the browser, smoothed or with sharp device dots
- * ("exact", FR-020).
+ * device dot; larger views are enlarged by the browser with sharp device dots (FR-020).
  */
 
 import { el } from '../dom.js';
@@ -34,7 +33,6 @@ export class PageView {
     this.sheetMode = true;
     this.zoomMode = 'fit-width';
     this.z = CSS_DPI / 600;
-    this.exact = false;
     this.pick = false;
     this.deviceDpi = 600;
     /** @type {Map<number, {box: HTMLElement, canvas: HTMLCanvasElement|null, scale: number, pending: any, visible: boolean}>} */
@@ -122,16 +120,6 @@ export class PageView {
    */
   get zoomPercent() {
     return (this.z * this.deviceDpi * 100) / CSS_DPI;
-  }
-
-  /**
-   * Shows device dots sharply (true) or smoothed (false) when enlarged.
-   * @param {boolean} exact Exact dots.
-   * @returns {void}
-   */
-  setExact(exact) {
-    this.exact = exact;
-    for (const b of this.boxes.values()) b.box.classList.toggle('exact', exact);
   }
 
   /**
@@ -312,7 +300,7 @@ export class PageView {
       const p = this.#page(n);
       if (!p) continue;
       const box = el('div', {
-        className: `page${this.exact ? ' exact' : ''}`,
+        className: 'page',
         attrs: { style: `width:${p.widthDots * this.z}px;height:${p.heightDots * this.z}px`, 'data-page': String(n) },
       });
       box.append(el('span', { className: 'label', text: t('page.label', { page: n }) }));
