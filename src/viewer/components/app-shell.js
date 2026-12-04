@@ -85,7 +85,20 @@ export class AppShell extends HTMLElement {
    */
   #build() {
     const brand = el('span', { className: 'brand' }, ...logo(), el('span', { className: 'beta-badge', i18n: 'app.beta', title: 'app.betaHint' }));
-    const openBtn = el('button', { className: 'btn primary', i18n: 'toolbar.open', title: 'toolbar.openTitle', attrs: { type: 'button' }, on: { click: () => pickFiles((f) => this.openFiles(f)) } });
+    // top bar as in neoAFP: logo, the views (Pages, Commands) and Fonts, the job dropdown; on the
+    // right Open, language and theme. Everything about the pages is in the page toolbar below.
+    const openBtn = el('button', { className: 'btn', title: 'toolbar.openTitle', attrs: { type: 'button' }, on: { click: () => pickFiles((f) => this.openFiles(f)) } });
+    openBtn.append(icon('open'), el('span', { i18n: 'toolbar.open' }));
+    const viewButton = (iconName, key, titleKey, onClick) => {
+      const b = el('button', { className: 'view-tab', title: titleKey, attrs: { type: 'button' }, on: { click: onClick } });
+      b.append(icon(iconName), el('span', { i18n: key }));
+      return b;
+    };
+    this.pagesTab = viewButton('pages', 'toolbar.pages', 'toolbar.pagesTitle', () => this.toggleInspector(false));
+    this.inspectorBtn = viewButton('table', 'toolbar.inspector', 'toolbar.inspectorTitle', () => this.toggleInspector(true));
+    this.fontsBtn = viewButton('font', 'toolbar.fonts', 'toolbar.fontsTitle', () => this.fontsDialog.open(this.jobId));
+    this.fontsBtn.setAttribute('aria-haspopup', 'dialog');
+    const views = el('span', { className: 'segmented views', attrs: { role: 'group', 'aria-label': t('toolbar.views'), 'data-i18n-attr': 'aria-label:toolbar.views' } }, this.pagesTab, this.inspectorBtn, this.fontsBtn);
     this.jobSelect = el('select', { className: 'select', title: 'toolbar.job', attrs: { hidden: '' }, on: { change: () => this.showJob(Number(this.jobSelect.value)) } });
 
     // page navigation and zoom, built like the view toolbar of neoAFP (page-nav.js there)
@@ -108,15 +121,12 @@ export class AppShell extends HTMLElement {
     this.simplexBtn = toolButton('page', 'toolbar.viewSimplex', () => this.#setPageLayout('simplex'));
     this.duplexBtn = toolButton('sheetSides', 'toolbar.viewDuplex', () => this.#setPageLayout('auto'));
     this.layoutGroup = el('span', { className: 'segmented', attrs: { role: 'group', 'aria-label': t('toolbar.viewLayout'), 'data-i18n-attr': 'aria-label:toolbar.viewLayout' } }, this.simplexBtn, this.duplexBtn);
-    this.zoomGroup = el('span', { className: 'group zoom-group' }, this.fitPageBtn, this.fitWidthBtn, this.actualBtn, zoomOut, this.zoomSelect, zoomIn, this.layoutGroup);
+    this.zoomGroup = el('span', { className: 'group zoom-group' }, this.fitPageBtn, this.fitWidthBtn, this.actualBtn, zoomOut, this.zoomSelect, zoomIn);
 
-    this.pickBtn = el('button', { className: 'btn icon', title: 'toolbar.pickTitle', attrs: { type: 'button', 'aria-pressed': 'false' }, on: { click: () => this.#togglePick() } });
-    this.pickBtn.append(icon('inspect'));
-    this.inspectorBtn = el('button', { className: 'btn', i18n: 'toolbar.inspector', title: 'toolbar.inspectorTitle', attrs: { type: 'button', 'aria-pressed': 'false' }, on: { click: () => this.toggleInspector() } });
-    this.exportBtn = el('button', { className: 'btn icon', title: 'toolbar.export', attrs: { type: 'button' }, on: { click: () => this.exportDialog.open(this.jobId, this.#job(), this.pageView.current) } });
-    this.exportBtn.append(icon('download'));
-    this.fontsBtn = el('button', { className: 'btn', i18n: 'toolbar.fonts', title: 'toolbar.fontsTitle', attrs: { type: 'button' }, on: { click: () => this.fontsDialog.open(this.jobId) } });
-    this.jobGroup = el('span', { className: 'group' }, this.pickBtn, this.inspectorBtn, this.fontsBtn, this.exportBtn);
+    this.pickBtn = toolButton('inspect', 'toolbar.pickTitle', () => this.#togglePick());
+    this.pickBtn.setAttribute('aria-pressed', 'false');
+    this.exportBtn = toolButton('download', 'toolbar.export', () => this.exportDialog.open(this.jobId, this.#job(), this.pageView.current));
+    const switches = el('span', { className: 'group' }, this.layoutGroup, this.pickBtn);
     this.search = new PageSearch(this.client, {
       currentPage: () => this.pageView.current,
       onHits: (hits, position, reveal) => this.#onSearchHits(hits, position, reveal),
@@ -127,8 +137,10 @@ export class AppShell extends HTMLElement {
     this.languageMenu.addEventListener('change', (e) => setLanguage(e.detail.tag));
 
     const bar = el('header', { className: 'topbar', attrs: { role: 'toolbar' } },
-      brand, openBtn, this.jobSelect, el('span', { className: 'sep' }), this.navGroup, el('span', { className: 'sep' }),
-      this.zoomGroup, el('span', { className: 'sep' }), this.jobGroup, el('span', { className: 'sep' }), this.search.element, el('span', { className: 'spacer' }), this.languageMenu, this.themeBtn);
+      brand, views, this.jobSelect, el('span', { className: 'spacer' }), openBtn, this.languageMenu, this.themeBtn);
+    // the page toolbar above the page view (neoAFP's viewer-toolbar)
+    this.pageBar = el('div', { className: 'pagebar', attrs: { role: 'toolbar', 'aria-label': t('toolbar.pages'), 'data-i18n-attr': 'aria-label:toolbar.pages' } },
+      this.navGroup, this.zoomGroup, switches, el('span', { className: 'group search-group' }, this.search.element, this.exportBtn));
 
     // main area
     this.welcome = this.#buildWelcome();
@@ -162,7 +174,7 @@ export class AppShell extends HTMLElement {
     const hideDetails = toolButton('collapseRight', 'panel.hideDetails', () => this.#showPanel('details', false));
     hideDetails.classList.add('panel-collapse');
     this.details.element.querySelector('.tabs').append(hideDetails);
-    this.main = el('main', { className: 'main' }, this.thumbs.element, this.thumbsRail, this.pageView.element, this.rejected, this.details.element, this.detailsRail, this.inspector.element);
+    this.main = el('main', { className: 'main' }, this.thumbs.element, this.thumbsRail, this.pageBar, this.pageView.element, this.rejected, this.details.element, this.detailsRail, this.inspector.element);
     this.log = new LogViewer((offset) => this.#openAtOffset(offset), (n) => this.goTo(n, true));
     this.exportDialog = new ExportDialog(this.client);
     this.fontsDialog = new FontsDialog(this.client, () => this.#applyUserFonts());
@@ -254,11 +266,24 @@ export class AppShell extends HTMLElement {
    */
   #setJobControls(on) {
     if (!on) this.banner.hidden = true;
-    this.navGroup.hidden = !on;
-    this.zoomGroup.hidden = !on;
-    this.jobGroup.hidden = !on;
-    this.search.element.hidden = !on;
-    for (const sep of this.querySelectorAll('.topbar .sep')) sep.hidden = !on;
+    this.#updateBars();
+  }
+
+  /**
+   * Shows the state of the views in the top bar and the page toolbar: Commands and Fonts need a
+   * job; the page toolbar is shown with the pages only (not for the command inspector or a job
+   * in another language).
+   * @returns {void}
+   */
+  #updateBars() {
+    const job = this.#job();
+    const rejected = job?.summary?.state === 'rejected';
+    const inspector = !this.inspector.element.hidden;
+    this.pageBar.hidden = !job || rejected || inspector;
+    this.inspectorBtn.disabled = !job || rejected;
+    this.fontsBtn.disabled = !job;
+    this.pagesTab.setAttribute('aria-pressed', String(!inspector));
+    this.inspectorBtn.setAttribute('aria-pressed', String(inspector));
   }
 
   /**
@@ -468,12 +493,8 @@ export class AppShell extends HTMLElement {
       this.rejectedText.dataset.i18n = key;
       this.rejectedText.dataset.i18nParams = JSON.stringify({ name: job.name, language: name });
       this.rejectedText.textContent = t(key, { name: job.name, language: name });
-      this.navGroup.hidden = true;
-      this.zoomGroup.hidden = true;
-      this.jobGroup.hidden = true;
-      this.search.element.hidden = true;
-      for (const sep of this.querySelectorAll('.topbar .sep')) sep.hidden = true;
     }
+    this.#updateBars();
   }
 
   /**
@@ -670,7 +691,7 @@ export class AppShell extends HTMLElement {
     this.inspector.element.hidden = !show;
     this.pageView.element.hidden = show;
     this.#updatePanels();
-    this.inspectorBtn.setAttribute('aria-pressed', String(show));
+    this.#updateBars();
     if (show && !this.inspector.loaded) {
       this.inspector.loaded = true;
       await this.inspector.setJob(this.jobId);

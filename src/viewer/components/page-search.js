@@ -8,6 +8,7 @@
 
 import { el } from '../dom.js';
 import { t, onLanguageChange } from '../i18n/i18n.js';
+import { icon, toolButton } from '../icons.js';
 
 /** Delay after typing before the search runs. */
 const DEBOUNCE_MS = 250;
@@ -30,10 +31,12 @@ export class PageSearch {
     this.unsearchable = [];
     this.busy = false;
     this.seq = 0;
-    this.input = el('input', { className: 'input search', title: 'search.placeholder', attrs: { type: 'search', placeholder: t('search.placeholder'), 'data-i18n-attr': 'placeholder:search.placeholder,title:search.placeholder,aria-label:search.placeholder' } });
+    this.input = el('input', { title: 'search.placeholder', attrs: { type: 'search', placeholder: t('search.placeholder'), 'data-i18n-attr': 'placeholder:search.placeholder,title:search.placeholder,aria-label:search.placeholder' } });
     this.count = el('span', { className: 'search-count muted', attrs: { 'aria-live': 'polite' } });
-    this.prev = el('button', { className: 'btn icon', text: '↑', title: 'search.previous', attrs: { type: 'button', disabled: '' }, on: { click: () => this.step(-1) } });
-    this.next = el('button', { className: 'btn icon', text: '↓', title: 'search.next', attrs: { type: 'button', disabled: '' }, on: { click: () => this.step(1) } });
+    // previous and next hit with neoAFP's chevrons, right next to the box
+    this.prev = toolButton('up', 'search.previous', () => this.step(-1));
+    this.next = toolButton('down', 'search.next', () => this.step(1));
+    this.prev.disabled = this.next.disabled = true;
     let timer = null;
     this.input.addEventListener('input', () => {
       clearTimeout(timer);
@@ -51,7 +54,8 @@ export class PageSearch {
       if (this.query !== this.input.value.trim()) this.run();
       else this.step(e.shiftKey ? -1 : 1);
     });
-    this.element = el('span', { className: 'group page-search', attrs: { role: 'search' } }, this.input, this.count, this.prev, this.next);
+    const box = el('span', { className: 'search-box' }, icon('search'), this.input);
+    this.element = el('span', { className: 'page-search', attrs: { role: 'search' } }, box, this.prev, this.next, this.count);
     onLanguageChange(() => this.#showCount());
     this.#showCount();
   }

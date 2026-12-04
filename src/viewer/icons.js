@@ -13,6 +13,15 @@ export const ICONS = {
   inspect: '<circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="1"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>',
   // arrow down onto a line: export (download)
   download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+  // top bar: open files, the views Pages and Commands, the fonts dialog
+  open: '<path d="M14 3v5h5"/><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M12 11v6M9 14l3-3 3 3"/>',
+  pages: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/><path d="M4 6v15h12" opacity=".5"/>',
+  table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 10v10"/>',
+  font: '<path d="M5 20L11 4h2l6 16M8 14h8"/>',
+  // search: magnifier in the box, previous and next hit
+  search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
+  up: '<path d="M6 15l6-6 6 6"/>',
+  down: '<path d="M6 9l6 6 6-6"/>',
   // page navigation
   first: '<path d="M6 5v14M18 6l-7 6 7 6z"/>',
   previous: '<path d="M15 6l-6 6 6 6"/>',
