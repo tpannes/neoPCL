@@ -20,7 +20,8 @@ export const ZOOM_STEPS = [10, 25, 33, 50, 67, 75, 90, 100, 125, 150, 200, 300, 
 export class PageView {
   /**
    * @param {import('../worker-client.js').WorkerClient} client Worker client.
-   * @param {{onPageChange?: (n: number) => void, onPick?: (n: number, hit: object|null) => void}} [o]
+   * @param {{onPageChange?: (n: number) => void, onPick?: (n: number, hit: object|null) => void,
+   *   onZoomChange?: () => void}} [o]
    *   Callbacks.
    */
   constructor(client, o = {}) {
@@ -278,6 +279,7 @@ export class PageView {
    */
   #layout() {
     this.#computeZoom();
+    this.o.onZoomChange?.();
     for (const b of this.boxes.values()) {
       if (b.pending) this.client.cancel(b.pending.requestId);
       this.observer.unobserve(b.box);

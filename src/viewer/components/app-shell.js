@@ -33,6 +33,17 @@ const ICONS = {
   inspect: '<circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="1"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>',
   // arrow down onto a line: export (download)
   download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+  // page navigation
+  first: '<path d="M6 5v14M18 6l-7 6 7 6z"/>',
+  previous: '<path d="M15 6l-6 6 6 6"/>',
+  next: '<path d="M9 6l6 6-6 6"/>',
+  last: '<path d="M18 5v14M6 6l7 6-7 6z"/>',
+  // zoom: whole page, page width, 1:1, out, in
+  fitPage: '<rect x="6" y="3" width="12" height="18" rx="1"/><path d="M12 7v10M9.5 9.5L12 7l2.5 2.5M9.5 14.5L12 17l2.5-2.5"/>',
+  fitWidth: '<rect x="3" y="5" width="18" height="14" rx="1"/><path d="M7 12h10M9.5 9.5L7 12l2.5 2.5M14.5 9.5L17 12l-2.5 2.5"/>',
+  actualSize: '<path d="M4.5 9L7 7v10M15.5 9L18 7v10M11.5 10v.5M11.5 13.5v.5"/>',
+  zoomOut: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4M8 11h6"/>',
+  zoomIn: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4M8 11h6M11 8v6"/>',
 };
 
 /**
@@ -47,6 +58,19 @@ function icon(name) {
   svg.setAttribute('class', 'ico');
   svg.innerHTML = ICONS[name];
   return svg;
+}
+
+/**
+ * Creates a borderless icon button (as in neoAFP); the label is its tooltip and accessible name.
+ * @param {keyof ICONS} name Icon name.
+ * @param {string} titleKey Locale key of the label.
+ * @param {() => void} onClick Click handler.
+ * @returns {HTMLButtonElement} Button.
+ */
+function toolButton(name, titleKey, onClick) {
+  const b = el('button', { className: 'tool', title: titleKey, attrs: { type: 'button' }, on: { click: onClick } });
+  b.append(icon(name));
+  return b;
 }
 
 /**
@@ -110,18 +134,24 @@ export class AppShell extends HTMLElement {
     const openBtn = el('button', { className: 'btn primary', i18n: 'toolbar.open', title: 'toolbar.openTitle', attrs: { type: 'button' }, on: { click: () => pickFiles((f) => this.openFiles(f)) } });
     this.jobSelect = el('select', { className: 'select', title: 'toolbar.job', attrs: { hidden: '' }, on: { change: () => this.showJob(Number(this.jobSelect.value)) } });
 
-    this.pageInput = el('input', { className: 'input page-input', attrs: { type: 'text', inputmode: 'numeric', 'aria-label': t('inspector.page'), 'data-i18n-attr': 'aria-label:inspector.page' } });
+    // page navigation and zoom, built like the view toolbar of neoAFP (page-nav.js there)
+    this.pageInput = el('input', { className: 'input page-input', attrs: { type: 'text', inputmode: 'numeric', 'aria-label': t('toolbar.pageNumber'), 'data-i18n-attr': 'aria-label:toolbar.pageNumber' } });
     this.pageInput.addEventListener('change', () => this.goTo(Number(this.pageInput.value)));
-    this.pageOf = el('span', { className: 'muted' });
-    const prev = el('button', { className: 'btn icon', text: '‹', title: 'toolbar.prev', attrs: { type: 'button' }, on: { click: () => this.goTo(this.pageView.current - 1) } });
-    const next = el('button', { className: 'btn icon', text: '›', title: 'toolbar.next', attrs: { type: 'button' }, on: { click: () => this.goTo(this.pageView.current + 1) } });
-    this.navGroup = el('span', { className: 'group' }, prev, this.pageInput, this.pageOf, next);
+    this.pageOf = el('span', {});
+    this.firstBtn = toolButton('first', 'toolbar.first', () => this.goTo(1));
+    this.prevBtn = toolButton('previous', 'toolbar.prev', () => this.goTo(this.pageView.current - 1));
+    this.nextBtn = toolButton('next', 'toolbar.next', () => this.goTo(this.pageView.current + 1));
+    this.lastBtn = toolButton('last', 'toolbar.last', () => this.goTo(this.#job()?.pages.length ?? 1));
+    this.navGroup = el('span', { className: 'group nav-group' }, this.firstBtn, this.prevBtn, this.pageInput, this.pageOf, this.nextBtn, this.lastBtn);
 
-    this.zoomSelect = el('select', { className: 'select', on: { change: () => this.#setZoom(this.zoomSelect.value) } });
-    const zoomOut = el('button', { className: 'btn icon', text: '−', title: 'toolbar.zoomOut', attrs: { type: 'button' }, on: { click: () => this.#stepZoom(-1) } });
-    const zoomIn = el('button', { className: 'btn icon', text: '+', title: 'toolbar.zoomIn', attrs: { type: 'button' }, on: { click: () => this.#stepZoom(1) } });
+    this.fitPageBtn = toolButton('fitPage', 'toolbar.fitPage', () => this.#setZoom('fit-page'));
+    this.fitWidthBtn = toolButton('fitWidth', 'toolbar.fitWidth', () => this.#setZoom('fit-width'));
+    this.actualBtn = toolButton('actualSize', 'toolbar.actualSize', () => this.#setZoom(100));
+    this.zoomSelect = el('select', { className: 'select zoom-select', attrs: { 'aria-label': t('toolbar.zoom'), 'data-i18n-attr': 'aria-label:toolbar.zoom' }, on: { change: () => this.#setZoom(Number(this.zoomSelect.value)) } });
+    const zoomOut = toolButton('zoomOut', 'toolbar.zoomOut', () => this.#stepZoom(-1));
+    const zoomIn = toolButton('zoomIn', 'toolbar.zoomIn', () => this.#stepZoom(1));
     this.sheetBtn = el('button', { className: 'btn', i18n: 'toolbar.sheets', title: 'toolbar.sheetsTitle', attrs: { type: 'button', 'aria-pressed': String(this.prefs.pageView !== 'simplex') }, on: { click: () => this.#toggleSheets() } });
-    this.zoomGroup = el('span', { className: 'group' }, zoomOut, this.zoomSelect, zoomIn, this.sheetBtn);
+    this.zoomGroup = el('span', { className: 'group zoom-group' }, this.fitPageBtn, this.fitWidthBtn, this.actualBtn, zoomOut, this.zoomSelect, zoomIn, this.sheetBtn);
 
     this.pickBtn = el('button', { className: 'btn icon', title: 'toolbar.pickTitle', attrs: { type: 'button', 'aria-pressed': 'false' }, on: { click: () => this.#togglePick() } });
     this.pickBtn.append(icon('inspect'));
@@ -141,7 +171,7 @@ export class AppShell extends HTMLElement {
 
     const bar = el('header', { className: 'topbar', attrs: { role: 'toolbar' } },
       brand, openBtn, this.jobSelect, el('span', { className: 'sep' }), this.navGroup, el('span', { className: 'sep' }),
-      this.zoomGroup, el('span', { className: 'sep' }), this.jobGroup, el('span', { className: 'sep' }), this.search.element, el('span', { className: 'spacer' }), this.themeBtn, this.languageMenu);
+      this.zoomGroup, el('span', { className: 'sep' }), this.jobGroup, el('span', { className: 'sep' }), this.search.element, el('span', { className: 'spacer' }), this.languageMenu, this.themeBtn);
 
     // main area
     this.welcome = this.#buildWelcome();
@@ -149,6 +179,7 @@ export class AppShell extends HTMLElement {
     this.pageView = new PageView(this.client, {
       onPageChange: (n) => this.#onPageChange(n),
       onPick: (n, hit) => this.#onPick(n, hit),
+      onZoomChange: () => this.#showZoom(),
     });
     this.pageView.sheetMode = this.prefs.pageView !== 'simplex';
     this.details = new DetailsPanel(this.client, {
@@ -179,7 +210,7 @@ export class AppShell extends HTMLElement {
     const status = el('footer', { className: 'statusbar' }, this.statusText, this.progress, this.logBtn, version);
 
     this.replaceChildren(bar, this.banner, this.welcome, this.log.element, status, this.exportDialog.element, this.fontsDialog.element);
-    this.#fillZoom();
+    this.#showZoom();
     this.#setJobControls(false);
     this.#updateThemeButton();
     this.#status(() => t('status.ready'));
@@ -210,14 +241,27 @@ export class AppShell extends HTMLElement {
   }
 
   /**
-   * Fills the zoom menu.
+   * Shows the zoom in effect (as neoAFP): the menu lists the percent steps and, when the zoom is
+   * none of them (fit modes), the zoom itself in its place; the button of the mode is pressed.
    * @returns {void}
    */
-  #fillZoom() {
-    const opts = [el('option', { attrs: { value: 'fit-page' }, i18n: 'toolbar.fitPage' }), el('option', { attrs: { value: 'fit-width' }, i18n: 'toolbar.fitWidth' })];
-    for (const z of ZOOM_STEPS) opts.push(el('option', { attrs: { value: String(z) }, text: `${z} %` }));
-    this.zoomSelect.replaceChildren(...opts);
-    this.zoomSelect.value = 'fit-width';
+  #showZoom() {
+    const pv = this.pageView;
+    const zoom = Math.round(pv.zoomPercent);
+    const option = (z) => el('option', { attrs: { value: String(z) }, text: `${z} %` });
+    const steps = ZOOM_STEPS.map(option);
+    const at = ZOOM_STEPS.indexOf(zoom);
+    if (at >= 0) steps[at].selected = true;
+    else {
+      const own = option(zoom);
+      own.selected = true;
+      const before = ZOOM_STEPS.findIndex((z) => z > zoom);
+      steps.splice(before < 0 ? steps.length : before, 0, own);
+    }
+    this.zoomSelect.replaceChildren(...steps);
+    this.fitPageBtn.setAttribute('aria-pressed', String(pv.zoomMode === 'fit-page'));
+    this.fitWidthBtn.setAttribute('aria-pressed', String(pv.zoomMode === 'fit-width'));
+    this.actualBtn.setAttribute('aria-pressed', String(pv.zoomMode === 'percent' && pv.percent === 100));
   }
 
   /**
@@ -305,7 +349,7 @@ export class AppShell extends HTMLElement {
     this.log.set(job.diagnostics);
     this.inspector.loaded = false;
     this.pageOf.textContent = t('toolbar.pageOf', { count: job.pages.length });
-    this.pageInput.value = '1';
+    this.#onPageChange(1);
     this.#updateStatus();
     this.#updateBanner(job);
     this.#updateRejected(job);
@@ -348,6 +392,7 @@ export class AppShell extends HTMLElement {
     this.thumbs.add(e.page);
     this.pageView.addPage(e.page);
     this.pageOf.textContent = t('toolbar.pageOf', { count: job.pages.length });
+    this.nextBtn.disabled = this.lastBtn.disabled = this.pageView.current >= job.pages.length;
     if (job.pages.length === 1) {
       this.thumbs.setActive(1);
       this.details.setPage(1);
@@ -524,17 +569,20 @@ export class AppShell extends HTMLElement {
    */
   #onPageChange(n) {
     this.pageInput.value = String(n);
+    const count = this.#job()?.pages.length ?? 0;
+    this.firstBtn.disabled = this.prevBtn.disabled = n <= 1;
+    this.nextBtn.disabled = this.lastBtn.disabled = n >= count;
     this.thumbs.setActive(n);
     this.details.setPage(n);
   }
 
   /**
-   * Sets the zoom from the zoom menu value.
-   * @param {string} v 'fit-page', 'fit-width' or a percentage.
+   * Sets the zoom.
+   * @param {'fit-page'|'fit-width'|number} v Fit mode or percent.
    * @returns {void}
    */
   #setZoom(v) {
-    this.pageView.setZoom(v === 'fit-page' || v === 'fit-width' ? v : Number(v));
+    this.pageView.setZoom(v);
   }
 
   /**
@@ -547,7 +595,6 @@ export class AppShell extends HTMLElement {
     const steps = dir > 0 ? ZOOM_STEPS.filter((z) => z > cur + 0.5) : ZOOM_STEPS.filter((z) => z < cur - 0.5).reverse();
     const z = steps[0];
     if (!z) return;
-    this.zoomSelect.value = String(z);
     this.pageView.setZoom(z);
   }
 

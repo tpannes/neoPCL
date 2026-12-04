@@ -387,6 +387,46 @@ dialog.fonts h3 {
   justify-content: center;
 }
 
+/* Borderless icon buttons of the view toolbar (as in neoAFP) */
+.tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  flex: none;
+}
+
+.tool:hover:not(:disabled) {
+  background: var(--surface-alt);
+}
+
+.tool:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tool:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.tool[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.nav-group .page-input {
+  width: 4.5em;
+  text-align: center;
+}
+
 /* Line icons drawn with the text color (same style as neoAFP) */
 .ico {
   width: 18px;
