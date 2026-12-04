@@ -24,54 +24,7 @@ import { loadPrefs, savePrefs } from '../prefs.js';
 import { storedTheme, nextTheme, setTheme } from '../theme.js';
 import { VERSION } from '../../version.js';
 import './language-menu.js';
-
-const SVG_NS = 'http://www.w3.org/2000/svg';
-
-/** Line icons on a 24 × 24 grid, same drawings as in neoAFP (icons.js there). */
-const ICONS = {
-  // crosshair in a circle: pick an element on the page
-  inspect: '<circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="1"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>',
-  // arrow down onto a line: export (download)
-  download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
-  // page navigation
-  first: '<path d="M6 5v14M18 6l-7 6 7 6z"/>',
-  previous: '<path d="M15 6l-6 6 6 6"/>',
-  next: '<path d="M9 6l6 6-6 6"/>',
-  last: '<path d="M18 5v14M6 6l7 6-7 6z"/>',
-  // zoom: whole page, page width, 1:1, out, in
-  fitPage: '<rect x="6" y="3" width="12" height="18" rx="1"/><path d="M12 7v10M9.5 9.5L12 7l2.5 2.5M9.5 14.5L12 17l2.5-2.5"/>',
-  fitWidth: '<rect x="3" y="5" width="18" height="14" rx="1"/><path d="M7 12h10M9.5 9.5L7 12l2.5 2.5M14.5 9.5L17 12l-2.5 2.5"/>',
-  actualSize: '<path d="M4.5 9L7 7v10M15.5 9L18 7v10M11.5 10v.5M11.5 13.5v.5"/>',
-  zoomOut: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4M8 11h6"/>',
-  zoomIn: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4M8 11h6M11 8v6"/>',
-};
-
-/**
- * Creates a line icon drawn with the text color.
- * @param {keyof ICONS} name Icon name.
- * @returns {SVGSVGElement} Icon (decorative; the button's tooltip names it).
- */
-function icon(name) {
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.setAttribute('class', 'ico');
-  svg.innerHTML = ICONS[name];
-  return svg;
-}
-
-/**
- * Creates a borderless icon button (as in neoAFP); the label is its tooltip and accessible name.
- * @param {keyof ICONS} name Icon name.
- * @param {string} titleKey Locale key of the label.
- * @param {() => void} onClick Click handler.
- * @returns {HTMLButtonElement} Button.
- */
-function toolButton(name, titleKey, onClick) {
-  const b = el('button', { className: 'tool', title: titleKey, attrs: { type: 'button' }, on: { click: onClick } });
-  b.append(icon(name));
-  return b;
-}
+import { icon, toolButton } from '../icons.js';
 
 /**
  * The written-out neoPCL logo: one image per theme; CSS shows the one that fits the theme in effect.
@@ -114,6 +67,7 @@ export class AppShell extends HTMLElement {
     client.on('error', ({ message }) => this.#status(() => t('error.workerFailed', { message })));
     onLanguageChange(() => {
       this.details.refresh();
+      this.pageView.relabel();
       if (!this.log.element.hidden) this.log.toggle(true);
       this.#status(this.statusText.source);
       this.#updateStatus();
@@ -150,8 +104,11 @@ export class AppShell extends HTMLElement {
     this.zoomSelect = el('select', { className: 'select zoom-select', attrs: { 'aria-label': t('toolbar.zoom'), 'data-i18n-attr': 'aria-label:toolbar.zoom' }, on: { change: () => this.#setZoom(Number(this.zoomSelect.value)) } });
     const zoomOut = toolButton('zoomOut', 'toolbar.zoomOut', () => this.#stepZoom(-1));
     const zoomIn = toolButton('zoomIn', 'toolbar.zoomIn', () => this.#stepZoom(1));
-    this.sheetBtn = el('button', { className: 'btn', i18n: 'toolbar.sheets', title: 'toolbar.sheetsTitle', attrs: { type: 'button', 'aria-pressed': String(this.prefs.pageView !== 'simplex') }, on: { click: () => this.#toggleSheets() } });
-    this.zoomGroup = el('span', { className: 'group zoom-group' }, this.fitPageBtn, this.fitWidthBtn, this.actualBtn, zoomOut, this.zoomSelect, zoomIn, this.sheetBtn);
+    // page layout as neoAFP's view-toggle: simplex (every page alone) left, duplex (sheets) right
+    this.simplexBtn = toolButton('page', 'toolbar.viewSimplex', () => this.#setPageLayout('simplex'));
+    this.duplexBtn = toolButton('sheetSides', 'toolbar.viewDuplex', () => this.#setPageLayout('auto'));
+    this.layoutGroup = el('span', { className: 'segmented', attrs: { role: 'group', 'aria-label': t('toolbar.viewLayout'), 'data-i18n-attr': 'aria-label:toolbar.viewLayout' } }, this.simplexBtn, this.duplexBtn);
+    this.zoomGroup = el('span', { className: 'group zoom-group' }, this.fitPageBtn, this.fitWidthBtn, this.actualBtn, zoomOut, this.zoomSelect, zoomIn, this.layoutGroup);
 
     this.pickBtn = el('button', { className: 'btn icon', title: 'toolbar.pickTitle', attrs: { type: 'button', 'aria-pressed': 'false' }, on: { click: () => this.#togglePick() } });
     this.pickBtn.append(icon('inspect'));
@@ -175,13 +132,23 @@ export class AppShell extends HTMLElement {
 
     // main area
     this.welcome = this.#buildWelcome();
-    this.thumbs = new ThumbnailStrip(this.client, (n) => this.#onThumb(n));
+    // side panels that can be hidden (as in neoAFP): a button in the panel header hides it, the
+    // rail left at the screen edge shows it again; the choice is remembered
+    this.showThumbs = this.prefs.showThumbnails && !matchMedia('(max-width: 600px)').matches;
+    this.showDetails = this.prefs.showDetails;
+    const hideThumbs = toolButton('collapseLeft', 'panel.hideThumbnails', () => this.#showPanel('thumbs', false));
+    hideThumbs.classList.add('panel-collapse');
+    this.thumbs = new ThumbnailStrip(this.client, (n) => this.#onThumb(n), hideThumbs);
+    this.thumbsRail = this.#rail('left', 'panel.showThumbnails', () => this.#showPanel('thumbs', true));
+    this.detailsRail = this.#rail('right', 'panel.showDetails', () => this.#showPanel('details', true));
     this.pageView = new PageView(this.client, {
       onPageChange: (n) => this.#onPageChange(n),
       onPick: (n, hit) => this.#onPick(n, hit),
       onZoomChange: () => this.#showZoom(),
     });
     this.pageView.sheetMode = this.prefs.pageView !== 'simplex';
+    this.simplexBtn.setAttribute('aria-pressed', String(this.prefs.pageView === 'simplex'));
+    this.duplexBtn.setAttribute('aria-pressed', String(this.prefs.pageView !== 'simplex'));
     this.details = new DetailsPanel(this.client, {
       onShowLog: () => this.log.toggle(true), onShowFonts: () => this.fontsDialog.open(this.jobId), onEncodingChange: () => this.search.refresh(),
     });
@@ -192,7 +159,10 @@ export class AppShell extends HTMLElement {
     this.rejectedText = el('p', {});
     this.rejected = el('div', { className: 'rejected', attrs: { hidden: '', role: 'alert' } },
       el('h2', { i18n: 'rejected.title' }), this.rejectedText, el('p', { className: 'muted', i18n: 'rejected.hint' }));
-    this.main = el('main', { className: 'main' }, this.thumbs.element, this.pageView.element, this.rejected, this.details.element, this.inspector.element);
+    const hideDetails = toolButton('collapseRight', 'panel.hideDetails', () => this.#showPanel('details', false));
+    hideDetails.classList.add('panel-collapse');
+    this.details.element.querySelector('.tabs').append(hideDetails);
+    this.main = el('main', { className: 'main' }, this.thumbs.element, this.thumbsRail, this.pageView.element, this.rejected, this.details.element, this.detailsRail, this.inspector.element);
     this.log = new LogViewer((offset) => this.#openAtOffset(offset), (n) => this.goTo(n, true));
     this.exportDialog = new ExportDialog(this.client);
     this.fontsDialog = new FontsDialog(this.client, () => this.#applyUserFonts());
@@ -210,6 +180,7 @@ export class AppShell extends HTMLElement {
     const status = el('footer', { className: 'statusbar' }, this.statusText, this.progress, this.logBtn, version);
 
     this.replaceChildren(bar, this.banner, this.welcome, this.log.element, status, this.exportDialog.element, this.fontsDialog.element);
+    this.#updatePanels();
     this.#showZoom();
     this.#setJobControls(false);
     this.#updateThemeButton();
@@ -290,6 +261,59 @@ export class AppShell extends HTMLElement {
     for (const sep of this.querySelectorAll('.topbar .sep')) sep.hidden = !on;
   }
 
+  /**
+   * Builds the rail left at a screen edge by a hidden panel; the whole rail is the button.
+   * @param {'left'|'right'} side Screen edge.
+   * @param {string} key Locale key of the label.
+   * @param {() => void} onClick Action.
+   * @returns {HTMLButtonElement} Rail.
+   */
+  #rail(side, key, onClick) {
+    const b = toolButton(side === 'left' ? 'next' : 'previous', key, onClick);
+    b.className = `panel-rail ${side}`;
+    b.querySelector('.ico').classList.add('panel-grip');
+    // the grip pulses once after the panel was hidden, to show where it went
+    b.addEventListener('animationend', () => b.classList.remove('pulse'));
+    return b;
+  }
+
+  /**
+   * Shows or hides the thumbnails or the Details panel and remembers the choice.
+   * @param {'thumbs'|'details'} panel Panel.
+   * @param {boolean} show True to show it.
+   * @returns {void}
+   */
+  #showPanel(panel, show) {
+    if (panel === 'thumbs') {
+      this.showThumbs = show;
+      savePrefs({ showThumbnails: show });
+    } else {
+      this.showDetails = show;
+      savePrefs({ showDetails: show });
+    }
+    this.#updatePanels();
+    const rail = panel === 'thumbs' ? this.thumbsRail : this.detailsRail;
+    if (show) (panel === 'thumbs' ? this.thumbs.element : this.details.element).querySelector('.panel-collapse')?.focus();
+    else {
+      rail.classList.add('pulse');
+      rail.focus();
+    }
+  }
+
+  /**
+   * Shows the side panels or their rails: the thumbnails unless the job is rejected, the Details
+   * panel unless the command inspector takes its place; each as the user chose.
+   * @returns {void}
+   */
+  #updatePanels() {
+    const rejected = Boolean(this.rejectedShown);
+    const inspector = !this.inspector.element.hidden;
+    this.thumbs.element.hidden = rejected || !this.showThumbs;
+    this.thumbsRail.hidden = rejected || this.showThumbs;
+    this.details.element.hidden = inspector || !this.showDetails;
+    this.detailsRail.hidden = inspector || this.showDetails;
+  }
+
   // ---------------------------------------------------------------- jobs
 
   /**
@@ -363,7 +387,12 @@ export class AppShell extends HTMLElement {
    */
   async #loadSheets(job) {
     const sheets = await this.client.call('job.sheets', job.jobId);
-    if (this.jobId === job.jobId) this.pageView.setSheets(sheets);
+    job.sheets = sheets;
+    if (this.jobId === job.jobId) {
+      this.pageView.setSheets(sheets);
+      this.thumbs.setSheets(sheets);
+      this.#updateStatus();
+    }
   }
 
   /**
@@ -430,7 +459,8 @@ export class AppShell extends HTMLElement {
     const rejected = job.summary?.state === 'rejected';
     this.rejected.hidden = !rejected;
     this.pageView.element.hidden = rejected || !this.inspector.element.hidden;
-    this.thumbs.element.hidden = rejected;
+    this.rejectedShown = rejected;
+    this.#updatePanels();
     if (rejected) {
       const lang = job.summary.language;
       const key = lang === 'unknown' ? 'rejected.notPcl' : 'rejected.language';
@@ -526,7 +556,11 @@ export class AppShell extends HTMLElement {
     this.progressBar.style.width = `${job.total ? (100 * job.done) / job.total : 0}%`;
     if (indexing) this.#status(t('status.indexing', { name: job.name, percent: Math.round(job.total ? (100 * job.done) / job.total : 0) }));
     else if (job.summary.state === 'rejected') this.#status([t('status.rejected', { name: job.name }), job.diagnostics[0]?.message].filter(Boolean).join(' — '));
-    else this.#status(`${t('status.opened', { name: job.name, pages: job.pages.length })} · ${formatBytes(job.total)}`);
+    else {
+      // the number of sheets when the job prints duplex sheets
+      const sheets = job.sheets?.some((s) => s.front && s.back) ? ` · ${t('status.sheets', { sheets: job.sheets.length })}` : '';
+      this.#status(`${t('status.opened', { name: job.name, pages: job.pages.length })}${sheets} · ${formatBytes(job.total)}`);
+    }
     const counts = { error: 0, warning: 0, info: 0 };
     for (const d of job.diagnostics) counts[d.severity]++;
     this.logBtn.hidden = false;
@@ -599,14 +633,17 @@ export class AppShell extends HTMLElement {
   }
 
   /**
-   * Switches between duplex sheets side by side and one page after another (FR-018).
+   * Sets the page layout (FR-018): 'auto' shows duplex sheets side by side, 'simplex' every page
+   * alone; the choice is remembered.
+   * @param {'auto'|'simplex'} layout Layout.
+   * @param {boolean} [save] Store the choice.
    * @returns {void}
    */
-  #toggleSheets() {
-    const on = this.sheetBtn.getAttribute('aria-pressed') !== 'true';
-    this.sheetBtn.setAttribute('aria-pressed', String(on));
-    this.pageView.setSheetMode(on);
-    savePrefs({ pageView: on ? 'auto' : 'simplex' });
+  #setPageLayout(layout, save = true) {
+    this.simplexBtn.setAttribute('aria-pressed', String(layout === 'simplex'));
+    this.duplexBtn.setAttribute('aria-pressed', String(layout !== 'simplex'));
+    this.pageView.setSheetMode(layout !== 'simplex');
+    if (save) savePrefs({ pageView: layout });
   }
 
   /**
@@ -632,7 +669,7 @@ export class AppShell extends HTMLElement {
     if (show && (!job || job.summary?.state === 'rejected')) return;
     this.inspector.element.hidden = !show;
     this.pageView.element.hidden = show;
-    this.details.element.hidden = show;
+    this.#updatePanels();
     this.inspectorBtn.setAttribute('aria-pressed', String(show));
     if (show && !this.inspector.loaded) {
       this.inspector.loaded = true;

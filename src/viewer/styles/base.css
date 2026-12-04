@@ -427,6 +427,33 @@ dialog.fonts h3 {
   text-align: center;
 }
 
+/* Two or more icon buttons of which one is pressed (page layout), as neoAFP's .segmented */
+.segmented {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  margin-left: 6px;
+  background: var(--surface-alt);
+  border-radius: 8px;
+}
+
+.segmented .tool {
+  width: 30px;
+  height: 28px;
+  color: var(--text-muted);
+}
+
+.segmented .tool:hover:not(:disabled) {
+  background: transparent;
+  color: var(--text);
+}
+
+.segmented .tool[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
 /* Line icons drawn with the text color (same style as neoAFP) */
 .ico {
   width: 18px;
@@ -456,7 +483,113 @@ dialog.fonts h3 {
 .main {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr);
   min-height: 0;
+}
+
+/* Fixed places: thumbnails or their rail left, pages in the middle, Details or rail right. */
+.main > .thumbs-panel,
+.main > .panel-rail.left { grid-column: 1; grid-row: 1; }
+.main > .pages { grid-column: 2; grid-row: 1; }
+.main > .details,
+.main > .panel-rail.right { grid-column: 3; grid-row: 1; }
+
+/* ---------------------------------------------------------------- side panels */
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 40px;
+  padding: 0 4px 0 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.panel-header .spacer {
+  flex: 1;
+}
+
+.panel-header .segmented {
+  margin-left: 0;
+}
+
+.tabs .panel-collapse {
+  flex: none;
+  align-self: center;
+  width: 32px;
+  margin: 0 4px;
+  padding: 0;
+  border: 1px solid transparent;
+}
+
+/* The rail left at a screen edge by a hidden panel, with a grip in the middle (as in neoAFP). */
+.panel-rail {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.panel-rail.left {
+  border-right: 1px solid var(--border);
+}
+
+.panel-rail.right {
+  border-left: 1px solid var(--border);
+}
+
+.panel-rail .panel-grip {
+  width: 12px;
+  height: 56px;
+  padding: 2px 0;
+  box-sizing: border-box;
+  border-radius: 6px;
+  background: var(--accent-soft-strong);
+  stroke-width: 2.4;
+  transition: background-color 0.15s, height 0.15s;
+}
+
+.panel-rail:hover {
+  background: var(--accent-soft);
+}
+
+.panel-rail:hover .panel-grip,
+.panel-rail:focus-visible .panel-grip {
+  height: 72px;
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.panel-rail:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.panel-rail.pulse .panel-grip {
+  animation: rail-pulse 0.7s ease-in-out 2;
+}
+
+@keyframes rail-pulse {
+  50% {
+    height: 80px;
+    background: var(--accent);
+    color: var(--accent-text);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel-rail.pulse .panel-grip {
+    animation: none;
+  }
 }
 
 .statusbar {
@@ -562,12 +695,61 @@ dialog.fonts h3 {
 
 /* ---------------------------------------------------------------- thumbnails */
 
-.thumbs {
-  width: 168px;
-  overflow-y: auto;
+/* The thumbnail panel: header, scrolling list, and a grip on the right edge that changes the
+   width steplessly (thumbnail-strip.js). */
+.thumbs-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: var(--thumb-panel-width, 168px);
+  min-height: 0;
   border-right: 1px solid var(--border);
   background: var(--surface);
+}
+
+.thumbs {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   padding: 8px;
+}
+
+.thumb-resizer {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  bottom: 0;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 5;
+  touch-action: none;
+}
+
+.thumb-resizer::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 2px;
+  width: 4px;
+  height: 40px;
+  margin-top: -20px;
+  border-radius: 2px;
+  background: var(--border);
+  transition: background-color 0.15s;
+}
+
+.thumb-resizer:hover::after,
+.thumb-resizer:focus-visible::after,
+.thumbs-panel.resizing .thumb-resizer::after {
+  background: var(--accent);
+}
+
+.thumb-resizer:focus-visible {
+  outline: none;
+}
+
+.thumbs-panel.resizing {
+  user-select: none;
 }
 
 .thumb {
@@ -587,15 +769,38 @@ dialog.fonts h3 {
   background: var(--accent-soft);
 }
 
-.thumb canvas {
-  display: block;
-  margin: 0 auto 4px;
-  background: #fff;
-  box-shadow: var(--page-shadow);
-  max-width: 100%;
+/* One page, or the two sides of a sheet side by side (sheet mode). */
+.thumb .sides {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 4px;
+  margin-bottom: 4px;
 }
 
-.thumb span {
+.thumb canvas {
+  display: block;
+  background: #fff;
+  box-shadow: var(--page-shadow);
+  width: 100%;
+  min-width: 0;
+  height: auto;
+}
+
+.sheet-mode .thumb canvas,
+.sheet-mode .thumb .blank-side {
+  width: calc(50% - 2px);
+}
+
+/* A duplex sheet without a back (or front) side. */
+.thumb .blank-side {
+  align-self: stretch;
+  box-sizing: border-box;
+  border: 1px dashed var(--border);
+  border-radius: 2px;
+}
+
+.thumb .caption {
   font-size: 12px;
   color: var(--text-muted);
 }
@@ -641,6 +846,7 @@ dialog.fonts h3 {
   position: absolute;
   top: 100%;
   left: 0;
+  white-space: nowrap;
   font-size: 11px;
   color: var(--text-muted);
   padding-top: 2px;
@@ -806,6 +1012,7 @@ dialog.fonts h3 {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(320px, 40%);
   grid-column: 2 / 4;
+  grid-row: 1;
   min-height: 0;
 }
 
@@ -1145,8 +1352,8 @@ dialog .actions {
     display: none;
   }
 
-  .thumbs {
-    width: 110px;
+  .panel-rail.right {
+    display: none;
   }
 
   .inspector {

@@ -1,0 +1,60 @@
+/**
+ * Interface icons: small line drawings on a 24 × 24 grid, drawn with the current text color,
+ * the same drawings as in neoAFP (icons.js there), and the borderless icon buttons that use them.
+ */
+
+import { el } from './dom.js';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/** Line icons on a 24 × 24 grid, same drawings as in neoAFP (icons.js there). */
+export const ICONS = {
+  // crosshair in a circle: pick an element on the page
+  inspect: '<circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="1"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>',
+  // arrow down onto a line: export (download)
+  download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+  // page navigation
+  first: '<path d="M6 5v14M18 6l-7 6 7 6z"/>',
+  previous: '<path d="M15 6l-6 6 6 6"/>',
+  next: '<path d="M9 6l6 6-6 6"/>',
+  last: '<path d="M18 5v14M6 6l7 6-7 6z"/>',
+  // zoom: whole page, page width, 1:1, out, in
+  fitPage: '<rect x="6" y="3" width="12" height="18" rx="1"/><path d="M12 7v10M9.5 9.5L12 7l2.5 2.5M9.5 14.5L12 17l2.5-2.5"/>',
+  fitWidth: '<rect x="3" y="5" width="18" height="14" rx="1"/><path d="M7 12h10M9.5 9.5L7 12l2.5 2.5M14.5 9.5L17 12l-2.5 2.5"/>',
+  actualSize: '<path d="M4.5 9L7 7v10M15.5 9L18 7v10M11.5 10v.5M11.5 13.5v.5"/>',
+  zoomOut: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4M8 11h6"/>',
+  zoomIn: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4M8 11h6M11 8v6"/>',
+  // page layout: one page (simplex), two sides of a sheet (duplex)
+  page: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>',
+  sheetSides: '<rect x="2.5" y="5" width="8.5" height="14" rx="1"/><rect x="13" y="5" width="8.5" height="14" rx="1"/><path d="M5 9h4M5 12h4M15.5 9h4M15.5 12h4"/>',
+  // hide a side panel (to the left or right)
+  collapseLeft: '<path d="M12 6l-6 6 6 6M18 6l-6 6 6 6"/>',
+  collapseRight: '<path d="M12 6l6 6-6 6M6 6l6 6-6 6"/>',
+};
+
+/**
+ * Creates a line icon drawn with the text color.
+ * @param {keyof ICONS} name Icon name.
+ * @returns {SVGSVGElement} Icon (decorative; the button's tooltip names it).
+ */
+export function icon(name) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'ico');
+  svg.innerHTML = ICONS[name];
+  return svg;
+}
+
+/**
+ * Creates a borderless icon button (as in neoAFP); the label is its tooltip and accessible name.
+ * @param {keyof ICONS} name Icon name.
+ * @param {string} titleKey Locale key of the label.
+ * @param {() => void} onClick Click handler.
+ * @returns {HTMLButtonElement} Button.
+ */
+export function toolButton(name, titleKey, onClick) {
+  const b = el('button', { className: 'tool', title: titleKey, attrs: { type: 'button' }, on: { click: onClick } });
+  b.append(icon(name));
+  return b;
+}

@@ -13,6 +13,8 @@ export const DEFAULT_PREFS = Object.freeze({
   pageView: 'auto', // 'auto' = sheets as the job's duplex setting says, 'simplex' = one page after another
   showThumbnails: true,
   showDetails: true,
+  thumbMode: 'pages', // thumbnails: 'pages' (one per page) or 'sheets' (front and back side by side)
+  thumbWidth: 168, // width of the thumbnail panel in CSS pixels (dragged steplessly)
   encodings: {}, // font name -> code page chosen by the user (FR-072)
   logSeverities: ['error', 'warning', 'info'],
 });
@@ -20,7 +22,7 @@ export const DEFAULT_PREFS = Object.freeze({
 /**
  * Reads the stored preferences.
  * @returns {{language: string|null, theme: 'light'|'dark'|null, pageView: 'auto'|'simplex',
- *   showThumbnails: boolean, showDetails: boolean,
+ *   showThumbnails: boolean, showDetails: boolean, thumbMode: 'pages'|'sheets', thumbWidth: number,
  *   encodings: Record<string,string>, logSeverities: ('error'|'warning'|'info')[],
  *   hexCodePage: string}} Preferences,
  *   with defaults for anything missing or invalid.
@@ -38,6 +40,8 @@ export function loadPrefs() {
     pageView: stored.pageView === 'simplex' ? 'simplex' : 'auto',
     showThumbnails: stored.showThumbnails !== false,
     showDetails: stored.showDetails !== false,
+    thumbMode: stored.thumbMode === 'sheets' ? 'sheets' : 'pages',
+    thumbWidth: Number.isFinite(stored.thumbWidth) ? stored.thumbWidth : DEFAULT_PREFS.thumbWidth,
     encodings: stored.encodings && typeof stored.encodings === 'object' ? { ...stored.encodings } : {},
     logSeverities: Array.isArray(stored.logSeverities)
       ? DEFAULT_PREFS.logSeverities.filter((s) => stored.logSeverities.includes(s))

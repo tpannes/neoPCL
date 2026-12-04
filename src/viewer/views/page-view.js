@@ -230,12 +230,13 @@ export class PageView {
   // ---------------------------------------------------------------- layout
 
   /**
-   * Rows of page numbers to show.
-   * @returns {number[][]} Rows.
+   * Rows of page numbers to show; in sheet mode each row is one sheet (front and back side by
+   * side) and carries the sheet for the labels.
+   * @returns {number[][] & {sheet?: object}[]} Rows.
    */
   #rows() {
     if (this.sheetMode && this.sheets && this.sheets.some((s) => s.front && s.back)) {
-      return this.sheets.map((s) => [s.front, s.back].filter((n) => n));
+      return this.sheets.map((s) => Object.assign([s.front, s.back].filter((n) => n), { sheet: s }));
     }
     return this.pages.map((p) => [p.number]);
   }
@@ -305,13 +306,38 @@ export class PageView {
         className: 'page',
         attrs: { style: `width:${p.widthDots * this.z}px;height:${p.heightDots * this.z}px`, 'data-page': String(n) },
       });
-      box.append(el('span', { className: 'label', text: t('page.label', { page: n }) }));
+      box.append(el('span', { className: 'label', text: this.#label(n, row.sheet) }));
       sheet.append(box);
-      this.boxes.set(n, { box, canvas: null, scale: 0, pending: null, visible: false });
+      this.boxes.set(n, { box, canvas: null, scale: 0, pending: null, visible: false, sheet: row.sheet });
       this.observer.observe(box);
       this.#drawSearch(n);
     }
     this.element.append(sheet);
+  }
+
+  /**
+   * Writes the page labels again (after a language change).
+   * @returns {void}
+   */
+  relabel() {
+    for (const [n, b] of this.boxes) {
+      const label = b.box.querySelector('.label');
+      if (label) label.textContent = this.#label(n, b.sheet);
+    }
+  }
+
+  /**
+   * The label under a page: in sheet mode with the sheet number and side, otherwise the page.
+   * @param {number} n Page number.
+   * @param {{number: number, front: number|null, back: number|null, duplex: number}} [sheet] Sheet.
+   * @returns {string} Label.
+   */
+  #label(n, sheet) {
+    if (!sheet) return t('page.label', { page: n });
+    const p = { sheet: sheet.number, page: n };
+    if (!sheet.duplex) return t('page.sheetSimplex', p);
+    if (n === sheet.back) return t(sheet.front ? 'page.sheetBack' : 'page.sheetBackOnly', p);
+    return t(sheet.back ? 'page.sheetFront' : 'page.sheetNoBack', p);
   }
 
   // ---------------------------------------------------------------- drawing
