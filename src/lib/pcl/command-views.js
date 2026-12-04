@@ -7,6 +7,9 @@
 import { REGISTRY, BY_KEY } from './registry/index.js';
 import { KIND_NAMES, KIND, FLAG } from './command-index.js';
 
+/** Registry id of the UEL command (`Esc%-12345X`), listed with the PJL lines. */
+const UEL_ID = BY_KEY.get('%X').id;
+
 /** Longest text shown for a text run in the list. */
 const TEXT_PREVIEW = 40;
 
@@ -48,7 +51,7 @@ export function commandView(c, r, bytes) {
   return {
     row: r, offset: c.offset[r], length: c.size[r], kind, text,
     name: e?.name ?? (kind === 'param' || kind === 'escape2' ? 'Unknown escape sequence' : kind),
-    group: e?.group ?? 'unknown', key: e?.key ?? null, value, page: c.page[r],
+    group: e?.group ?? (kind === 'pjl' ? 'pjl' : 'unknown'), key: e?.key ?? null, value, page: c.page[r],
     params: kind === 'param' && value !== null && e && e.key !== 'UNKNOWN'
       ? [{ name: 'Value', value, unit: e.unit ?? null, meaning: e.values?.[value] ?? null }] : [],
     inMacro: (flags & FLAG.inMacro) !== 0, truncated: (flags & FLAG.truncated) !== 0,
@@ -156,19 +159,30 @@ export function printable(b, start, end) {
 
 /**
  * Finds rows matching a filter.
+ *
+ * PJL lines are not registry entries: the group `pjl` lists them with the UEL command that opens
+ * the PJL header, and `name` also matches the text of a PJL line (for example "DUPLEX"); the
+ * group `unknown` lists only escape sequences that are not in the registry.
  * @param {import('./command-index.js').CommandIndex} c Command index.
  * @param {{name?: string, group?: string, page?: number, offsetFrom?: number, offsetTo?: number}} f
  *   Filter (all parts combined with AND; `name` matches name, key or sequence, case-insensitive).
+ * @param {Map<number, string>} [pjlText] Text of the PJL lines by byte offset.
  * @returns {number[]} Rows.
  */
-export function findRows(c, f) {
+export function findRows(c, f, pjlText = new Map()) {
   const needle = f.name?.toLowerCase();
-  const ids = needle || f.group ? new Set(REGISTRY.filter((e) => (!f.group || e.group === f.group)
+  const pjlGroup = f.group === 'pjl';
+  const ids = needle || f.group ? new Set(REGISTRY.filter((e) => (!f.group || e.group === f.group || (pjlGroup && e.id === UEL_ID))
     && (!needle || e.name.toLowerCase().includes(needle) || e.key.toLowerCase().includes(needle) || e.sequence.toLowerCase().includes(needle))).map((e) => e.id)) : null;
   const out = [];
   for (let r = 0; r < c.length; r++) {
     if (ids && !ids.has(c.registryId[r])) {
-      if (!(f.group === 'unknown' && c.registryId[r] === 0xffff)) continue;
+      const kind = c.kind[r];
+      if (kind === KIND.pjl) {
+        // a PJL line: in no group but its own (and "all groups"), matched by its text
+        if (f.group && !pjlGroup) continue;
+        if (needle && !(pjlText.get(c.offset[r]) ?? '').toLowerCase().includes(needle)) continue;
+      } else if (!(f.group === 'unknown' && c.registryId[r] === 0xffff)) continue;
     }
     if (f.page !== undefined && c.page[r] !== f.page) continue;
     if (f.offsetFrom !== undefined && c.offset[r] < f.offsetFrom) continue;

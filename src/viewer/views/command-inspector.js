@@ -14,7 +14,7 @@ import { t } from '../i18n/i18n.js';
 import { HexView } from '../components/hex-view.js';
 
 const ROW = 24;
-const GROUPS = ['job', 'page', 'cursor', 'text', 'font', 'softfont', 'symbolset', 'macro', 'raster', 'area', 'printmodel', 'color', 'hpgl', 'control', 'status', 'misc', 'obsolete', 'unknown'];
+const GROUPS = ['pjl', 'job', 'page', 'cursor', 'text', 'font', 'softfont', 'symbolset', 'macro', 'raster', 'area', 'printmodel', 'color', 'hpgl', 'control', 'status', 'misc', 'obsolete', 'unknown'];
 /** Pixels a preview is scaled to at least (small glyphs are enlarged). */
 const PREVIEW_MIN = 96;
 /** Pixels a preview is scaled to at most. */
@@ -39,7 +39,7 @@ export function parseOffset(s) {
 export class CommandInspector {
   /**
    * @param {import('../worker-client.js').WorkerClient} client Worker client.
-   * @param {{onBack: () => void, onShowOnPage: (row: number) => void}} o Callbacks.
+   * @param {{onShowOnPage: (row: number) => void}} o Callbacks.
    */
   constructor(client, o) {
     this.client = client;
@@ -61,14 +61,13 @@ export class CommandInspector {
     this.offsetFilter = el('input', { className: 'input', attrs: { type: 'search', 'data-i18n-attr': 'placeholder:inspector.offsetFilter,aria-label:inspector.offsetFilter' } });
     this.offsetFilter.placeholder = t('inspector.offsetFilter');
     this.countLabel = el('span', { className: 'muted' });
-    const back = el('button', { className: 'btn', i18n: 'inspector.back', attrs: { type: 'button' }, on: { click: () => this.o.onBack() } });
     this.spacer = el('div', { className: 'spacer' });
     this.list = el('div', { className: 'vlist', attrs: { tabindex: '0', role: 'listbox', 'aria-label': t('toolbar.inspector') } }, this.spacer);
     this.hexView = new HexView(client);
     this.detail = el('div', { className: 'detail-pane' }, el('p', { className: 'muted', i18n: 'inspector.noSelection' }));
     this.element = el('div', { className: 'inspector', attrs: { hidden: '' } },
       el('div', { className: 'list-pane' },
-        el('div', { className: 'filterbar' }, back, this.filterText, this.groupSelect, this.pageFilter, this.offsetFilter, this.countLabel),
+        el('div', { className: 'filterbar' }, this.filterText, this.groupSelect, this.pageFilter, this.offsetFilter, this.countLabel),
         this.list),
       this.detail);
     this.list.addEventListener('scroll', () => this.#draw(), { passive: true });

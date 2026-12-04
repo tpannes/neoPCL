@@ -492,7 +492,10 @@ export class Job {
    */
   #filtered(filter) {
     const key = JSON.stringify(filter);
-    if (this.lastFilter?.key !== key) this.lastFilter = { key, rows: Uint32Array.from(findRows(this.ix.commands, filter)) };
+    if (this.lastFilter?.key !== key) {
+      const pjlText = new Map(this.ix.pjl.commands.map((p) => [p.offset, p.text]));
+      this.lastFilter = { key, rows: Uint32Array.from(findRows(this.ix.commands, filter, pjlText)) };
+    }
     return this.lastFilter.rows;
   }
 

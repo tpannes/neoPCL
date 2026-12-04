@@ -165,7 +165,6 @@ export class AppShell extends HTMLElement {
       onShowLog: () => this.log.toggle(true), onShowFonts: () => this.fontsDialog.open(this.jobId), onEncodingChange: () => this.search.refresh(),
     });
     this.inspector = new CommandInspector(this.client, {
-      onBack: () => this.toggleInspector(false),
       onShowOnPage: (row) => this.#showOnPage(row),
     });
     this.rejectedText = el('p', {});

@@ -1133,6 +1133,7 @@ dialog.fonts h3 {
 
 .filterbar {
   display: flex;
+  align-items: center;
   gap: 6px;
   padding: 8px;
   border-bottom: 1px solid var(--border);

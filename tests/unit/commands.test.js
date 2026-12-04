@@ -110,6 +110,21 @@ test('details decode font headers, characters with their glyph, macros, raster a
   assert.equal(bytes.length, 64);
 });
 
+test('the PJL group lists the PJL lines and the UEL; the name filter finds PJL text', async () => {
+  const j = await openJob(fromBytes(data));
+  const views = async (filter) => j.commands(0, j.findCommands(filter).rows.length, filter);
+  const pjl = await views({ group: 'pjl' });
+  // the job has two UEL commands and the lines @PJL JOB and @PJL ENTER LANGUAGE=PCL
+  assert.deepEqual(pjl.map((v) => v.kind), ['uel', 'pjl', 'pjl', 'uel']);
+  assert.ok(pjl.filter((v) => v.kind === 'pjl').every((v) => v.group === 'pjl'));
+  const language = await views({ name: 'enter language' });
+  assert.equal(language.length, 1);
+  assert.match(language[0].text, /ENTER LANGUAGE=PCL/);
+  // PJL lines belong to no other group: not to "unknown", nor to a group combined with a name
+  assert.ok((await views({ group: 'unknown' })).every((v) => v.kind !== 'pjl' && v.kind !== 'uel'));
+  assert.equal((await views({ group: 'job', name: 'enter language' })).length, 0);
+});
+
 test('a million rows: filters, outline and windows stay fast', () => {
   const c = new CommandIndex(16);
   const text = BY_KEY.get('TEXT').id;
