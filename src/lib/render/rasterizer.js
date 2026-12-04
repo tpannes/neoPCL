@@ -1,0 +1,437 @@
+/**
+ * Software rasterizer: draws a page's display list into an RGBA image at a scale of at most one
+ * output pixel per device dot (research R6). Larger views are enlarged by the viewer.
+ *
+ * Print model (IG chapter 16; PCL 5 Color TRM chapter 5): every mark has a source image S (the
+ * glyph or rule shape, black where it prints, or the raster image's colors) and a texture T (the
+ * current pattern in the foreground color). The resulting color is the raster operation
+ * ROP3(D, S, T) applied per color channel with white = all ones (RGB), where D is the color
+ * already on the page. Transparency:
+ *   - source transparent: white source pixels do not change the page;
+ *   - pattern transparent: where the pattern is white and the source black, the page is kept.
+ *
+ * Scaling down: each mark is split into runs of equal source color; the share of every output
+ * pixel a run covers is accumulated, and the pixel becomes the covered share of the result color
+ * plus the uncovered share of what was there (box filter). Patterns are drawn as their average
+ * color (shading as an even mix, research R7).
+ */
+
+/** Output pixels per accumulation band (limits memory for large marks). */
+const BAND_PIXELS = 1 << 22;
+
+/**
+ * Applies a ROP3 code to one channel value (Microsoft/HP ternary raster operation numbering:
+ * bit (T·4 + S·2 + D) of the code gives the result for those input bits).
+ * @param {number} code ROP3 code 0–255.
+ * @param {number} s Source byte.
+ * @param {number} t Texture byte.
+ * @param {number} d Destination byte.
+ * @returns {number} Result byte.
+ */
+export function rop3(code, s, t, d) {
+  switch (code) {
+    case 252: return t | s;
+    case 204: return s;
+    case 240: return t;
+    case 0: return 0;
+    case 255: return 255;
+    case 136: return s & d;
+    case 238: return s | d;
+    case 102: return s ^ d;
+    case 90: return t ^ d;
+    case 170: return d;
+    case 160: return t & d;
+    case 250: return t | d;
+    case 192: return t & s;
+    default: {
+      let r = 0;
+      const ns = ~s;
+      const nt = ~t;
+      const nd = ~d;
+      if (code & 1) r |= nt & ns & nd;
+      if (code & 2) r |= nt & ns & d;
+      if (code & 4) r |= nt & s & nd;
+      if (code & 8) r |= nt & s & d;
+      if (code & 16) r |= t & ns & nd;
+      if (code & 32) r |= t & ns & d;
+      if (code & 64) r |= t & s & nd;
+      if (code & 128) r |= t & s & d;
+      return r & 255;
+    }
+  }
+}
+
+/**
+ * True if a ROP3 result does not depend on the destination.
+ * @param {number} code ROP3 code.
+ * @returns {boolean} Independent of D.
+ */
+function independentOfD(code) {
+  return ((code >> 1) & 0x55) === (code & 0x55);
+}
+
+/**
+ * Renders a page.
+ * @param {object[]} marks Display list (interpreter marks).
+ * @param {{width: number, height: number}} page Physical page size in device dots.
+ * @param {{scale: number, region?: {x: number, y: number, width: number, height: number}}} o
+ *   Scale (output pixels per device dot, at most 1) and an optional region in output pixels.
+ * @returns {{width: number, height: number, pixels: Uint8ClampedArray}} RGBA image.
+ */
+export function renderMarks(marks, page, o) {
+  const scale = Math.min(1, o.scale);
+  const fullW = Math.max(1, Math.round(page.width * scale));
+  const fullH = Math.max(1, Math.round(page.height * scale));
+  const region = o.region ?? { x: 0, y: 0, width: fullW, height: fullH };
+  const W = Math.max(1, Math.round(region.width));
+  const H = Math.max(1, Math.round(region.height));
+  const rgb = new Uint8Array(W * H * 3).fill(255);
+  const ctx = { rgb, W, H, ox: region.x, oy: region.y, scale };
+  for (const m of marks) drawMark(ctx, m);
+  const pixels = new Uint8ClampedArray(W * H * 4);
+  for (let i = 0, j = 0; i < W * H; i++, j += 3) {
+    pixels[i * 4] = rgb[j];
+    pixels[i * 4 + 1] = rgb[j + 1];
+    pixels[i * 4 + 2] = rgb[j + 2];
+    pixels[i * 4 + 3] = 255;
+  }
+  return { width: W, height: H, pixels };
+}
+
+/**
+ * Device bounds of a mark.
+ * @param {object} m Mark.
+ * @returns {[number, number, number, number]} x0, y0, x1, y1 in device dots.
+ */
+export function markBounds(m) {
+  if (m.t === 'rect') return [m.x, m.y, m.x + m.w, m.y + m.h];
+  let u0;
+  let u1;
+  let v0;
+  let v1;
+  if (m.t === 'glyph') {
+    u0 = m.g.left * m.f;
+    u1 = (m.g.left + m.g.width) * m.f;
+    v0 = -m.g.top * m.f;
+    v1 = (-m.g.top + m.g.height) * m.f;
+  } else {
+    u0 = 0;
+    u1 = m.width * m.fx;
+    v0 = 0;
+    v1 = m.height * m.fy;
+  }
+  const a = local(m, u0, v0);
+  const b = local(m, u1, v1);
+  return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
+}
+
+/**
+ * Maps local mark coordinates (u along the text or row, v downwards) to device dots.
+ * @param {object} m Mark with anchor x, y and quarter turns q.
+ * @param {number} u Local u.
+ * @param {number} v Local v.
+ * @returns {[number, number]} Device position.
+ */
+function local(m, u, v) {
+  switch (m.q & 3) {
+    case 1: return [m.x + v, m.y - u];
+    case 2: return [m.x - u, m.y - v];
+    case 3: return [m.x - v, m.y + u];
+    default: return [m.x + u, m.y + v];
+  }
+}
+
+/**
+ * Draws one mark.
+ * @param {object} ctx Render context.
+ * @param {object} m Mark.
+ * @returns {void}
+ */
+function drawMark(ctx, m) {
+  const [dx0, dy0, dx1, dy1] = markBounds(m);
+  const s = ctx.scale;
+  const px0 = Math.max(0, Math.floor(dx0 * s - ctx.ox));
+  const py0 = Math.max(0, Math.floor(dy0 * s - ctx.oy));
+  const px1 = Math.min(ctx.W, Math.ceil(dx1 * s - ctx.ox));
+  const py1 = Math.min(ctx.H, Math.ceil(dy1 * s - ctx.oy));
+  if (px1 <= px0 || py1 <= py0) return;
+  const bw = px1 - px0;
+  const bandRows = Math.max(1, Math.floor(BAND_PIXELS / bw));
+  for (let by = py0; by < py1; by += bandRows) {
+    const band = { x0: px0, y0: by, x1: px1, y1: Math.min(py1, by + bandRows) };
+    drawBand(ctx, m, band);
+  }
+}
+
+/**
+ * Draws the part of a mark inside an output band.
+ * @param {object} ctx Render context.
+ * @param {object} m Mark.
+ * @param {{x0: number, y0: number, x1: number, y1: number}} band Output pixel rectangle.
+ * @returns {void}
+ */
+function drawBand(ctx, m, band) {
+  const bw = band.x1 - band.x0;
+  const bh = band.y1 - band.y0;
+  const acc = new Float32Array(bw * bh * 4); // r, g, b, coverage
+  const p = m.paint;
+  const tex = textureOf(p);
+  const depositor = makeDepositor(ctx, band, acc, bw, p, tex);
+  if (m.t === 'rect') {
+    depositor(m.x, m.y, m.x + m.w, m.y + m.h, 0, 0, 0);
+  } else if (m.t === 'glyph') {
+    drawBitmapRuns(m, m.g.bits, m.g.stride, m.g.width, m.g.height, m.g.left * m.f, -m.g.top * m.f, m.f, m.f,
+      null, p.st, depositor, ctx, band);
+  } else if (m.t === 'raster') {
+    drawRaster(m, depositor, ctx, band);
+  }
+  // composite
+  const rgb = ctx.rgb;
+  const W = ctx.W;
+  for (let y = 0; y < bh; y++) {
+    let a = y * bw * 4;
+    let o = ((band.y0 + y) * W + band.x0) * 3;
+    for (let x = 0; x < bw; x++, a += 4, o += 3) {
+      const cov = acc[a + 3];
+      if (cov <= 0) continue;
+      if (cov >= 0.999) {
+        rgb[o] = acc[a] / cov;
+        rgb[o + 1] = acc[a + 1] / cov;
+        rgb[o + 2] = acc[a + 2] / cov;
+      } else {
+        const k = 1 - cov;
+        rgb[o] = acc[a] + rgb[o] * k;
+        rgb[o + 1] = acc[a + 1] + rgb[o + 1] * k;
+        rgb[o + 2] = acc[a + 2] + rgb[o + 2] * k;
+      }
+    }
+  }
+}
+
+/**
+ * Average texture of a paint: the colors used where the pattern is set (`on`) and clear (`off`)
+ * and the share of set dots.
+ * @param {object} p Paint.
+ * @returns {{on: number[], off: number[], density: number}} Texture.
+ */
+function textureOf(p) {
+  return { on: p.color, off: [255, 255, 255], density: p.density };
+}
+
+/**
+ * Creates the function that adds one run (device rectangle of one source color) to the band's
+ * accumulator.
+ * @param {object} ctx Render context.
+ * @param {object} band Band.
+ * @param {Float32Array} acc Accumulator.
+ * @param {number} bw Band width.
+ * @param {object} p Paint.
+ * @param {object} tex Texture.
+ * @returns {(x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => void}
+ *   Depositor taking device coordinates and the source color.
+ */
+function makeDepositor(ctx, band, acc, bw, p, tex) {
+  const s = ctx.scale;
+  const ox = ctx.ox;
+  const oy = ctx.oy;
+  const rgb = ctx.rgb;
+  const W = ctx.W;
+  const rop = p.rop;
+  const indep = independentOfD(rop);
+  const dens = tex.density;
+  const parts = [];
+  // texture parts: [weight, texture color, skipIfSourceBlack]
+  if (dens >= 1) parts.push([1, tex.on]);
+  else if (dens <= 0) parts.push([1, tex.off, p.pt]);
+  else {
+    parts.push([dens, tex.on]);
+    parts.push([1 - dens, tex.off, p.pt]);
+  }
+  const res = [0, 0, 0];
+  return (x0, y0, x1, y1, sr, sg, sb) => {
+    const fx0 = x0 * s - ox;
+    const fy0 = y0 * s - oy;
+    const fx1 = x1 * s - ox;
+    const fy1 = y1 * s - oy;
+    const ix0 = Math.max(band.x0, Math.floor(fx0));
+    const iy0 = Math.max(band.y0, Math.floor(fy0));
+    const ix1 = Math.min(band.x1, Math.ceil(fx1));
+    const iy1 = Math.min(band.y1, Math.ceil(fy1));
+    if (ix1 <= ix0 || iy1 <= iy0) return;
+    const sourceBlack = sr === 0 && sg === 0 && sb === 0;
+    for (const [w, t, skipBlack] of parts) {
+      if (skipBlack && sourceBlack) continue;
+      if (indep) {
+        res[0] = rop3(rop, sr, t[0], 0);
+        res[1] = rop3(rop, sg, t[1], 0);
+        res[2] = rop3(rop, sb, t[2], 0);
+      }
+      for (let y = iy0; y < iy1; y++) {
+        const wy = (Math.min(fy1, y + 1) - Math.max(fy0, y)) * w;
+        if (wy <= 0) continue;
+        let a = ((y - band.y0) * bw + (ix0 - band.x0)) * 4;
+        let d = (y * W + ix0) * 3;
+        for (let x = ix0; x < ix1; x++, a += 4, d += 3) {
+          const area = (Math.min(fx1, x + 1) - Math.max(fx0, x)) * wy;
+          if (area <= 0) continue;
+          if (!indep) {
+            res[0] = rop3(rop, sr, t[0], rgb[d]);
+            res[1] = rop3(rop, sg, t[1], rgb[d + 1]);
+            res[2] = rop3(rop, sb, t[2], rgb[d + 2]);
+          }
+          acc[a] += res[0] * area;
+          acc[a + 1] += res[1] * area;
+          acc[a + 2] += res[2] * area;
+          acc[a + 3] += area;
+        }
+      }
+    }
+  };
+}
+
+/**
+ * Deposits the runs of a 1-bit image (glyph or black-and-white raster).
+ * @param {object} m Mark (anchor and rotation).
+ * @param {Uint8Array} bits Rows of 1-bit dots.
+ * @param {number} stride Bytes per row.
+ * @param {number} w Width in dots.
+ * @param {number} h Height in dots.
+ * @param {number} u0 Local u of the image's left edge (device dots).
+ * @param {number} v0 Local v of the image's top edge.
+ * @param {number} fx Device dots per image dot along u.
+ * @param {number} fy Device dots per image dot along v.
+ * @param {number[][]|null} palette Colors for bit 0 and bit 1 (null: white/black).
+ * @param {boolean} sourceTransparent White dots are not drawn.
+ * @param {Function} deposit Depositor.
+ * @param {object} ctx Render context.
+ * @param {object} band Band.
+ * @returns {void}
+ */
+function drawBitmapRuns(m, bits, stride, w, h, u0, v0, fx, fy, palette, sourceTransparent, deposit, ctx, band) {
+  const c0 = palette ? palette[0] : [255, 255, 255];
+  const c1 = palette ? palette[1] ?? [0, 0, 0] : [0, 0, 0];
+  const skip0 = sourceTransparent && isWhite(c0);
+  const skip1 = sourceTransparent && isWhite(c1);
+  const [j0, j1] = rowRange(m, v0, fy, h, ctx, band);
+  for (let j = j0; j < j1; j++) {
+    const row = j * stride;
+    const va = v0 + j * fy;
+    const vb = va + fy;
+    let i = 0;
+    while (i < w) {
+      const bit = (bits[row + (i >> 3)] >> (7 - (i & 7))) & 1;
+      // fast skip of whole zero bytes
+      if (bit === 0 && (i & 7) === 0 && bits[row + (i >> 3)] === 0 && skip0) {
+        i += 8;
+        continue;
+      }
+      let k = i + 1;
+      while (k < w && ((bits[row + (k >> 3)] >> (7 - (k & 7))) & 1) === bit) k++;
+      if (!(bit ? skip1 : skip0)) {
+        const c = bit ? c1 : c0;
+        depositLocal(m, deposit, u0 + i * fx, va, u0 + k * fx, vb, c);
+      }
+      i = k;
+    }
+  }
+}
+
+/**
+ * Deposits a local rectangle after mapping it to device coordinates.
+ * @param {object} m Mark.
+ * @param {Function} deposit Depositor.
+ * @param {number} ua Local u start.
+ * @param {number} va Local v start.
+ * @param {number} ub Local u end.
+ * @param {number} vb Local v end.
+ * @param {number[]} c Source color.
+ * @returns {void}
+ */
+function depositLocal(m, deposit, ua, va, ub, vb, c) {
+  const a = local(m, ua, va);
+  const b = local(m, ub, vb);
+  deposit(Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1]), c[0], c[1], c[2]);
+}
+
+/**
+ * Rows of an image that can touch a band (all rows when rows run sideways).
+ * @param {object} m Mark.
+ * @param {number} v0 Local v of row 0.
+ * @param {number} fy Device dots per row.
+ * @param {number} h Number of rows.
+ * @param {object} ctx Render context.
+ * @param {object} band Band.
+ * @returns {[number, number]} First row and end row.
+ */
+function rowRange(m, v0, fy, h, ctx, band) {
+  const q = m.q & 3;
+  if (q === 1 || q === 3) return [0, h];
+  const ya = (band.y0 + ctx.oy) / ctx.scale;
+  const yb = (band.y1 + ctx.oy) / ctx.scale;
+  let vA;
+  let vB;
+  if (q === 0) {
+    vA = ya - m.y;
+    vB = yb - m.y;
+  } else {
+    vA = m.y - yb;
+    vB = m.y - ya;
+  }
+  const j0 = Math.max(0, Math.floor((vA - v0) / fy) - 1);
+  const j1 = Math.min(h, Math.ceil((vB - v0) / fy) + 1);
+  return [j0, j1];
+}
+
+/**
+ * True for white.
+ * @param {number[]} c Color.
+ * @returns {boolean} White.
+ */
+function isWhite(c) {
+  return c[0] === 255 && c[1] === 255 && c[2] === 255;
+}
+
+/**
+ * Deposits a raster image.
+ * @param {object} m Raster mark.
+ * @param {Function} deposit Depositor.
+ * @param {object} ctx Render context.
+ * @param {object} band Band.
+ * @returns {void}
+ */
+function drawRaster(m, deposit, ctx, band) {
+  const st = m.paint.st;
+  if (m.kind === 'bits') {
+    drawBitmapRuns(m, m.data, m.stride, m.width, m.height, 0, 0, m.fx, m.fy, m.palette, st, deposit, ctx, band);
+    return;
+  }
+  const [j0, j1] = rowRange(m, 0, m.fy, m.height, ctx, band);
+  const pal = m.palette;
+  for (let j = j0; j < j1; j++) {
+    const va = j * m.fy;
+    const vb = va + m.fy;
+    let i = 0;
+    while (i < m.width) {
+      let c;
+      let k = i + 1;
+      if (m.kind === 'index') {
+        const v = m.data[j * m.stride + i];
+        while (k < m.width && m.data[j * m.stride + k] === v) k++;
+        c = pal[v % pal.length];
+      } else {
+        const o = j * m.stride + i * 3;
+        const r = m.data[o];
+        const g = m.data[o + 1];
+        const b = m.data[o + 2];
+        while (k < m.width) {
+          const q = j * m.stride + k * 3;
+          if (m.data[q] !== r || m.data[q + 1] !== g || m.data[q + 2] !== b) break;
+          k++;
+        }
+        c = [r, g, b];
+      }
+      if (!(st && isWhite(c))) depositLocal(m, deposit, i * m.fx, va, k * m.fx, vb, c);
+      i = k;
+    }
+  }
+}

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Only same-origin resources; print jobs never leave the device (FR-003). -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; img-src 'self' blob: data:; worker-src 'self' blob:; connect-src 'self'; style-src 'self'; font-src 'self' blob: data:">
+  <title>neoPCL Viewer</title>
+  <!-- SVG favicon for current browsers; the .ico (16 and 32 px) for the rest. -->
+  <link rel="icon" href="src/viewer/assets/icons/neopcl-favicon.ico" sizes="32x32">
+  <link rel="icon" href="src/viewer/assets/icons/neopcl-favicon.svg" type="image/svg+xml">
+  <!-- The stored light or dark theme, set before the page is drawn (theme.js). -->
+  <script src="src/viewer/theme-init.js"></script>
+  <link rel="stylesheet" href="src/viewer/styles/base.css">
+</head>
+<body>
+  <neopcl-app></neopcl-app>
+  <script type="module" src="src/viewer/app.js"></script>
+</body>
+</html>

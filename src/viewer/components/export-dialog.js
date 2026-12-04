@@ -1,0 +1,105 @@
+/**
+ * Export dialog: saves the current page, a range or all pages as PNG images at a chosen
+ * resolution, drawn by the worker (FR-032). PDF export is added with the PDF writer.
+ */
+
+import { el } from '../dom.js';
+import { t } from '../i18n/i18n.js';
+import { download } from '../download.js';
+
+/**
+ * The export dialog.
+ */
+export class ExportDialog {
+  /**
+   * @param {import('../worker-client.js').WorkerClient} client Worker client.
+   */
+  constructor(client) {
+    this.client = client;
+    this.which = el('select', { className: 'select' },
+      el('option', { attrs: { value: 'current' }, i18n: 'export.current' }),
+      el('option', { attrs: { value: 'all' }, i18n: 'export.all' }),
+      el('option', { attrs: { value: 'range' }, i18n: 'export.range' }));
+    this.range = el('input', { className: 'input', attrs: { type: 'text', placeholder: '1-3, 5', hidden: '' } });
+    this.which.addEventListener('change', () => { this.range.hidden = this.which.value !== 'range'; });
+    this.format = el('select', { className: 'select' },
+      el('option', { attrs: { value: 'png' }, i18n: 'export.png' }),
+      el('option', { attrs: { value: 'pdf' }, i18n: 'export.pdf' }));
+    this.dpi = el('select', { className: 'select' }, ...[96, 150, 200, 300, 600].map((d) => el('option', { attrs: { value: String(d) }, text: String(d) })));
+    this.dpi.value = '150';
+    this.progress = el('p', { className: 'muted' });
+    this.startBtn = el('button', { className: 'btn primary', i18n: 'export.start', attrs: { type: 'button' }, on: { click: () => this.#run() } });
+    const cancel = el('button', { className: 'btn', i18n: 'export.cancel', attrs: { type: 'button' }, on: { click: () => { this.cancelled = true; this.element.close(); } } });
+    this.element = el('dialog', {},
+      el('h2', { i18n: 'export.title' }),
+      el('div', { className: 'row' }, this.which, this.range),
+      el('div', { className: 'row' }, el('label', { i18n: 'export.format' }), this.format),
+      el('div', { className: 'row' }, el('label', { i18n: 'export.dpi' }), this.dpi),
+      this.progress,
+      el('div', { className: 'actions' }, cancel, this.startBtn));
+  }
+
+  /**
+   * Opens the dialog.
+   * @param {number} jobId Job id.
+   * @param {object} job Job record (name, pages).
+   * @param {number} current Current page.
+   * @returns {void}
+   */
+  open(jobId, job, current) {
+    this.jobId = jobId;
+    this.job = job;
+    this.current = current;
+    this.progress.textContent = '';
+    this.startBtn.disabled = false;
+    this.element.showModal();
+  }
+
+  /**
+   * Pages chosen in the dialog.
+   * @returns {number[]} Page numbers.
+   */
+  #pages() {
+    const count = this.job.pages.length;
+    if (this.which.value === 'current') return [this.current];
+    if (this.which.value === 'all') return Array.from({ length: count }, (_, i) => i + 1);
+    const out = new Set();
+    for (const part of this.range.value.split(',')) {
+      const m = /^\s*(\d+)\s*(?:-\s*(\d+))?\s*$/.exec(part);
+      if (!m) continue;
+      const a = Number(m[1]);
+      const b = Number(m[2] ?? m[1]);
+      for (let n = Math.max(1, a); n <= Math.min(count, b); n++) out.add(n);
+    }
+    return [...out].sort((x, y) => x - y);
+  }
+
+  /**
+   * Runs the export.
+   * @returns {Promise<void>} Done.
+   */
+  async #run() {
+    const pages = this.#pages();
+    if (!pages.length) return;
+    this.cancelled = false;
+    this.startBtn.disabled = true;
+    const dpi = Number(this.dpi.value);
+    const base = this.job.name.replace(/\.[^.]+$/, '');
+    if (this.format.value === 'pdf') {
+      this.progress.textContent = t('export.progress', { page: 1, count: pages.length });
+      const bytes = await this.client.request({ method: 'job.exportPdf', args: [this.jobId, pages, { dpi }], priority: 'normal' });
+      if (!this.cancelled) download(new Blob([bytes], { type: 'application/pdf' }), `${base}.pdf`);
+    } else {
+      for (let i = 0; i < pages.length && !this.cancelled; i++) {
+        this.progress.textContent = t('export.progress', { page: i + 1, count: pages.length });
+        const img = await this.client.request({ method: 'job.renderPage', args: [this.jobId, pages[i], { dpi }], priority: 'normal' });
+        const canvas = new OffscreenCanvas(img.width, img.height);
+        canvas.getContext('2d').putImageData(new ImageData(img.pixels, img.width, img.height), 0, 0);
+        const blob = await canvas.convertToBlob({ type: 'image/png' });
+        download(blob, `${base}-page${String(pages[i]).padStart(3, '0')}.png`);
+      }
+    }
+    this.startBtn.disabled = false;
+    if (!this.cancelled) this.element.close();
+  }
+}

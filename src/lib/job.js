@@ -1,0 +1,685 @@
+/**
+ * Job model: an opened PCL job with its index, and the operations of the public API that read
+ * from it (contracts/library-api.md).
+ */
+
+import { Tokenizer } from './pcl/tokenizer.js';
+import { Interpreter } from './pcl/interpreter.js';
+import { REGISTRY } from './pcl/registry/index.js';
+import { pageSize, U } from './pcl/state.js';
+import { renderMarks } from './render/rasterizer.js';
+import { commandView, findRows, buildOutline } from './pcl/command-views.js';
+import { decodeCommand, rasterRange } from './pcl/command-detail.js';
+import { hitTest, pageOfRow, marksOfRow } from './render/hit-test.js';
+import { glyphImage, rasterImage, patternImage } from './render/previews.js';
+import { writePdf } from './export/pdf-writer.js';
+import { jobSummary, pageFacts } from './details.js';
+import { TrueTypeFont } from './fonts/truetype.js';
+import { loadSubstitutes, substituteFile, substituteLabel } from './fonts/substitutes.js';
+import { typefaceInfo } from './fonts/typefaces.js';
+import { symbolSetName } from './fonts/soft-font.js';
+import { unicodeTable } from './fonts/symbol-sets.js';
+import { detectCodePage, chooseEncodings, SAMPLE_BYTES } from './text/encoding.js';
+import { buildPageText } from './text/text-runs.js';
+import { queryWords, searchPage } from './text/search.js';
+
+/** Device resolution of the display list. */
+export const DEVICE_DPI = 600;
+/** Number of page display lists kept for redrawing at another zoom. */
+const MARK_CACHE = 4;
+
+/**
+ * An opened job.
+ */
+export class Job {
+  /**
+   * @param {import('./io/byte-source.js').ByteSource} source The job's bytes.
+   * @param {object} index Result of buildIndex (or a rejection).
+   * @param {{name?: string, state?: string, language?: string, userFonts?: object[]}} [info] Extra
+   *   facts and the parsed user fonts the index was built with.
+   */
+  constructor(source, index, info = {}) {
+    this.source = source;
+    this.name = info.name ?? source.name ?? 'job.pcl';
+    this.state = info.state ?? 'ready';
+    this.language = info.language ?? 'pcl5';
+    this.ix = index;
+    /** @type {Map<number, {marks: object[], width: number, height: number}>} */
+    this.markCache = new Map();
+    /** @type {object[]} User fonts in effect (parseUserFonts). */
+    this.userFonts = info.userFonts ?? [];
+    /** @type {Map<number, {chars: object[], fonts: object[]}>} Printed characters per page. */
+    this.charCache = new Map();
+    /** @type {Map<number, {text: string, runs: object[]}>} Decoded page texts. */
+    this.textCache = new Map();
+    /** @type {Map<string, string>} Font name → code page chosen by the user (FR-072). */
+    this.encodingOverrides = new Map();
+    /** Code page detection for fonts with unknown symbol sets (undefined = not run yet). */
+    this.detected = undefined;
+    /** @type {Map<string, object>} Fonts seen in page texts, by name (textInfo). */
+    this.textFonts = new Map();
+  }
+
+  /**
+   * Job facts for the Details panel and the status bar.
+   * @returns {object} Summary.
+   */
+  summary() {
+    return jobSummary(this);
+  }
+
+
+  /**
+   * PJL lines of the job.
+   * @returns {object[]} PJL commands.
+   */
+  pjl() {
+    return this.ix.pjl.commands.map((c) => ({ ...c, variables: { ...c.variables } }));
+  }
+
+  /**
+   * Page entries without state snapshots.
+   * @returns {object[]} Pages.
+   */
+  pages() {
+    return this.ix.pages.map((p) => pageInfo(p));
+  }
+
+  /**
+   * Groups pages into sheets: in duplex mode a front and a back side share a sheet (IG 6-4,
+   * `Esc&l#S` and `Esc&a#G`; PJL DUPLEX/BINDING). Copies are reported, not repeated.
+   * @returns {{number: number, front: number|null, back: number|null, duplex: number}[]} Sheets.
+   */
+  sheets() {
+    const out = [];
+    let open = null;
+    for (const p of this.ix.pages) {
+      const dup = p.duplex || 0;
+      const sameFormat = open && open.pageSize === p.pageSize;
+      if (dup && open && open.back === null && open.duplex === dup && sameFormat && p.side !== 1) {
+        open.back = p.number;
+        open = null;
+        continue;
+      }
+      const sheet = { number: out.length + 1, front: null, back: null, duplex: dup, pageSize: p.pageSize };
+      if (dup && p.side === 2) {
+        sheet.back = p.number;
+        open = null;
+      } else {
+        sheet.front = p.number;
+        open = dup ? sheet : null;
+      }
+      out.push(sheet);
+    }
+    return out.map(({ pageSize: _ps, ...s }) => s);
+  }
+
+  /**
+   * Diagnostics, optionally filtered.
+   * @param {{severity?: string[], code?: string, page?: number}} [filter] Filter.
+   * @returns {object[]} Diagnostics.
+   */
+  diagnostics(filter) {
+    return this.ix.diagnostics.list(filter);
+  }
+
+  /**
+   * Number of command rows.
+   * @returns {number} Count.
+   */
+  commandCount() {
+    return this.ix.commands.length;
+  }
+
+  /**
+   * Reads raw bytes (hex view; at most 64 KB).
+   * @param {number} offset Start.
+   * @param {number} length Number of bytes.
+   * @returns {Promise<Uint8Array>} Bytes.
+   */
+  async readBytes(offset, length) {
+    return this.source.read(offset, Math.min(length, 65536));
+  }
+
+  /**
+   * Builds (or takes from the cache) the display list of a page.
+   * @param {number} n Page number.
+   * @returns {Promise<{marks: object[], width: number, height: number}>} Display list and the
+   *   physical page size in device dots.
+   */
+  async displayList(n) {
+    const page = this.#page(n);
+    const cached = this.markCache.get(n);
+    if (cached) {
+      this.markCache.delete(n);
+      this.markCache.set(n, cached);
+      return cached;
+    }
+    const interp = await this.#interpret(n, false);
+    const size = pageSize(page.pageSize) ?? pageSize(2);
+    const k = DEVICE_DPI / U;
+    const result = { marks: interp.marks, width: Math.round(size.width * k), height: Math.round(size.length * k) };
+    this.markCache.set(n, result);
+    while (this.markCache.size > MARK_CACHE) this.markCache.delete(this.markCache.keys().next().value);
+    return result;
+  }
+
+  /**
+   * Interprets one page in render mode.
+   * @param {number} n Page number.
+   * @param {boolean} textOnly Collect the printed characters only (no raster, no glyph images).
+   * @returns {Promise<Interpreter>} Interpreter after the page.
+   */
+  async #interpret(n, textOnly) {
+    const page = this.#page(n);
+    const ix = this.ix;
+    const bytes = await this.source.read(page.start, page.end - page.start);
+    // substitutes are loaded before drawing; the interpreter itself is synchronous
+    if (ix.fontRequests?.size) await loadSubstitutes([...ix.fontRequests.values()].map((r) => r.file));
+    const interp = new Interpreter({
+      mode: 'render', store: ix.store, state: structuredClone(page.snapshot), textOnly,
+      defaults: structuredClone(page.defaults), deviceDpi: DEVICE_DPI, fonts: { user: this.userFonts },
+    });
+    interp.page = n;
+    let row = Math.max(0, ix.commands.rowAt(page.start));
+    const tk = new Tokenizer((t) => interp.token(t, row++), { keepData: true });
+    tk.feed(bytes, page.start, true);
+    tk.finish(page.end);
+    interp.finish(page.end);
+    return interp;
+  }
+
+  // ---------------------------------------------------------------- text and search (US5)
+
+  /**
+   * The characters a page prints (cached).
+   * @param {number} n Page number.
+   * @returns {Promise<{chars: object[], fonts: object[]}>} Characters and their fonts.
+   */
+  async #pageChars(n) {
+    let c = this.charCache.get(n);
+    if (c) return c;
+    const interp = await this.#interpret(n, true);
+    c = { chars: interp.chars, fonts: interp.textFonts };
+    for (const f of c.fonts) if (!this.textFonts.has(f.name)) this.textFonts.set(f.name, f);
+    this.charCache.set(n, c);
+    return c;
+  }
+
+  /**
+   * The fonts of the job for the encoding choice: downloaded fonts, printer fonts and the fonts
+   * seen in page texts so far.
+   * @returns {{name: string, symbolSet: number|null, unicode: Uint16Array|null}[]} Fonts by name.
+   */
+  #encodingFonts() {
+    const out = new Map();
+    for (const { id, version } of this.ix.store.list('font')) {
+      const h = version.value?.header;
+      if (!h) continue;
+      const name = h.name?.trim() || `Font ID ${id}`;
+      const unbound = !h.bitmap && (h.symbolSet === 56 || h.fontType >= 10);
+      if (!out.has(name)) out.set(name, { name, symbolSet: h.symbolSet, unicode: unbound ? unicodeTable(277) : unicodeTable(h.symbolSet) });
+    }
+    for (const r of this.ix.fontRequests?.values() ?? []) {
+      const name = r.typefaceName ?? `Typeface ${r.typeface}`;
+      if (!out.has(name)) out.set(name, { name, symbolSet: r.symbolSet, unicode: unicodeTable(r.symbolSet) ?? unicodeTable(277) });
+    }
+    for (const f of this.textFonts.values()) out.set(f.name, f);
+    return [...out.values()];
+  }
+
+  /**
+   * Detects the code page of fonts with unknown symbol sets once per job (FR-071): samples their
+   * text from the first pages.
+   * @returns {Promise<object|null>} Detection result, or null when no font needs it.
+   */
+  async #detect() {
+    if (this.detected !== undefined) return this.detected;
+    if (this.state === 'rejected' || !this.#encodingFonts().some((f) => !f.unicode)) {
+      if (this.state !== 'indexing') this.detected = null;
+      return null;
+    }
+    const sample = [];
+    for (let n = 1; n <= this.ix.pages.length && sample.length < SAMPLE_BYTES; n++) {
+      const { chars, fonts } = await this.#pageChars(n);
+      for (const c of chars) if (!fonts[c.f].unicode && sample.length < SAMPLE_BYTES) sample.push(c.code);
+    }
+    const detected = sample.length ? detectCodePage(sample) : null;
+    // while indexing, fonts and pages are still coming: decide again later
+    if (this.state === 'ready') this.detected = detected;
+    return detected;
+  }
+
+  /**
+   * The text encoding of every font (FR-071).
+   * @returns {Promise<import('./text/encoding.js').EncodingChoice[]>} Choices by font name.
+   */
+  async encodings() {
+    const detected = await this.#detect();
+    return chooseEncodings(this.#encodingFonts(), detected, this.encodingOverrides);
+  }
+
+  /**
+   * Sets or clears the code page of a font name (FR-072); page texts are decoded again.
+   * @param {string} font Font name.
+   * @param {string|null} codePage Code page id, or null for the automatic choice.
+   * @returns {void}
+   */
+  setEncoding(font, codePage) {
+    if (codePage) this.encodingOverrides.set(font, codePage);
+    else this.encodingOverrides.delete(font);
+    this.textCache.clear();
+  }
+
+  /**
+   * Sets all code page overrides at once (e.g. those remembered on the device).
+   * @param {Record<string, string>} map Font name → code page id.
+   * @returns {void}
+   */
+  setEncodings(map) {
+    this.encodingOverrides = new Map(Object.entries(map ?? {}).filter(([, v]) => v));
+    this.textCache.clear();
+  }
+
+  /**
+   * The text of a page (FR-070).
+   * @param {number} n Page number.
+   * @returns {Promise<{text: string, runs: import('./text/text-runs.js').TextRun[]}>} Page text
+   *   and its runs in drawing order.
+   */
+  async pageText(n) {
+    const cached = this.textCache.get(n);
+    if (cached) return cached;
+    const { chars, fonts } = await this.#pageChars(n);
+    const detected = await this.#detect();
+    const byName = new Map(chooseEncodings(fonts, detected, this.encodingOverrides).map((c) => [c.font, c]));
+    const pt = buildPageText(chars, fonts, (f) => byName.get(f.name));
+    this.textCache.set(n, pt);
+    return pt;
+  }
+
+  /**
+   * Searches the text of all pages (FR-070).
+   * @param {string} query Query: every word of a page that contains a query word matches.
+   * @param {{from?: number}} [o] Page the search starts at: `first` is the first hit on or after it.
+   * @returns {Promise<{hits: import('./text/search.js').SearchHit[], first: number,
+   *   unsearchableFonts: string[]}>} Every occurrence in page order, the index of the first hit
+   *   from `from`, and the fonts whose text cannot be searched (symbol fonts).
+   */
+  async search(query, o = {}) {
+    const words = queryWords(query);
+    const hits = [];
+    if (words.length && this.state !== 'rejected') {
+      for (let n = 1; n <= this.ix.pages.length; n++) hits.push(...searchPage(n, await this.pageText(n), words));
+    }
+    const from = o.from ?? 1;
+    const i = hits.findIndex((h) => h.page >= from);
+    const unsearchableFonts = (await this.encodings()).filter((c) => c.symbolFont && c.reason !== 'user').map((c) => c.font);
+    return { hits, first: hits.length ? Math.max(0, i) : -1, unsearchableFonts };
+  }
+
+  /**
+   * Draws a page.
+   * @param {number} n Page number (1-based).
+   * @param {{scale?: number, dpi?: number, region?: object}} [o] Scale in output pixels per device
+   *   dot (or `dpi`), optional region in output pixels.
+   * @returns {Promise<{width: number, height: number, pixels: Uint8ClampedArray, pageWidth: number,
+   *   pageHeight: number, deviceDpi: number}>} RGBA image.
+   */
+  async renderPage(n, o = {}) {
+    const dl = await this.displayList(n);
+    const scale = o.dpi ? o.dpi / DEVICE_DPI : o.scale ?? 96 / DEVICE_DPI;
+    const img = renderMarks(dl.marks, { width: dl.width, height: dl.height }, { scale, region: o.region });
+    return { ...img, pageWidth: dl.width, pageHeight: dl.height, deviceDpi: DEVICE_DPI };
+  }
+
+  /**
+   * Fonts of the job (FR-040, FR-060): the soft fonts it downloads and the printer fonts it asks
+   * for without downloading them, with the font drawn instead.
+   * @returns {{soft: object[], requested: object[]}} Fonts.
+   */
+  fonts() {
+    const store = this.ix.store;
+    const soft = [];
+    const pagesOf = new Map();
+    for (const p of this.ix.pages) for (const id of p.fonts) {
+      if (!pagesOf.has(id)) pagesOf.set(id, []);
+      pagesOf.get(id).push(p.number);
+    }
+    for (const { id, version } of store.list('font')) {
+      const f = version.value;
+      if (!f?.header) continue;
+      const h = f.header;
+      soft.push({
+        id, name: h.name, format: h.format, bitmap: h.bitmap, scalable: h.scalable, symbolSet: symbolSetName(h.symbolSet),
+        spacing: h.spacing === 0 ? 'fixed' : 'proportional', typeface: h.typeface, typefaceName: typefaceInfo(h.typeface).name,
+        height: h.bitmap ? (h.height / 4) * (72 / h.yResolution) : null, characters: f.charCount, definedAt: version.definedAt,
+        pages: pagesOf.get(id) ?? [],
+      });
+    }
+    const requested = [...(this.ix.fontRequests?.values() ?? [])].map((r) => {
+      const user = this.#userFontFor(r);
+      return {
+        key: r.key, typeface: r.typeface, typefaceName: r.typefaceName, drawnAs: r.used, bold: r.bold, italic: r.italic,
+        spacing: r.spacing === 0 ? 'fixed' : 'proportional', symbolSet: symbolSetName(r.symbolSet), sizes: [...r.sizes],
+        pages: [...r.pages].sort((a, b) => a - b),
+        substitute: user ? { source: 'user', name: user.label, fileName: user.fileName } : { source: 'substitute', name: substituteLabel(r.file), fileName: r.file },
+      };
+    });
+    return { soft, requested };
+  }
+
+  /**
+   * Sets the fonts the user added for printer fonts (FR-042). Pages that use an affected
+   * printer font are drawn again.
+   * @param {{typeface: number, bold?: boolean, italic?: boolean, bytes: Uint8Array, fileName?: string,
+   *   source?: string}[]} list User fonts.
+   * @returns {{pagesInvalidated: number[], errors: {fileName: string, message: string}[]}} Pages to
+   *   redraw and fonts that could not be read.
+   */
+  setUserFonts(list) {
+    const { fonts, errors } = parseUserFonts(list);
+    const before = new Map(this.ix.fontRequests ? [...this.ix.fontRequests.values()].map((r) => [r.key, this.#userFontFor(r)]) : []);
+    this.userFonts = fonts;
+    const pages = new Set();
+    for (const r of this.ix.fontRequests?.values() ?? []) {
+      if (before.get(r.key) !== this.#userFontFor(r)) for (const p of r.pages) pages.add(p);
+    }
+    for (const p of pages) {
+      this.markCache.delete(p);
+      this.charCache.delete(p);
+      this.textCache.delete(p);
+    }
+    return { pagesInvalidated: [...pages].sort((a, b) => a - b), errors };
+  }
+
+  /**
+   * The user font used for a requested printer font, as the interpreter picks it.
+   * @param {object} r Request.
+   * @returns {object|undefined} User font.
+   */
+  #userFontFor(r) {
+    return this.userFonts.find((u) => u.typeface === r.used && u.bold === r.bold && u.italic === r.italic)
+      ?? this.userFonts.find((u) => u.typeface === r.used);
+  }
+
+  /**
+   * Exports pages as one PDF document, each page an image at its physical size (FR-032).
+   * @param {number[]} pages Page numbers.
+   * @param {{dpi?: number}} [o] Resolution of the page images (default 300, at most the device
+   *   resolution).
+   * @returns {Promise<Uint8Array>} PDF bytes.
+   */
+  async exportPdf(pages, o = {}) {
+    const dpi = Math.min(DEVICE_DPI, Math.max(30, o.dpi ?? 300));
+    const job = this;
+    async function* images() {
+      for (const n of pages) {
+        const img = await job.renderPage(n, { dpi });
+        yield { ...img, widthPt: (img.pageWidth * 72) / DEVICE_DPI, heightPt: (img.pageHeight * 72) / DEVICE_DPI };
+      }
+    }
+    return writePdf(images(), { title: this.name });
+  }
+
+  /**
+   * Finds the topmost mark at a point.
+   * @param {number} n Page number.
+   * @param {number} x Device x in dots.
+   * @param {number} y Device y in dots.
+   * @returns {Promise<{commandRow: number, macroCallRow: number|null, bounds: number[]}|null>} Hit.
+   */
+  async hitTest(n, x, y) {
+    const { marks } = await this.displayList(n);
+    return hitTest(marks, x, y);
+  }
+
+  /**
+   * Facts about one page.
+   * @param {number} n Page number.
+   * @returns {object} Page details.
+   */
+  pageDetails(n) {
+    return pageFacts(this, this.#page(n));
+  }
+
+
+  /**
+   * Views of command rows for the inspector (FR-050).
+   * @param {number} from First row (with a filter: first position in the matching rows).
+   * @param {number} count Number of rows.
+   * @param {object} [filter] Filter (command-views.js findRows); null for all rows.
+   * @returns {Promise<object[]>} Command views.
+   */
+  async commands(from, count, filter = null) {
+    const c = this.ix.commands;
+    if (filter) {
+      const rows = this.#filtered(filter).subarray(from, from + count);
+      const out = [];
+      for (const r of rows) out.push((await this.commands(r, 1))[0]);
+      return out;
+    }
+    const to = Math.min(c.length, from + count);
+    if (to <= from) return [];
+    const spanStart = c.offset[from];
+    const spanEnd = c.offset[to - 1] + Math.min(c.size[to - 1], 64);
+    let span = null;
+    if (spanEnd - spanStart <= 4 * 1024 * 1024) span = await this.source.read(spanStart, spanEnd - spanStart);
+    const out = [];
+    for (let r = from; r < to; r++) {
+      const len = Math.min(c.size[r], 64);
+      let bytes;
+      if (span) bytes = span.subarray(c.offset[r] - spanStart, c.offset[r] - spanStart + len);
+      else bytes = await this.source.read(c.offset[r], len);
+      out.push(commandView(c, r, bytes));
+    }
+    return out;
+  }
+
+  /**
+   * Rows matching a filter (FR-054).
+   * @param {object} filter Filter (command-views.js findRows).
+   * @returns {number[]} Rows.
+   */
+  findCommands(filter) {
+    return { rows: this.#filtered(filter ?? {}).slice() };
+  }
+
+  /**
+   * Matching rows of a filter (the last filter is kept, so windows over it are cheap).
+   * @param {object} filter Filter.
+   * @returns {Uint32Array} Rows.
+   */
+  #filtered(filter) {
+    const key = JSON.stringify(filter);
+    if (this.lastFilter?.key !== key) this.lastFilter = { key, rows: Uint32Array.from(findRows(this.ix.commands, filter)) };
+    return this.lastFilter.rows;
+  }
+
+  /**
+   * The blocks the command list is grouped by (FR-051): PJL, pages, and inside pages font
+   * downloads, macro definitions, raster images and HP-GL/2.
+   * @returns {import('./pcl/command-views.js').Section[]} Sections in row order.
+   */
+  outline() {
+    if (!this.outlineCache) this.outlineCache = buildOutline(this.ix.commands, this.ix.pages.length);
+    return this.outlineCache;
+  }
+
+  /**
+   * The first command row of a page.
+   * @param {number} n Page number.
+   * @returns {number} Row.
+   */
+  firstRowOfPage(n) {
+    return Math.max(0, this.ix.commands.rowAt(this.#page(n).start));
+  }
+
+  /**
+   * Bytes of the job for the hex view.
+   * @param {number} offset First byte.
+   * @param {number} length Number of bytes (at most 64 KB).
+   * @returns {Promise<Uint8Array>} Bytes.
+   */
+  async readBytes(offset, length) {
+    const start = Math.max(0, Math.min(this.source.size, offset));
+    return this.source.read(start, Math.max(0, Math.min(65536, length)));
+  }
+
+  /**
+   * Image of a downloaded character (FR-052).
+   * @param {number} fontId Soft font ID.
+   * @param {number} code Character code.
+   * @param {number} [at] Byte offset (default: the end of the job).
+   * @returns {object|null} RGBA image.
+   */
+  glyphImage(fontId, code, at = Infinity) {
+    return glyphImage(this.ix.store, fontId, code, at);
+  }
+
+  /**
+   * Image of the raster graphics a command belongs to (FR-052).
+   * @param {number} row Command row inside a raster block.
+   * @returns {Promise<object|null>} RGBA image (reduced for large images).
+   */
+  async rasterImage(row) {
+    const range = rasterRange(this.ix.commands, row);
+    if (!range) return null;
+    const page = pageOfRow(this.ix, range.start);
+    if (!page) return null;
+    const { marks } = await this.displayList(page);
+    const m = marks.find((x) => x.t === 'raster' && x.row >= range.first && x.row <= range.last);
+    return m ? rasterImage(m) : null;
+  }
+
+  /**
+   * The row containing a byte offset.
+   * @param {number} offset Byte offset.
+   * @returns {number} Row, or −1.
+   */
+  rowAt(offset) {
+    return this.ix.commands.rowAt(offset);
+  }
+
+  /**
+   * Everything the inspector shows about one command (FR-052).
+   * @param {number} row Command row.
+   * @returns {Promise<{view: object, spec: string|null, fields: object[], dataBlock: object|null,
+   *   links: object[], preview: object|null, drawsOn: number, bytes: Uint8Array}>} Detail: the
+   *   decoded fields, the byte range of the data block, related commands, a picture (glyph,
+   *   raster image or pattern), the page the command draws on (0 if none) and the first 4 KB.
+   */
+  async commandDetail(row) {
+    const c = this.ix.commands;
+    if (row < 0 || row >= c.length) throw new RangeError(`row ${row} does not exist`);
+    const bytes = await this.source.read(c.offset[row], Math.min(c.size[row], 4096));
+    const view = commandView(c, row, bytes);
+    const e = REGISTRY[c.registryId[row]];
+    const d = decodeCommand(c, row, bytes, this.ix.store);
+    let preview = null;
+    if (d.glyph) {
+      const img = glyphImage(this.ix.store, d.glyph.fontId, d.glyph.code, c.offset[row] + c.size[row]);
+      if (img) preview = { kind: 'glyph', ...img };
+    } else if (d.raster) {
+      const img = await this.rasterImage(row);
+      if (img) preview = { kind: 'raster', ...img };
+    } else if (e?.dataKind === 'pattern' && d.dataBlock) {
+      const data = d.dataBlock.length <= 65536 ? await this.source.read(d.dataBlock.offset, d.dataBlock.length) : null;
+      const img = data && patternImage(data);
+      if (img) preview = { kind: 'pattern', ...img };
+    }
+    // only commands that leave marks can be shown on the page
+    let drawsOn = 0;
+    if (view.kind === 'text' || ['text', 'area', 'raster', 'macro', 'hpgl'].includes(e?.group)) {
+      const res = await this.marksOf(row);
+      if (res?.bounds.length) drawsOn = res.page;
+    }
+    return {
+      view, spec: e?.spec ?? null, fields: d.fields, dataBlock: d.dataBlock, links: d.links, preview, drawsOn, bytes,
+    };
+  }
+
+  /**
+   * The marks a command drew (directly or as the call of a macro) (FR-053).
+   * @param {number} row Command row.
+   * @returns {Promise<{page: number, bounds: number[][]}|null>} Page and mark bounds.
+   */
+  async marksOf(row) {
+    const c = this.ix.commands;
+    if (row < 0 || row >= c.length) throw new RangeError(`row ${row} does not exist`);
+    const target = rasterRange(c, row)?.start ?? row;
+    const page = pageOfRow(this.ix, target);
+    if (!page) return null;
+    const { marks } = await this.displayList(page);
+    let bounds = marksOfRow(marks, target);
+    const range = rasterRange(c, row);
+    if (range && !bounds.length) {
+      bounds = marksOfRow(marks.filter((m) => m.t === 'raster' && m.row >= range.first && m.row <= range.last), marks.find((m) => m.t === 'raster' && m.row >= range.first && m.row <= range.last)?.row ?? -1);
+    }
+    return { page, bounds };
+  }
+
+  /**
+   * Releases the job.
+   * @returns {Promise<void>} Done.
+   */
+  async close() {
+    this.markCache.clear();
+    this.charCache.clear();
+    this.textCache.clear();
+    await this.source.close?.();
+  }
+
+  /**
+   * Page entry by number.
+   * @param {number} n Page number.
+   * @returns {object} Page entry.
+   */
+  #page(n) {
+    const p = this.ix.pages[n - 1];
+    if (!p) throw new RangeError(`page ${n} does not exist`);
+    return p;
+  }
+}
+
+/**
+ * Page entry without its snapshot (structured-clone friendly).
+ * @param {object} p Page entry.
+ * @returns {object} Page info.
+ */
+export function pageInfo(p) {
+  const size = pageSize(p.pageSize);
+  return {
+    number: p.number, start: p.start, end: p.end, duplex: p.duplex, side: p.side, copies: p.copies,
+    pageSize: p.pageSize, orientation: p.orientation, fonts: [...p.fonts], macros: [...p.macros],
+    widthDots: size ? Math.round(size.width * DEVICE_DPI / U) : 0,
+    heightDots: size ? Math.round(size.length * DEVICE_DPI / U) : 0,
+  };
+}
+
+/**
+ * Reads user font files.
+ * @param {{typeface: number, bold?: boolean, italic?: boolean, bytes: Uint8Array, fileName?: string,
+ *   source?: string}[]} list User fonts.
+ * @returns {{fonts: object[], errors: {fileName: string, message: string}[]}} Parsed fonts and
+ *   files that could not be read.
+ */
+export function parseUserFonts(list = []) {
+  const fonts = [];
+  const errors = [];
+  for (const u of list) {
+    try {
+      const ttf = TrueTypeFont.fromFile(u.bytes instanceof Uint8Array ? u.bytes : new Uint8Array(u.bytes));
+      fonts.push({
+        typeface: u.typeface, bold: u.bold ?? false, italic: u.italic ?? false, ttf,
+        label: ttf.name, fileName: u.fileName ?? ttf.name, source: u.source ?? 'file',
+      });
+    } catch (e) {
+      errors.push({ fileName: u.fileName ?? '', message: e.message });
+    }
+  }
+  return { fonts, errors };
+}
+
+/** Substitute file for a typeface (exported for the viewer's font list). */
+export { substituteFile };

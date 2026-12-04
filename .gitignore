@@ -1,0 +1,32 @@
+.claude/
+
+.DS_Store
+
+# Node.js / editor
+node_modules/
+*.log
+.env*
+*.tmp
+*.swp
+Thumbs.db
+.vscode/
+.idea/
+
+# Print files from the test system (contain personal data, local only)
+samples/
+
+# Reference material (third-party sources and HP manuals, local only)
+external_projects/
+_public_documentation/
+
+# Local development files (not in version control)
+package.json
+tools/
+perf/
+
+# Specification and Spec Kit files (local only)
+specs/
+.specify/
+
+# Liberation font downloads (the TTFs used are in assets/fonts/)
+liberation-fonts/

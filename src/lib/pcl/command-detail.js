@@ -1,0 +1,322 @@
+/**
+ * Decoded details of one command for the inspector (FR-052): the meaning of its value and the
+ * fields of its data block — font headers (IG 10), character descriptors (IG 11), symbol set
+ * definitions (IG 12-6), raster rows (IG 13), Configure Image Data and palette entries
+ * (IG 14-15, 14-36), user patterns (IG 16-18) and macros (IG 18) — together with the byte range
+ * of the data block for the hex view and links to related commands.
+ */
+
+import { REGISTRY, BY_KEY } from './registry/index.js';
+import { FLAG } from './command-index.js';
+import { decodeFontHeader, HEADER_FORMATS, symbolSetName } from '../fonts/soft-font.js';
+import { readSegments, readTrueTypeChar } from '../fonts/truetype.js';
+import { decodeCid, COLOR_SPACES, ENCODINGS } from '../color/color.js';
+import { decodeUserPattern } from '../color/patterns.js';
+
+const ID = Object.fromEntries(['*cD', '*cE', '&fY', '&fX', '*bM', '*rA', '*rC', '*rB', '*bW', '*bV', '*vA', '*vB', '*vC', '*rS', '*cG']
+  .map((k) => [k, BY_KEY.get(k).id]));
+
+/** How far back a related setting (font ID, character code, compression) is looked for. */
+const LOOK_BACK = 200000;
+
+/**
+ * @typedef {object} DetailField
+ * @property {string} name Field name.
+ * @property {string} value Value as text.
+ */
+
+/**
+ * @typedef {object} CommandDecoding
+ * @property {DetailField[]} fields Decoded fields.
+ * @property {{offset: number, length: number}|null} dataBlock Byte range of the data block.
+ * @property {{label: string, row: number}[]} links Related commands (e.g. the font ID in effect).
+ * @property {{fontId: number, code: number}|null} glyph Character to preview, if any.
+ * @property {boolean} raster True if a raster image preview belongs to the command.
+ * @property {number|null} patternId User pattern to preview, if any.
+ */
+
+/**
+ * Finds the last earlier row with a given registry entry.
+ * @param {import('./command-index.js').CommandIndex} c Command index.
+ * @param {number} row Row to start before.
+ * @param {number} id Registry id.
+ * @param {number} [stop] Do not look before this row.
+ * @returns {number} Row, or −1.
+ */
+export function findBack(c, row, id, stop = Math.max(0, row - LOOK_BACK)) {
+  for (let r = row - 1; r >= stop; r--) if (c.registryId[r] === id) return r;
+  return -1;
+}
+
+/**
+ * Decodes a command row.
+ * @param {import('./command-index.js').CommandIndex} c Command index.
+ * @param {number} row Row.
+ * @param {Uint8Array} bytes Bytes of the row (the first 4 KB or more).
+ * @param {import('./resource-store.js').ResourceStore} store Resources of the job.
+ * @returns {CommandDecoding} Decoding.
+ */
+export function decodeCommand(c, row, bytes, store) {
+  const e = REGISTRY[c.registryId[row]];
+  const value = Number.isNaN(c.value[row]) ? null : c.value[row];
+  const out = { fields: [], dataBlock: null, links: [], glyph: null, raster: false, patternId: null };
+  const f = (name, v) => out.fields.push({ name, value: String(v) });
+  if (!e) return out;
+  if (value !== null && c.kind[row] === 1) {
+    const meaning = e.values?.[value];
+    f('Value', `${value}${e.unit ? ` ${e.unit}` : ''}${meaning ? ` — ${meaning}` : ''}`);
+  }
+  const link = (label, r) => {
+    if (r >= 0) out.links.push({ label, row: r });
+  };
+
+  if (e.dataKind) {
+    const length = Math.max(0, Math.trunc(value ?? 0));
+    const head = c.size[row] - length;
+    out.dataBlock = { offset: c.offset[row] + head, length };
+    f('Data bytes', length);
+    const data = bytes.subarray(head);
+    decodeData(e.dataKind, data, c, row, store, out, f, link);
+  }
+
+  switch (e.key) {
+    case '*cE': {
+      const r = findBack(c, row, ID['*cD']);
+      if (r >= 0) link('Font ID', r);
+      break;
+    }
+    case '&fX': {
+      const id = macroIdAt(c, row);
+      if (id !== null) f('Macro ID', id);
+      if (value === 0 || value === 1) {
+        const other = value === 0 ? findForward(c, row, ID['&fX'], 1) : findBack(c, row, ID['&fX']);
+        if (other >= 0) {
+          link(value === 0 ? 'End of definition' : 'Start of definition', other);
+          const first = value === 0 ? row + 1 : other + 1;
+          const last = value === 0 ? other - 1 : row - 1;
+          f('Body', `rows ${first}–${last} (${Math.max(0, last - first + 1)} commands)`);
+        }
+      } else if (value >= 2 && value <= 4 && id !== null) {
+        const m = store.get('macro', id, c.offset[row]);
+        if (m) {
+          link('Macro definition', m.firstRow - 1);
+          f('Body', `${m.end - m.start} bytes`);
+        } else f('Problem', `macro ${id} is not defined here`);
+      }
+      break;
+    }
+    case '*vI': {
+      const comps = ['*vA', '*vB', '*vC'].map((k) => {
+        const r = findBack(c, row, ID[k], Math.max(0, row - 16));
+        return r >= 0 ? c.value[r] : 0;
+      });
+      f('Color components', comps.join(', '));
+      break;
+    }
+    case '*rA':
+    case '*rC':
+    case '*rB':
+    case '*bM':
+    case '*rS':
+      out.raster = rasterRange(c, row) !== null;
+      break;
+    case '*cG':
+      out.patternId = value;
+      break;
+    default:
+  }
+  if ((c.flags[row] & FLAG.inMacro) !== 0) link('Start of macro definition', findBack(c, row, ID['&fX']));
+  return out;
+}
+
+/**
+ * Decodes the data block of a command.
+ * @param {string} kind Data kind from the registry.
+ * @param {Uint8Array} data Data bytes (possibly only the first part).
+ * @param {import('./command-index.js').CommandIndex} c Command index.
+ * @param {number} row Row.
+ * @param {import('./resource-store.js').ResourceStore} store Resources.
+ * @param {CommandDecoding} out Result to fill.
+ * @param {(name: string, v: *) => void} f Adds a field.
+ * @param {(label: string, r: number) => void} link Adds a link.
+ * @returns {void}
+ */
+function decodeData(kind, data, c, row, store, out, f, link) {
+  if (kind === 'fontHeader') {
+    const fr = findBack(c, row, ID['*cD']);
+    if (fr >= 0) {
+      f('Font ID', c.value[fr]);
+      link('Font ID', fr);
+    }
+    const { header, error } = decodeFontHeader(data);
+    if (!header) {
+      f('Problem', error);
+      return;
+    }
+    f('Format', `${header.format} (${HEADER_FORMATS[header.format] ?? 'unknown'})`);
+    const names = {
+      name: 'Name', fontType: 'Font type', spacing: 'Spacing', symbolSetName: 'Symbol set', pitch: 'Pitch (quarter dots)',
+      height: 'Height (quarter dots)', style: 'Style', strokeWeight: 'Stroke weight', typeface: 'Typeface', baseline: 'Baseline',
+      cellWidth: 'Cell width', cellHeight: 'Cell height', orientation: 'Orientation', firstCode: 'First code', lastCode: 'Last code',
+      xResolution: 'X resolution', yResolution: 'Y resolution', underlinePosition: 'Underline position', underlineThickness: 'Underline thickness',
+    };
+    for (const [k, label] of Object.entries(names)) {
+      if (header[k] !== undefined) f(label, k === 'spacing' ? `${header[k]} (${header[k] === 0 ? 'fixed' : 'proportional'})` : header[k]);
+    }
+    if (header.format === 15 || header.format === 16) {
+      const { segments, error: segError } = readSegments(data, header.format);
+      f('Segments', [...segments].map(([id, d]) => `${id} (${d.length} bytes)`).join(', ') || '—');
+      if (segError) f('Problem', segError);
+    }
+  } else if (kind === 'charDescriptor') {
+    const fr = findBack(c, row, ID['*cD']);
+    const cr = findBack(c, row, ID['*cE']);
+    if (fr >= 0) {
+      f('Font ID', c.value[fr]);
+      link('Font ID', fr);
+    }
+    if (cr >= 0) {
+      const code = c.value[cr];
+      f('Character code', `${code} (0x${code.toString(16).toUpperCase().padStart(2, '0')})`);
+      link('Character code', cr);
+    }
+    if (fr >= 0 && cr >= 0) out.glyph = { fontId: c.value[fr], code: c.value[cr] };
+    if (data.length < 4) return;
+    const s16 = (i) => (((data[i] << 8) | data[i + 1]) << 16) >> 16;
+    f('Format', data[0]);
+    f('Continuation', data[1]);
+    if (data[1]) return;
+    if (data[0] === 4 && data.length >= 16) {
+      f('Class', `${data[3]} (${data[3] === 2 ? 'compressed' : 'uncompressed'})`);
+      f('Orientation', data[4]);
+      f('Left offset', s16(6));
+      f('Top offset', s16(8));
+      f('Width', (data[10] << 8) | data[11]);
+      f('Height', (data[12] << 8) | data[13]);
+      f('Delta X (quarter dots)', s16(14));
+    } else if (data[0] === 15) {
+      f('Class', data[3]);
+      const tt = readTrueTypeChar(data);
+      if (tt) {
+        f('Glyph index', tt.gid);
+        f('Glyph data bytes', tt.data.length);
+      }
+    }
+  } else if (kind === 'symbolSet') {
+    if (data.length < 18) {
+      f('Problem', `symbol set header too short (${data.length} bytes)`);
+      return;
+    }
+    const u16 = (i) => (data[i] << 8) | data[i + 1];
+    f('Header size', u16(0));
+    f('Symbol set', symbolSetName(u16(2)));
+    f('Format', `${data[4]} (${{ 1: 'MSL', 3: 'Unicode' }[data[4]] ?? 'unknown'})`);
+    f('Type', data[5]);
+    f('First code', u16(6));
+    f('Last code', u16(8));
+  } else if (kind === 'eet') {
+    // Escapement Encapsulated Text (IG 5-14): format byte, then character + SINT16 escapement
+    if (data.length < 1) return;
+    f('Format', `${data[0]}${data[0] === 0 ? ' (CAP relative escapements)' : ' (not supported: ignored)'}`);
+    f('Characters', Math.floor((data.length - 1) / 3));
+  } else if (kind === 'raster') {
+    const range = rasterRange(c, row);
+    out.raster = range !== null;
+    const mr = findBack(c, row, ID['*bM'], range ? range.first : Math.max(0, row - LOOK_BACK));
+    f('Compression method', mr >= 0 ? `${c.value[mr]} (${REGISTRY[ID['*bM']].values[c.value[mr]] ?? 'unknown'})` : '0 (Unencoded)');
+    if (range) {
+      let n = 0;
+      for (let r = range.first; r <= row; r++) if (c.registryId[r] === ID['*bW']) n++;
+      f('Row in image', c.registryId[row] === ID['*bW'] ? n : '—');
+      link('Start of raster graphics', range.start);
+    }
+  } else if (kind === 'cid') {
+    const { palette, error } = decodeCid(data);
+    if (!palette) {
+      f('Problem', error);
+      return;
+    }
+    f('Color space', COLOR_SPACES[palette.spaceCode]);
+    f('Pixel encoding', ENCODINGS[palette.encoding]);
+    f('Bits per index', palette.bitsPerIndex);
+    f('Bits per primary', palette.bitsPerPrimary.join(', '));
+    if (data.length >= 18) {
+      f('White reference', palette.white.join(', '));
+      f('Black reference', palette.black.join(', '));
+    }
+  } else if (kind === 'pattern') {
+    const pr = findBack(c, row, ID['*cG']);
+    if (pr >= 0) {
+      f('Pattern ID', c.value[pr]);
+      link('Pattern ID', pr);
+      out.patternId = c.value[pr];
+    }
+    if (data.length < 8) {
+      f('Problem', `pattern too short (${data.length} bytes)`);
+      return;
+    }
+    f('Format', data[0]);
+    f('Continuation', data[1]);
+    f('Pixel encoding (bits per pixel)', data[2]);
+    f('Height', (data[4] << 8) | data[5]);
+    f('Width', (data[6] << 8) | data[7]);
+    if (data[0] === 20 && data.length >= 12) {
+      f('X resolution', (data[8] << 8) | data[9]);
+      f('Y resolution', (data[10] << 8) | data[11]);
+    }
+    const { error } = decodeUserPattern(data);
+    if (error) f('Problem', error);
+  }
+}
+
+/**
+ * Finds the next row with a registry entry and value.
+ * @param {import('./command-index.js').CommandIndex} c Command index.
+ * @param {number} row Row to start after.
+ * @param {number} id Registry id.
+ * @param {number} value Value.
+ * @returns {number} Row, or −1.
+ */
+function findForward(c, row, id, value) {
+  const end = Math.min(c.length, row + 1 + LOOK_BACK * 10);
+  for (let r = row + 1; r < end; r++) if (c.registryId[r] === id && c.value[r] === value) return r;
+  return -1;
+}
+
+/**
+ * The macro ID in effect at a row (last `Esc&f#Y` before it).
+ * @param {import('./command-index.js').CommandIndex} c Command index.
+ * @param {number} row Row.
+ * @returns {number|null} Macro ID.
+ */
+export function macroIdAt(c, row) {
+  const r = findBack(c, row + 1, ID['&fY']);
+  return r >= 0 ? c.value[r] : null;
+}
+
+/**
+ * The rows of the raster image a row belongs to: from Start Raster Graphics (or the first
+ * transfer if the start was implicit) to End Raster Graphics.
+ * @param {import('./command-index.js').CommandIndex} c Command index.
+ * @param {number} row Row.
+ * @returns {{start: number, first: number, last: number}|null} Start row, first and last row of
+ *   the raster block, or null if the row is not part of one.
+ */
+export function rasterRange(c, row) {
+  const isRaster = (r) => REGISTRY[c.registryId[r]]?.group === 'raster';
+  if (!isRaster(row)) return null;
+  let first = row;
+  const isEnd = (r) => c.registryId[r] === ID['*rC'] || c.registryId[r] === ID['*rB'];
+  if (isEnd(row)) first = row; // an end belongs to the block before it
+  while (first > 0 && isRaster(first - 1) && c.registryId[first] !== ID['*rA'] && !isEnd(first - 1)) first--;
+  let last = row;
+  while (last + 1 < c.length && isRaster(last + 1) && !isEnd(last) && c.registryId[last + 1] !== ID['*rA']) last++;
+  let start = -1;
+  for (let r = first; r <= last; r++) {
+    if (c.registryId[r] === ID['*rA'] || c.registryId[r] === ID['*bW'] || c.registryId[r] === ID['*bV']) {
+      start = r;
+      break;
+    }
+  }
+  return start < 0 ? null : { start, first, last };
+}

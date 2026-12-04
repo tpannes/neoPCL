@@ -1,0 +1,150 @@
+/**
+ * Index builder: reads a job once from start to end and builds everything needed to show any
+ * page later without reading the job again from the start (research R4, R5, R16):
+ * the command index, the PJL lines, the resources by offset, the diagnostics and one page entry
+ * per printed page with a snapshot of the printer state at the page's start.
+ *
+ * The job is read in slices (4 MB) so that very large jobs never need to be in memory at once.
+ */
+
+import { Tokenizer } from './tokenizer.js';
+import { CommandIndex, KIND, FLAG } from './command-index.js';
+import { ResourceStore } from './resource-store.js';
+import { Interpreter } from './interpreter.js';
+import { snapshot } from './state.js';
+import { PjlState } from '../pjl/pjl.js';
+import { DiagnosticList } from '../diagnostics.js';
+
+/** Default slice size in bytes. */
+export const SLICE_SIZE = 4 * 1024 * 1024;
+
+/**
+ * @typedef {object} PageEntry
+ * @property {number} number Page number (1-based).
+ * @property {number} start Offset where drawing the page starts.
+ * @property {number} end Offset after the page's last byte.
+ * @property {object} snapshot Printer state at `start`.
+ * @property {object} defaults Job defaults (PJL) at `start`.
+ * @property {number} duplex Duplex mode for the page (0 simplex, 1 long edge, 2 short edge).
+ * @property {number} side Side requested by `Esc&a#G` (0 next, 1 front, 2 back).
+ * @property {number} copies Copies requested for the page.
+ * @property {number} pageSize Page size code.
+ * @property {number} orientation Orientation.
+ * @property {number} paperSource Paper source in effect when the page ended (`Esc&l#H`).
+ * @property {number} unit Size of one PCL unit in U when the page ended (`Esc&u#D`).
+ * @property {number} rasterRes Raster resolution in dpi when the page ended (`Esc*t#R`).
+ * @property {number[]} fonts Font IDs used.
+ * @property {number[]} macros Macro IDs used.
+ * @property {string} reason Why the page ended.
+ */
+
+/**
+ * Builds the index of a job.
+ * @param {import('../io/byte-source.js').ByteSource} source The job.
+ * @param {{onStart?: (index: object) => void, onPage?: (page: PageEntry) => void, onProgress?: (p: {bytes: number, total: number,
+ *   pages: number}) => void, signal?: AbortSignal, sliceSize?: number, deviceDpi?: number, fonts?: object}} [o]
+ *   Callbacks and options; `fonts` are the user fonts (see Interpreter).
+ * @returns {Promise<{commands: CommandIndex, store: ResourceStore, pjl: PjlState, pages: PageEntry[],
+ *   diagnostics: DiagnosticList, size: number}>} The index.
+ */
+export async function buildIndex(source, o = {}) {
+  const commands = new CommandIndex();
+  const store = new ResourceStore();
+  const pjl = new PjlState();
+  const diagnostics = new DiagnosticList();
+  const pages = [];
+  const sliceSize = o.sliceSize ?? SLICE_SIZE;
+  const result = { commands, store, pjl, pages, diagnostics, size: source.size, complete: false };
+  o.onStart?.(result);
+
+  let buf = new Uint8Array(0);
+  let base = 0;
+  /** Macro body being captured: {upTo, parts}. */
+  let capture = null;
+
+  const interp = new Interpreter({ mode: 'index', store, diagnostics, deviceDpi: o.deviceDpi ?? 600, fonts: o.fonts });
+  let current = null;
+  const startPage = (start) => {
+    interp.page = pages.length + 1;
+    current = {
+      number: pages.length + 1, start, snapshot: snapshot(interp.s), defaults: { ...interp.defaults },
+    };
+  };
+  startPage(0);
+  interp.hooks = {
+    onPageEnd: ({ end, reason }) => {
+      const s = interp.s;
+      const page = {
+        ...current, end, reason, duplex: s.duplex, side: s.side, copies: s.copies,
+        pageSize: s.pageSize, orientation: s.orientation, paperSource: s.paperSource, unit: s.unit, rasterRes: s.rasterRes,
+        fonts: [...interp.pageFonts], macros: [...interp.pageMacros],
+      };
+      pages.push(page);
+      o.onPage?.(page);
+    },
+    onPageStart: ({ start }) => startPage(start),
+    onPjl: (t) => pjl.add(t.text, t.offset),
+    onMacroStart: (offset) => {
+      capture = { upTo: offset, parts: [] };
+    },
+    onMacroEnd: (offset) => {
+      if (!capture) return null;
+      capture.parts.push(buf.slice(capture.upTo - base, offset - base));
+      const total = capture.parts.reduce((n, p) => n + p.length, 0);
+      const body = new Uint8Array(total);
+      let p = 0;
+      for (const part of capture.parts) {
+        body.set(part, p);
+        p += part.length;
+      }
+      capture = null;
+      return body;
+    },
+  };
+
+  const tokenizer = new Tokenizer((t) => {
+    let flags = 0;
+    if (interp.defining) flags |= FLAG.inMacro;
+    if (t.truncated) flags |= FLAG.truncated;
+    if (t.combined) flags |= FLAG.combined;
+    if (t.signed) flags |= FLAG.signed;
+    if (t.kind === 'unknown') flags |= FLAG.malformed;
+    const value = t.kind === 'param' ? t.value : t.kind === 'control' ? t.byte : NaN;
+    const row = commands.append(KIND[t.kind === 'esc2' ? 'escape2' : t.kind], t.offset, t.length,
+      t.entry ? t.entry.id : 0xffff, value, current.number, flags);
+    interp.token(t, row);
+  });
+
+  let pos = 0;
+  let carry = new Uint8Array(0);
+  const size = source.size;
+  while (true) {
+    if (o.signal?.aborted) throw new DOMException('Indexing cancelled', 'AbortError');
+    const chunk = pos < size ? await source.read(pos, sliceSize) : new Uint8Array(0);
+    base = pos - carry.length;
+    if (carry.length) {
+      buf = new Uint8Array(carry.length + chunk.length);
+      buf.set(carry);
+      buf.set(chunk, carry.length);
+    } else buf = chunk;
+    pos += chunk.length;
+    const final = pos >= size;
+    const used = tokenizer.feed(buf, base, final);
+    if (capture) {
+      capture.parts.push(buf.slice(capture.upTo - base, used));
+      capture.upTo = base + used;
+    }
+    carry = used < buf.length ? buf.slice(used) : new Uint8Array(0);
+    o.onProgress?.({ bytes: base + used, total: size, pages: pages.length });
+    if (final && (carry.length === 0 || used === 0)) break;
+  }
+  tokenizer.finish(size);
+  interp.finish(size);
+  commands.trim();
+  if (pages.length === 0 && size > 0) {
+    diagnostics.add('notPcl', 'The job prints no page', { offset: 0, severity: 'warning' });
+  }
+  result.fontRequests = interp.fontRequests;
+  result.complete = true;
+  return result;
+}

@@ -1,0 +1,149 @@
+/**
+ * PCL 5 color: palettes, Configure Image Data (CID), color component entries and the foreground
+ * color (IG chapter 14).
+ *
+ * All colors are kept as sRGB byte triples [r, g, b]; device CMY is converted with c = 255 − r.
+ * Device-independent spaces (colorimetric RGB, CIE L*a*b*, luminance-chrominance) are converted
+ * to sRGB; neoPCL shows colors on screen and does not emulate printer calibration.
+ */
+
+/** Color space names by CID byte 0 (IG 14-15). */
+export const COLOR_SPACES = Object.freeze({ 0: 'Device RGB', 1: 'Device CMY', 2: 'Colorimetric RGB', 3: 'CIE L*a*b*', 4: 'Luminance-Chrominance' });
+/** Pixel encoding modes by CID byte 1. */
+export const ENCODINGS = Object.freeze({ 0: 'Indexed by plane', 1: 'Indexed by pixel', 2: 'Direct by plane', 3: 'Direct by pixel' });
+
+const WHITE = [255, 255, 255];
+const BLACK = [0, 0, 0];
+const R = [255, 0, 0];
+const G = [0, 255, 0];
+const B = [0, 0, 255];
+const Y = [255, 255, 0];
+const M = [255, 0, 255];
+const C = [0, 255, 255];
+
+/**
+ * Builds the default palette of a CID (IG 14-24, "Device RGB palettes" and "Device CMY and
+ * device-independent palettes").
+ * @param {number} space Color space (0–4).
+ * @param {number} bitsPerIndex Bits per index (1–8).
+ * @returns {number[][]} Colors.
+ */
+export function defaultCidPalette(space, bitsPerIndex) {
+  const size = 1 << Math.max(1, Math.min(8, bitsPerIndex));
+  let base;
+  if (space === 0) {
+    base = bitsPerIndex === 1 ? [WHITE, BLACK] : bitsPerIndex === 2 ? [BLACK, R, G, WHITE] : [BLACK, R, G, Y, B, M, C, WHITE];
+  } else {
+    base = bitsPerIndex === 1 ? [WHITE, BLACK] : bitsPerIndex === 2 ? [WHITE, C, M, BLACK] : [WHITE, C, M, B, Y, G, R, BLACK];
+  }
+  const out = [];
+  for (let i = 0; i < size; i++) out.push((base[i] ?? BLACK).slice());
+  return out;
+}
+
+/**
+ * Decodes a Configure Image Data block (IG 14-15) into a palette description.
+ * @param {Uint8Array} d CID data (6 bytes short form, 18 bytes long form for device spaces).
+ * @returns {{palette: object|null, error: string|null}} New palette or error.
+ */
+export function decodeCid(d) {
+  if (d.length < 6) return { palette: null, error: `CID too short (${d.length} bytes)` };
+  const space = d[0];
+  const encoding = d[1];
+  const bitsPerIndex = d[2];
+  if (!(space in COLOR_SPACES)) return { palette: null, error: `unknown CID color space ${space}` };
+  if (!(encoding in ENCODINGS)) return { palette: null, error: `unknown CID pixel encoding ${encoding}` };
+  const bitsPerPrimary = [d[3], d[4], d[5]];
+  const white = [];
+  const black = [];
+  for (let i = 0; i < 3; i++) {
+    const n = bitsPerPrimary[i] || 8;
+    white.push((1 << n) - 1);
+    black.push(0);
+  }
+  if (d.length >= 18 && (space === 0 || space === 1)) {
+    for (let i = 0; i < 3; i++) {
+      white[i] = (d[6 + i * 4] << 8) | d[7 + i * 4];
+      black[i] = (d[8 + i * 4] << 8) | d[9 + i * 4];
+    }
+  }
+  const indexed = encoding === 0 || encoding === 1;
+  const palette = {
+    mode: 0,
+    space: ['RGB', 'CMY', 'RGB', 'Lab', 'YCC'][space],
+    spaceCode: space,
+    encoding,
+    bitsPerIndex: indexed ? Math.max(1, Math.min(8, bitsPerIndex)) : bitsPerIndex,
+    bitsPerPrimary,
+    white,
+    black,
+    colors: defaultCidPalette(space, indexed ? bitsPerIndex : 1),
+    simple: false,
+  };
+  return { palette, error: null };
+}
+
+/**
+ * Converts three color components in the palette's color space to sRGB (IG 14-33 scaling
+ * formula: (value − black) × 255 / (white − black)).
+ * @param {object} p Palette.
+ * @param {number[]} v Components.
+ * @returns {number[]} [r, g, b] 0–255.
+ */
+export function componentsToRGB(p, v) {
+  if (p.space === 'Lab') return labToRGB(v[0], v[1], v[2]);
+  if (p.space === 'YCC') {
+    const y = v[0];
+    const cb = v[1] - 128;
+    const cr = v[2] - 128;
+    return [clamp(y + 1.402 * cr), clamp(y - 0.344136 * cb - 0.714136 * cr), clamp(y + 1.772 * cb)];
+  }
+  const out = [0, 0, 0];
+  for (let i = 0; i < 3; i++) {
+    const w = p.white?.[i] ?? 255;
+    const k = p.black?.[i] ?? 0;
+    const scaled = w === k ? 0 : ((v[i] - k) * 255) / (w - k);
+    out[i] = clamp(p.space === 'CMY' ? 255 - scaled : scaled);
+  }
+  return out;
+}
+
+/**
+ * Converts CIE L*a*b* (D65) to sRGB.
+ * @param {number} L Lightness 0–100.
+ * @param {number} a a*.
+ * @param {number} b b*.
+ * @returns {number[]} [r, g, b].
+ */
+function labToRGB(L, a, b) {
+  const fy = (L + 16) / 116;
+  const fx = fy + a / 500;
+  const fz = fy - b / 200;
+  const f = (t) => (t ** 3 > 0.008856 ? t ** 3 : (t - 16 / 116) / 7.787);
+  const X = 0.95047 * f(fx);
+  const Yv = 1.0 * f(fy);
+  const Z = 1.08883 * f(fz);
+  const lin = [3.2406 * X - 1.5372 * Yv - 0.4986 * Z, -0.9689 * X + 1.8758 * Yv + 0.0415 * Z, 0.0557 * X - 0.204 * Yv + 1.057 * Z];
+  return lin.map((c) => clamp(255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055)));
+}
+
+/**
+ * Clamps and rounds a channel value.
+ * @param {number} v Value.
+ * @returns {number} Integer 0–255.
+ */
+function clamp(v) {
+  return v < 0 ? 0 : v > 255 ? 255 : Math.round(v);
+}
+
+/**
+ * Color of a palette index (indices beyond the palette wrap around, IG 14-41).
+ * @param {object} p Palette.
+ * @param {number} index Index.
+ * @returns {number[]} [r, g, b].
+ */
+export function paletteColor(p, index) {
+  const n = p.colors.length;
+  const i = ((Math.trunc(index) % n) + n) % n;
+  return p.colors[i];
+}

@@ -1,0 +1,150 @@
+/**
+ * PCL worker: hosts the library off the main thread (contracts/worker-protocol.md).
+ *
+ * Requests run one after another, the `high` lane first (pages in view, hit tests), then
+ * `normal` and `low` (thumbnails, command lists, exports). Opening a job runs beside the queue so
+ * pages can be drawn while the rest of the job is still being indexed (R16).
+ */
+
+import { buildIndex } from '../../lib/pcl/index-builder.js';
+import { detectLanguage } from '../../lib/detect.js';
+import { Job, pageInfo, parseUserFonts } from '../../lib/job.js';
+import { openJob, fromBlob } from '../../lib/index.js';
+
+/** @type {Map<number, Job>} */
+const jobs = new Map();
+let nextJobId = 1;
+/** @type {{id: number, method: string, args: any[], priority: string}[]} */
+const queue = [];
+let running = false;
+const RANK = { high: 0, normal: 1, low: 2 };
+
+self.addEventListener('message', (e) => {
+  const m = e.data;
+  if (m.method === 'cancel') {
+    const i = queue.findIndex((q) => q.id === m.args[0]);
+    if (i >= 0) {
+      const [dropped] = queue.splice(i, 1);
+      post({ id: dropped.id, ok: false, error: { name: 'AbortError', message: 'cancelled' } });
+    }
+    post({ id: m.id, ok: true, result: i >= 0 });
+    return;
+  }
+  if (m.method === 'open') {
+    open(m).catch((error) => post({ id: m.id, ok: false, error: { name: error.name, message: error.message } }));
+    return;
+  }
+  queue.push(m);
+  pump();
+});
+
+/**
+ * Posts a message, transferring pixel buffers.
+ * @param {object} message Message.
+ * @returns {void}
+ */
+function post(message) {
+  const transfer = [];
+  const r = message.result;
+  if (r && r.pixels?.buffer) transfer.push(r.pixels.buffer);
+  if (r instanceof Uint8Array) transfer.push(r.buffer);
+  self.postMessage(message, transfer);
+}
+
+/**
+ * Opens a job: answers with the job id at once, then sends page, progress, diagnostic and
+ * ready events while indexing.
+ * @param {{id: number, args: any[]}} m Request: [blob, name, userFonts?].
+ * @returns {Promise<void>} Done when indexing is complete.
+ */
+async function open(m) {
+  const [blob, name, userFontList] = m.args;
+  const { fonts: userFonts } = parseUserFonts(userFontList ?? []);
+  const source = fromBlob(blob, name);
+  const jobId = nextJobId++;
+  const head = await source.read(0, 4096);
+  const det = detectLanguage(head);
+  if (det.language !== 'pcl5') {
+    const job = await openJob(source, { name });
+    jobs.set(jobId, job);
+    post({ id: m.id, ok: true, result: { jobId } });
+    post({ event: 'ready', jobId, summary: job.summary() });
+    return;
+  }
+  let job = null;
+  let answered = false;
+  let lastProgress = 0;
+  let diagCount = 0;
+  const flushDiagnostics = () => {
+    const list = job.ix.diagnostics.items;
+    while (diagCount < list.length) post({ event: 'diagnostic', jobId, diagnostic: list[diagCount++] });
+  };
+  await buildIndex(source, {
+    fonts: { user: userFonts },
+    onStart: (index) => {
+      job = new Job(source, index, { name, state: 'indexing', userFonts });
+      jobs.set(jobId, job);
+      post({ id: m.id, ok: true, result: { jobId } });
+      answered = true;
+    },
+    onPage: (page) => post({ event: 'page', jobId, page: pageInfo(page) }),
+    onProgress: ({ bytes, total }) => {
+      const now = Date.now();
+      if (now - lastProgress > 100 || bytes >= total) {
+        lastProgress = now;
+        post({ event: 'progress', jobId, done: bytes, total });
+        flushDiagnostics();
+      }
+    },
+  });
+  if (!answered) post({ id: m.id, ok: true, result: { jobId } });
+  job.state = 'ready';
+  // page texts decoded while indexing used a provisional code page choice
+  job.textCache.clear();
+  flushDiagnostics();
+  post({ event: 'ready', jobId, summary: job.summary() });
+}
+
+/**
+ * Runs queued requests, highest lane first.
+ * @returns {Promise<void>} Resolves when the queue is empty.
+ */
+async function pump() {
+  if (running) return;
+  running = true;
+  while (queue.length) {
+    let best = 0;
+    for (let i = 1; i < queue.length; i++) if (RANK[queue[i].priority] < RANK[queue[best].priority]) best = i;
+    const [m] = queue.splice(best, 1);
+    try {
+      post({ id: m.id, ok: true, result: await handle(m) });
+    } catch (error) {
+      post({ id: m.id, ok: false, error: { name: error.name ?? 'Error', message: error.message ?? String(error) } });
+    }
+    await new Promise((r) => setTimeout(r, 0)); // let new requests and cancels arrive
+  }
+  running = false;
+}
+
+/**
+ * Calls a job method.
+ * @param {{method: string, args: any[]}} m Request: `job.<method>` with the job id first.
+ * @returns {Promise<any>} Result.
+ */
+async function handle(m) {
+  if (!m.method.startsWith('job.')) throw new TypeError(`unknown method ${m.method}`);
+  const name = m.method.slice(4);
+  const [jobId, ...args] = m.args;
+  const job = jobs.get(jobId);
+  if (!job) throw new RangeError(`job ${jobId} is not open`);
+  if (name === 'close') {
+    jobs.delete(jobId);
+    return job.close();
+  }
+  if (typeof job[name] !== 'function' || name.startsWith('#')) throw new TypeError(`unknown job method ${name}`);
+  const result = await job[name](...args);
+  if (name === 'setUserFonts' && result.pagesInvalidated.length) {
+    post({ event: 'pagesInvalidated', jobId, pages: result.pagesInvalidated });
+  }
+  return result;
+}

@@ -1,0 +1,61 @@
+# neoPCL
+
+A modern, web-based viewer for PCL print jobs (PCL 5e and PCL 5c with PJL). Everything runs in
+the browser; files never leave your device — there is no server component, no upload and no
+request to other sites.
+
+neoPCL is a sister project of [neoAFP](https://github.com/tpannes/neoAFP) and follows the same
+approach: a DOM-free JavaScript library that reads and draws the job, and a thin viewer on top.
+
+## How neoPCL is built
+
+Like neoAFP, neoPCL is written 100 % by AI (Claude, Anthropic), guided by me, using spec-driven
+development with GitHub Spec Kit: the specification comes first, then a technical plan and a list
+of small, ordered tasks that are implemented one by one. Expectations in the tests are derived
+from the published HP PCL and PJL references, not from what the code happens to do.
+
+## Features (in progress)
+
+- **Open PCL jobs** by dropping them onto the window or with the Open button; the content decides,
+  not the file extension (`.pcl`, `.prn`, …). Large jobs (40 MB and more of raster data) open
+  quickly; only the pages you look at are drawn.
+- **See the pages as the printer prints them**: downloaded bitmap and TrueType soft fonts, raster
+  images with every compression method, rectangles, patterns, macros and overlays, PCL 5c color,
+  transparency and raster operations.
+- **Missing fonts are named**: when a job selects a font it does not download, neoPCL tells you
+  which font was requested and which substitute it uses; you can add your own font files.
+- **Inspect the commands**: every PJL command and PCL escape sequence with its byte offset,
+  decoded values and the hex of its data, and the way from a mark on the page to its command and
+  back.
+- **Search the text**, also in EBCDIC jobs; the code page is chosen per job and can be changed per
+  font.
+- **Eight interface languages**: English, German, French, Spanish, Italian, Dutch, Chinese
+  (simplified) and Japanese.
+
+## Privacy
+
+Print jobs contain personal and confidential data. neoPCL processes them only on your device: the
+page loads its own files and nothing else; the job is never uploaded or stored. Only your
+preferences (language, theme, view settings, fonts you add) are kept in your browser.
+
+## Run and test
+
+neoPCL has no build step and no dependencies. Any static web server works, for example:
+
+```bash
+python3 -m http.server 8000
+```
+
+Then open http://localhost:8000. You need Node.js 24 or newer for the tests. To run the tests:
+
+```bash
+node --test tests/
+```
+
+`tools/`, `package.json` and the sample jobs are not part of the repository.
+
+## License
+
+neoPCL is free software under the GNU Affero General Public License v3.0 or later
+(`AGPL-3.0-or-later`); see [LICENSE](LICENSE). Code page tables are derived from ICU data
+(Unicode License V3) and the Unicode mapping tables. GhostPCL is not part of neoPCL in any form.
