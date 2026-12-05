@@ -24,6 +24,9 @@ from the published HP PCL and PJL references, not from what the code happens to 
   transparency and raster operations.
 - **Missing fonts are named**: when a job selects a font it does not download, neoPCL tells you
   which font was requested and which substitute it uses; you can add your own font files.
+- **Measure on the page**: a millimetre grid (graph paper with 1, 5 and 10 mm lines and
+  centimetre numbers) can be laid over the pages, and the pointer position is shown in
+  millimetres from the corner of the sheet.
 - **Inspect the commands**: every PJL command and PCL escape sequence with its byte offset,
   decoded values and the hex of its data, and the way from a mark on the page to its command and
   back.

@@ -36,6 +36,8 @@ export const ICONS = {
   // page layout: one page (simplex), two sides of a sheet (duplex)
   page: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>',
   sheetSides: '<rect x="2.5" y="5" width="8.5" height="14" rx="1"/><rect x="13" y="5" width="8.5" height="14" rx="1"/><path d="M5 9h4M5 12h4M15.5 9h4M15.5 12h4"/>',
+  // millimetre grid (graph paper) over the pages
+  grid: '<rect x="3" y="3" width="18" height="18" rx="1"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/>',
   // hide a side panel (to the left or right)
   collapseLeft: '<path d="M12 6l-6 6 6 6M18 6l-6 6 6 6"/>',
   collapseRight: '<path d="M12 6l6 6-6 6M6 6l6 6-6 6"/>',

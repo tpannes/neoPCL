@@ -8,6 +8,7 @@
 
 import { el } from '../dom.js';
 import { t } from '../i18n/i18n.js';
+import { mmGrid } from './mm-grid.js';
 
 /** CSS pixels per inch at 100 %. */
 const CSS_DPI = 96;
@@ -35,6 +36,10 @@ export class PageView {
     this.zoomMode = 'fit-width';
     this.z = CSS_DPI / 600;
     this.pick = false;
+    this.grid = false;
+    /** Position of the mouse in millimetres from the sheet corner, shown while the grid is on. */
+    this.readout = el('div', { className: 'mm-readout', attrs: { hidden: '' } });
+    document.body.append(this.readout);
     this.deviceDpi = 600;
     /** @type {Map<number, {box: HTMLElement, canvas: HTMLCanvasElement|null, scale: number, pending: any, visible: boolean}>} */
     this.boxes = new Map();
@@ -44,6 +49,8 @@ export class PageView {
     });
     this.element.addEventListener('scroll', () => this.#onScroll(), { passive: true });
     this.element.addEventListener('click', (e) => this.#onClick(e));
+    this.element.addEventListener('pointermove', (e) => this.#onPointerMove(e));
+    this.element.addEventListener('pointerleave', () => { this.readout.hidden = true; });
     new ResizeObserver(() => {
       // hidden (inspector open): nothing to lay out; when shown again, stay on the current page
       if (this.zoomMode === 'percent' || this.element.clientWidth === 0) return;
@@ -131,6 +138,55 @@ export class PageView {
   setPick(on) {
     this.pick = on;
     this.element.classList.toggle('pick', on);
+  }
+
+  /**
+   * Shows or hides the millimetre grid over the pages.
+   * @param {boolean} on Grid shown.
+   * @returns {void}
+   */
+  setGrid(on) {
+    this.grid = on;
+    this.element.classList.toggle('with-grid', on);
+    for (const [n, b] of this.boxes) {
+      b.box.querySelector('.mm-grid')?.remove();
+      if (on) this.#addGrid(n, b.box);
+    }
+    if (!on) this.readout.hidden = true;
+  }
+
+  /**
+   * Adds the millimetre grid to a page box.
+   * @param {number} n Page number.
+   * @param {HTMLElement} box Page box.
+   * @returns {void}
+   */
+  #addGrid(n, box) {
+    const p = this.#page(n);
+    if (p) box.append(mmGrid(p.widthDots, p.heightDots, this.deviceDpi, this.z));
+  }
+
+  /**
+   * While the grid is on, shows the mouse position on the page in millimetres from the upper
+   * left corner of the sheet.
+   * @param {PointerEvent} e Move.
+   * @returns {void}
+   */
+  #onPointerMove(e) {
+    if (!this.grid) return;
+    const box = e.target.closest?.('.page');
+    if (!box) {
+      this.readout.hidden = true;
+      return;
+    }
+    const r = box.getBoundingClientRect();
+    const mm = (px) => (px / this.z / this.deviceDpi) * 25.4;
+    const x = mm(e.clientX - r.left);
+    const y = mm(e.clientY - r.top);
+    this.readout.textContent = t('page.gridPosition', { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 });
+    this.readout.style.left = `${e.clientX + 14}px`;
+    this.readout.style.top = `${e.clientY + 16}px`;
+    this.readout.hidden = false;
   }
 
   /**
@@ -307,6 +363,7 @@ export class PageView {
         attrs: { style: `width:${p.widthDots * this.z}px;height:${p.heightDots * this.z}px`, 'data-page': String(n) },
       });
       box.append(el('span', { className: 'label', text: this.#label(n, row.sheet) }));
+      if (this.grid) this.#addGrid(n, box);
       sheet.append(box);
       this.boxes.set(n, { box, canvas: null, scale: 0, pending: null, visible: false, sheet: row.sheet });
       this.observer.observe(box);

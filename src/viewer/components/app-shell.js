@@ -125,8 +125,10 @@ export class AppShell extends HTMLElement {
 
     this.pickBtn = toolButton('inspect', 'toolbar.pickTitle', () => this.#togglePick());
     this.pickBtn.setAttribute('aria-pressed', 'false');
+    this.gridBtn = toolButton('grid', 'toolbar.gridTitle', () => this.#toggleGrid());
+    this.gridBtn.setAttribute('aria-pressed', 'false');
     this.exportBtn = toolButton('download', 'toolbar.export', () => this.exportDialog.open(this.jobId, this.#job(), this.pageView.current));
-    const switches = el('span', { className: 'group' }, this.layoutGroup, this.pickBtn);
+    const switches = el('span', { className: 'group' }, this.layoutGroup, this.pickBtn, this.gridBtn);
     this.search = new PageSearch(this.client, {
       currentPage: () => this.pageView.current,
       onHits: (hits, position, reveal) => this.#onSearchHits(hits, position, reveal),
@@ -159,6 +161,8 @@ export class AppShell extends HTMLElement {
       onZoomChange: () => this.#showZoom(),
     });
     this.pageView.sheetMode = this.prefs.pageView !== 'simplex';
+    this.pageView.setGrid(this.prefs.showGrid);
+    this.gridBtn.setAttribute('aria-pressed', String(this.prefs.showGrid));
     this.simplexBtn.setAttribute('aria-pressed', String(this.prefs.pageView === 'simplex'));
     this.duplexBtn.setAttribute('aria-pressed', String(this.prefs.pageView !== 'simplex'));
     this.details = new DetailsPanel(this.client, {
@@ -675,6 +679,17 @@ export class AppShell extends HTMLElement {
     this.pickBtn.setAttribute('aria-pressed', String(on));
     this.pageView.setPick(on);
     if (!on) this.pageView.highlight(0, null);
+  }
+
+  /**
+   * Shows or hides the millimetre grid over the pages; the choice is remembered.
+   * @returns {void}
+   */
+  #toggleGrid() {
+    const on = this.gridBtn.getAttribute('aria-pressed') !== 'true';
+    this.gridBtn.setAttribute('aria-pressed', String(on));
+    this.pageView.setGrid(on);
+    savePrefs({ showGrid: on });
   }
 
   // ---------------------------------------------------------------- inspector
