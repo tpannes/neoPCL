@@ -369,6 +369,17 @@ export function rasterizeOutline(contours, sx, sy, advance, resolution) {
 }
 
 /**
+ * Turns the contours of a glyph into polygons (used to draw HP-GL/2 labels at any angle).
+ * @param {Contour[]} contours Outline in font units.
+ * @param {number} sx X scale (output units per font unit).
+ * @param {number} sy Y scale.
+ * @returns {number[][]} One list of x, y pairs per contour.
+ */
+export function outlinePolygons(contours, sx, sy) {
+  return contours.map((k) => flatten(k, sx, sy)).filter((p) => p.length >= 6);
+}
+
+/**
  * Turns a contour with quadratic curves into a polygon in dots.
  * @param {Contour} k Contour.
  * @param {number} sx X scale.

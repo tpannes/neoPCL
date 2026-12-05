@@ -182,7 +182,8 @@ export class Job {
     });
     interp.page = n;
     let row = Math.max(0, ix.commands.rowAt(page.start));
-    const tk = new Tokenizer((t) => interp.token(t, row++), { keepData: true });
+    // HP-GL/2 data has no row of its own: it belongs to the block command that follows it
+    const tk = new Tokenizer((t) => interp.token(t, t.kind === 'hpgldata' ? row : row++), { keepData: true });
     tk.feed(bytes, page.start, true);
     tk.finish(page.end);
     interp.finish(page.end);

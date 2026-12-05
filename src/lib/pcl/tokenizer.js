@@ -36,7 +36,7 @@ for (const b of [0, 7, 8, 9, 10, 11, 12, 13, 14, 15]) CONTROL[b] = 1;
 
 /**
  * @typedef {object} Token
- * @property {'pjl'|'uel'|'esc2'|'param'|'control'|'text'|'hpgl'|'foreign'|'unknown'} kind
+ * @property {'pjl'|'uel'|'esc2'|'param'|'control'|'text'|'hpgl'|'hpgldata'|'foreign'|'unknown'} kind
  * @property {number} offset Byte offset of the token in the job.
  * @property {number} length Length in bytes (including a data block).
  * @property {import('./registry/index.js').RegistryEntry|null} entry Registry entry.
@@ -198,6 +198,20 @@ export class Tokenizer {
   }
 
   /**
+   * Emits a piece of the data of an HP-GL/2 block (`hpgldata`; not a command of its own: the
+   * block is one `hpgl` command that follows its data).
+   * @param {Uint8Array} buf Slice.
+   * @param {number} base Offset of buf[0].
+   * @param {number} from First byte.
+   * @param {number} to End.
+   * @returns {void}
+   */
+  #sectionData(buf, base, from, to) {
+    if (this.mode !== 'hpgl' || to <= from) return;
+    this.#emit({ kind: 'hpgldata', offset: base + from, length: to - from, bytes: buf, start: from });
+  }
+
+  /**
    * Scans an HP-GL/2 block or a section in another language up to the escape sequence that
    * ends it (HP-GL/2: Esc%#A, Esc E or UEL; other languages: UEL).
    * @param {Uint8Array} buf Slice.
@@ -214,10 +228,12 @@ export class Tokenizer {
       if (buf[j] === ESC) {
         if (j + 9 > n && !final) {
           // possible exit sequence cut by the slice end: wait for more bytes
+          this.#sectionData(buf, base, i, j);
           return j > i ? j : -1;
         }
         const exit = isUel(buf, j) || (this.mode === 'hpgl' && (buf[j + 1] === 0x45 || isPclEntry(buf, j)));
         if (exit) {
+          this.#sectionData(buf, base, i, j);
           this.#emitSection(base + j);
           this.mode = 'pcl';
           return j;
@@ -225,6 +241,7 @@ export class Tokenizer {
       }
       j++;
     }
+    this.#sectionData(buf, base, i, n);
     return n;
   }
 

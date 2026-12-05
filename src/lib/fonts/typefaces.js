@@ -10,6 +10,7 @@
 const FULL = {
   0: ['Line Printer', 'mono'],
   3: ['Courier', 'mono'],
+  48: ['Stick', 'mono'], // HP-GL/2 default font (TRM 23-7)
   4099: ['Courier', 'mono'],
   4101: ['CG Times', 'serif'],
   4102: ['Letter Gothic', 'mono'],

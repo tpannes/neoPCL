@@ -103,6 +103,11 @@ export async function buildIndex(source, o = {}) {
   };
 
   const tokenizer = new Tokenizer((t) => {
+    // HP-GL/2 data belongs to the block command that follows it
+    if (t.kind === 'hpgldata') {
+      interp.token(t, commands.length);
+      return;
+    }
     let flags = 0;
     if (interp.defining) flags |= FLAG.inMacro;
     if (t.truncated) flags |= FLAG.truncated;

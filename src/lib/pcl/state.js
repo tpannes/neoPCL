@@ -10,6 +10,8 @@
  * chapter 13 (raster), chapters 14/16 (color and print model).
  */
 
+import { createGlState, defaultPictureFrame, frameChanged } from '../hpgl/state.js';
+
 /** Internal units per inch. */
 export const U = 7200;
 
@@ -78,13 +80,15 @@ export function createState(defaults = {}) {
     // page format
     pageSize: defaults.pageSize ?? 26, // printer default when the job sets none: A4 (European printers)
     orientation: defaults.orientation ?? 0, // 0 portrait, 1 landscape, 2 reverse portrait, 3 reverse landscape
-    printDirection: 0, // degrees counter-clockwise
+    printDirection: 0, // degrees counter-clockwise (Esc&a#P), relative to the orientation
     paperSource: 1,
     duplex: 0, // 0 simplex, 1 long edge, 2 short edge
     side: 0, // duplex side request for the next page (0 next, 1 front, 2 back)
     copies: 1,
     // geometry, computed by applyFormat()
-    physW: 0, physH: 0, logW: 0, logH: 0, logX: 0, logY: 0,
+    // logW/logH: logical page in the current print direction; oriW/oriH: the same page in the
+    // orientation alone (print direction 0)
+    physW: 0, physH: 0, logW: 0, logH: 0, logX: 0, logY: 0, oriW: 0, oriH: 0,
     topMargin: 0, textLength: 0, leftMargin: 0, rightMargin: 0,
     vmi: U / 6, hmi: U / 10,
     unit: U / 300, // size of one PCL unit (Esc&u#D)
@@ -132,6 +136,9 @@ export function createState(defaults = {}) {
     rasterCompression: 0,
     rasterDestW: 0, rasterDestH: 0, rasterScaling: false,
     rasterLeft: 0, // graphics left margin (U), set at start raster
+    // HP-GL/2 (hpgl/state.js): picture frame and HP-GL/2 state, set by applyFormat
+    pf: null,
+    gl: null,
   };
   applyFormat(s);
   resetPalette(s, 1);
@@ -161,10 +168,92 @@ export function applyFormat(s) {
     s.logX = off;
   }
   s.logY = 0;
+  s.oriW = s.logW;
+  s.oriH = s.logH;
+  s.printDirection = 0; // page size and orientation default the print direction (IG 7-4)
   s.topMargin = U / 2;
   s.textLength = Math.floor((s.logH - U) / s.vmi);
   s.leftMargin = 0;
   s.rightMargin = s.logW;
+  // the picture frame, its anchor and the plot size default; P1/P2, the soft-clip window, the
+  // polygon buffer and the pen follow (TRM 18-15); a reset also initializes HP-GL/2 (IN)
+  s.pf = defaultPictureFrame(s);
+  if (s.gl) frameChanged(s.gl, s.pf);
+  else s.gl = createGlState(s.pf);
+}
+
+/**
+ * Converts a position in the current print direction to the logical page in the orientation
+ * alone (print direction 0). Print direction rotates the coordinate system counter-clockwise
+ * about the logical page (IG 7-12, `Esc&a#P`): at 90° the origin is the lower left corner, X runs
+ * up and Y to the right.
+ * @param {number} dir Print direction (0, 90, 180, 270).
+ * @param {number} x X in U.
+ * @param {number} y Y in U.
+ * @param {number} W Width of the logical page at print direction 0 (U).
+ * @param {number} H Length of the logical page at print direction 0 (U).
+ * @returns {[number, number]} Position at print direction 0.
+ */
+export function fromDirection(dir, x, y, W, H) {
+  switch (dir) {
+    case 90: return [y, H - x];
+    case 180: return [W - x, H - y];
+    case 270: return [W - y, x];
+    default: return [x, y];
+  }
+}
+
+/**
+ * Inverse of fromDirection: a position at print direction 0 in the coordinates of a print
+ * direction.
+ * @param {number} dir Print direction (0, 90, 180, 270).
+ * @param {number} x X at print direction 0 (U).
+ * @param {number} y Y at print direction 0 (U).
+ * @param {number} W Width of the logical page at print direction 0 (U).
+ * @param {number} H Length of the logical page at print direction 0 (U).
+ * @returns {[number, number]} Position in the print direction.
+ */
+export function toDirection(dir, x, y, W, H) {
+  switch (dir) {
+    case 90: return [H - y, x];
+    case 180: return [W - x, H - y];
+    case 270: return [y, W - x];
+    default: return [x, y];
+  }
+}
+
+/**
+ * Changes the print direction (IG 7-12, `Esc&a#P`) without moving anything on the page: the
+ * cursor and the positions on the cursor stack stay at the same place of the physical page and
+ * the margins are carried over (the left margin becomes the top margin at 90°, and so on).
+ * @param {object} s State.
+ * @param {number} dir New print direction (0, 90, 180, 270).
+ * @returns {void}
+ */
+export function setPrintDirection(s, dir) {
+  const old = s.printDirection;
+  if (dir === old) return;
+  const W = s.oriW;
+  const H = s.oriH;
+  const move = (x, y) => {
+    const [ox, oy] = fromDirection(old, x, y, W, H);
+    return toDirection(dir, ox, oy, W, H);
+  };
+  // text area of the old direction, as two corners on the page
+  const bottom = Math.min(s.logH, s.topMargin + s.textLength * s.vmi);
+  const a = move(s.leftMargin, s.topMargin);
+  const b = move(s.rightMargin, bottom);
+  [s.x, s.y] = move(s.x, s.y);
+  s.posStack = s.posStack.map(([x, y]) => move(x, y));
+  s.printDirection = dir;
+  const swap = dir === 90 || dir === 270;
+  s.logW = swap ? H : W;
+  s.logH = swap ? W : H;
+  s.leftMargin = Math.max(0, Math.min(a[0], b[0]));
+  s.rightMargin = Math.min(s.logW, Math.max(a[0], b[0]));
+  s.topMargin = Math.max(0, Math.min(a[1], b[1]));
+  const len = Math.max(a[1], b[1]) - s.topMargin;
+  s.textLength = s.vmi > 0 ? Math.max(1, Math.floor(len / s.vmi + 1e-6)) : s.textLength;
 }
 
 /**

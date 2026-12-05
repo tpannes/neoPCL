@@ -19,7 +19,7 @@ export const CODES = Object.freeze({
   missingGlyph: 'info', // a character the selected font does not have
   fontSubstituted: 'info', // a font the job selects is replaced by a substitute
   unsupportedFontFormat: 'warning', // e.g. Intellifont headers
-  hpgl2Skipped: 'info', // HP-GL/2 blocks are not drawn (feature 001)
+  hpglUnsupported: 'warning', // an HP-GL/2 instruction (or option) that is not drawn
   unsupportedLanguage: 'error', // PCL XL, PostScript, … : the section is not shown
   notPcl: 'error', // the file contains no PCL
   macroDepth: 'warning', // macro nesting deeper than the reference allows

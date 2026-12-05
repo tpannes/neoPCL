@@ -17,7 +17,9 @@
  * (fonts), 13 (raster), 14 (color), 16 (print model and area fill), 18 (macros).
  */
 
-import { createState, applyFormat, homeCursor, resetPalette, U, PJL_PAPER } from './state.js';
+import { createState, applyFormat, homeCursor, resetPalette, U, PJL_PAPER, fromDirection, toDirection, setPrintDirection } from './state.js';
+import { HpglContext } from '../hpgl/hpgl.js';
+import { frameChanged } from '../hpgl/state.js';
 import { Tokenizer } from './tokenizer.js';
 import { parsePjlLine } from '../pjl/pjl.js';
 import { decodeFontHeader, SoftFont } from '../fonts/soft-font.js';
@@ -98,6 +100,10 @@ export class Interpreter {
     this.fontCache = new WeakMap();
     /** Changes whenever soft fonts are defined or removed (index mode). */
     this.fontGen = 0;
+    /** HP-GL/2 interpreter (state in `s.gl`, picture frame in `s.pf`). */
+    this.hpgl = new HpglContext(this);
+    /** HP-GL/2 label fonts by definition. */
+    this.labelFonts = new Map();
   }
 
   // ---------------------------------------------------------------- diagnostics
@@ -156,8 +162,11 @@ export class Interpreter {
       case 'pjl':
         this.#pjl(t);
         break;
+      case 'hpgldata':
+        this.hpgl.data(t.bytes, t.start, t.length, t.offset);
+        break;
       case 'hpgl':
-        this.report('hpgl2Skipped', 'HP-GL/2 vector graphics are not drawn', t.offset, { key: 'hpgl' });
+        this.hpgl.endBlock();
         break;
       case 'foreign':
         this.report('unsupportedLanguage', `This part of the job is in ${t.language || 'another printer language'}, which neoPCL cannot show`, t.offset, { params: { language: t.language }, key: t.language });
@@ -222,6 +231,8 @@ export class Interpreter {
     // look the overlay up just before the page end: a reset at `end` deletes temporary macros
     if (s.overlay !== null && this.depth === 0) this.#runMacro(s.overlay, Math.max(0, end - 1), this.row, 'overlay');
     this.hooks.onPageEnd?.({ end, reason, marked: this.marked });
+    // a page eject (except by a paper source command) defaults the HP-GL/2 pen (TRM 19-39)
+    if (reason !== 'paper') this.hpgl.pageEjected();
     if (!this.indexing) {
       this.done = true;
       return;
@@ -260,13 +271,27 @@ export class Interpreter {
   // ---------------------------------------------------------------- coordinates
 
   /**
-   * Converts a logical page position (U) to device dots on the physical page (IG 7-12,
-   * orientation).
+   * Converts a logical page position (U) in the current print direction to device dots on the
+   * physical page (IG 7-12, orientation and print direction).
    * @param {number} lx Logical x in U.
    * @param {number} ly Logical y in U (from the top of the logical page).
    * @returns {[number, number]} Device x and y in dots.
    */
   toDevice(lx, ly) {
+    const s = this.s;
+    if (s.printDirection === 0) return this.orientedToDevice(lx, ly);
+    const [ox, oy] = fromDirection(s.printDirection, lx, ly, s.oriW, s.oriH);
+    return this.orientedToDevice(ox, oy);
+  }
+
+  /**
+   * Converts a logical page position at print direction 0 (U) to device dots (orientation only;
+   * HP-GL/2 and the picture frame do not follow the print direction, TRM 17-17).
+   * @param {number} lx Logical x in U.
+   * @param {number} ly Logical y in U (from the top of the logical page).
+   * @returns {[number, number]} Device x and y in dots.
+   */
+  orientedToDevice(lx, ly) {
     const s = this.s;
     const k = this.k;
     const x = s.logX + lx;
@@ -276,6 +301,67 @@ export class Interpreter {
       case 3: return [(s.physW - ly) * k, x * k];
       default: return [x * k, ly * k];
     }
+  }
+
+  /**
+   * The PCL cursor on the logical page at print direction 0 (for HP-GL/2 and the picture frame,
+   * which do not follow the print direction).
+   * @returns {[number, number]} Position in U.
+   */
+  cursorAtDirectionZero() {
+    const s = this.s;
+    return fromDirection(s.printDirection, s.x, s.y, s.oriW, s.oriH);
+  }
+
+  /**
+   * Sets the PCL cursor from a position at print direction 0.
+   * @param {number} x X in U.
+   * @param {number} y Y in U.
+   * @returns {void}
+   */
+  setCursorAtDirectionZero(x, y) {
+    const s = this.s;
+    [s.x, s.y] = toDirection(s.printDirection, x, y, s.oriW, s.oriH);
+  }
+
+  /**
+   * Font for HP-GL/2 labels (TRM 23-15): a downloaded TrueType font chosen by FI/FN, otherwise the
+   * printer font the definition (SD/AD) describes, replaced by a substitute like PCL text fonts
+   * (the Stick font by a fixed-pitch font).
+   * @param {number|null} id Font ID from FI/FN, or null.
+   * @param {object} def Font definition (symbolSet, spacing, pitch, height, style, weight,
+   *   typeface).
+   * @param {number} at Offset.
+   * @returns {object|null} Text font with `ttf`, `fixed` and `gid(code, at)`, or null.
+   */
+  hpglFont(id, def, at) {
+    const sel = { id: null, ...def };
+    if (id !== null && id !== undefined) {
+      const soft = this.#font(id, at);
+      if (soft && (soft.header.format === 15 || soft.header.format === 16)) {
+        const f = this.#softTextFont(soft, { ...sel, id }, at);
+        if (f) return f;
+      } else {
+        this.report('hpglUnsupported', `HP-GL/2 FI/FN: font ID ${id} is ${soft ? 'not a TrueType font' : 'not downloaded'}; the font definition is used`, at, { key: `glfont${id}`, params: { command: 'FI' } });
+      }
+    }
+    const key = `${def.typeface}|${def.spacing}|${def.symbolSet}|${def.style}|${def.weight}`;
+    let f = this.labelFonts.get(key);
+    if (!f || (!f.ttf && !this.indexing)) {
+      f = this.#residentFont(sel, { typeface: def.typeface, spacing: def.spacing === 0 ? 0 : 1 }, at);
+      this.labelFonts.set(key, f);
+    }
+    return f;
+  }
+
+  /**
+   * Quarter turns counter-clockwise of text and raster on the physical page: orientation plus
+   * print direction.
+   * @returns {number} 0–3.
+   */
+  #quarterTurns() {
+    const s = this.s;
+    return ((s.orientation & 3) + s.printDirection / 90) & 3;
   }
 
   // ---------------------------------------------------------------- control codes
@@ -409,10 +495,15 @@ export class Interpreter {
         }
         break;
       case '&lH': if (iv === 0 && this.marked) this.#eject(t.offset + t.length, t.offset + t.length, 'paper'); else s.paperSource = iv; break;
-      case '&aP':
-        s.printDirection = ((iv % 360) + 360) % 360;
-        if (s.printDirection !== 0) this.report('unsupportedValue', `Print direction ${iv}° is drawn as 0°`, t.offset, { key: 'printdir' });
+      case '&aP': {
+        // only multiples of 90° are defined (IG 7-12); other values are ignored
+        const dir = ((iv % 360) + 360) % 360;
+        if (dir % 90 === 0) {
+          this.#endRaster(t.offset);
+          setPrintDirection(s, dir);
+        } else this.report('unsupportedValue', `Print direction ${iv}° is not a multiple of 90° and is ignored`, t.offset, { key: 'printdir' });
         break;
+      }
       case '&lE':
         if (iv >= 0) {
           s.topMargin = iv * s.vmi;
@@ -558,6 +649,19 @@ export class Interpreter {
         else if (iv === 1) delete s.savedPalettes[s.paletteCtlId];
         else if (iv === 2) s.savedPalettes[s.paletteCtlId] = structuredClone(s.palette);
         break;
+      // ---- HP-GL/2 and the picture frame (TRM 18)
+      case '%B': this.hpgl.enter(iv); break;
+      case '%A': this.hpgl.leave(iv); break;
+      case '*cX': s.pf.w = v > 0 ? v * 10 : s.oriW; frameChanged(s.gl, s.pf); break;
+      case '*cY': s.pf.h = v > 0 ? v * 10 : Math.max(U / 10, s.oriH - U); frameChanged(s.gl, s.pf); break;
+      case '*cT':
+        if (iv === 0) {
+          [s.pf.x, s.pf.y] = this.cursorAtDirectionZero();
+          frameChanged(s.gl, s.pf);
+        }
+        break;
+      case '*cK': s.pf.plotW = v > 0 ? v * U : 0; break;
+      case '*cL': s.pf.plotH = v > 0 ? v * U : 0; break;
       default:
         break; // known command without effect on the page image (status, configuration, …)
     }
@@ -882,7 +986,7 @@ export class Interpreter {
       return;
     }
     this.#fontHmi(font, at);
-    const q = s.orientation & 3;
+    const q = this.#quarterTurns();
     const paint = this.indexing ? null : this.#paint(s.patternType, s.patternId, offset);
     const runStartX = s.x;
     for (let i = 0; i < length; i++) {
@@ -1199,7 +1303,7 @@ export class Interpreter {
       planes, bits, kind, rowBytes, plane: 0, method: s.rasterCompression,
       seeds: Array.from({ length: planes }, () => new Uint8Array(rowBytes)),
       data: [], palette: p.colors.map((c) => c.slice()), encoding: p.encoding, pal: p,
-      q: s.rasterPresentation === 3 ? 0 : s.orientation & 3, scaled, start: at, row: this.row,
+      q: s.rasterPresentation === 3 ? 0 : this.#quarterTurns(), scaled, start: at, row: this.row,
       destW: scaled ? s.rasterDestW : 0, destH: scaled ? s.rasterDestH : 0,
     };
   }
@@ -1451,7 +1555,7 @@ export class Interpreter {
     }
     this.depth++;
     let k = 0;
-    const tk = new Tokenizer((t) => this.token(t, m.firstRow + k++), { keepData: true });
+    const tk = new Tokenizer((t) => this.token(t, m.firstRow + (t.kind === 'hpgldata' ? k : k++)), { keepData: true });
     tk.feed(m.bytes, m.start, true);
     tk.finish(m.end);
     this.#endRaster(m.end);

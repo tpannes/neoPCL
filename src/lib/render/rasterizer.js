@@ -105,6 +105,7 @@ export function renderMarks(marks, page, o) {
  */
 export function markBounds(m) {
   if (m.t === 'rect') return [m.x, m.y, m.x + m.w, m.y + m.h];
+  if (m.t === 'path') return m.bounds;
   let u0;
   let u1;
   let v0;
@@ -184,6 +185,8 @@ function drawBand(ctx, m, band) {
       null, p.st, depositor, ctx, band);
   } else if (m.t === 'raster') {
     drawRaster(m, depositor, ctx, band);
+  } else if (m.t === 'path') {
+    drawPath(m, depositor, ctx, band);
   }
   // composite
   const rgb = ctx.rgb;
@@ -203,6 +206,98 @@ function drawBand(ctx, m, band) {
         rgb[o] = acc[a] + rgb[o] * k;
         rgb[o + 1] = acc[a + 1] + rgb[o + 1] * k;
         rgb[o + 2] = acc[a + 2] + rgb[o + 2] * k;
+      }
+    }
+  }
+}
+
+/** Edge lists of path marks, sorted by their upper end (built once per mark). */
+const EDGES = new WeakMap();
+
+/**
+ * The edges of a path mark: [yTop, yBottom, xAtTop, dx/dy, winding] for every non-horizontal
+ * polygon edge, sorted by yTop.
+ * @param {object} m Path mark.
+ * @returns {Float64Array} Edges, 5 numbers each.
+ */
+function pathEdges(m) {
+  let e = EDGES.get(m);
+  if (e) return e;
+  const list = [];
+  for (const p of m.polys) {
+    const n = p.length;
+    for (let i = 0; i < n; i += 2) {
+      const j = (i + 2) % n;
+      const x0 = p[i];
+      const y0 = p[i + 1];
+      const x1 = p[j];
+      const y1 = p[j + 1];
+      if (y0 === y1) continue;
+      if (y0 < y1) list.push([y0, y1, x0, (x1 - x0) / (y1 - y0), 1]);
+      else list.push([y1, y0, x1, (x0 - x1) / (y0 - y1), -1]);
+    }
+  }
+  list.sort((a, b) => a[0] - b[0]);
+  e = new Float64Array(list.length * 5);
+  list.forEach((v, i) => e.set(v, i * 5));
+  EDGES.set(m, e);
+  return e;
+}
+
+/**
+ * Fills a path mark (HP-GL/2 polygons, strokes and label outlines) inside a band: every output
+ * row is sampled on several scan lines; the spans inside the path (non-zero or even-odd rule)
+ * are deposited as thin device rectangles, so coverage along the row is exact and across it is
+ * the share of sampled lines. Thin lines get more scan lines per row so that they do not fall
+ * between them.
+ * @param {object} m Path mark.
+ * @param {Function} deposit Depositor.
+ * @param {object} ctx Render context.
+ * @param {object} band Band.
+ * @returns {void}
+ */
+function drawPath(m, deposit, ctx, band) {
+  const e = pathEdges(m);
+  const s = ctx.scale;
+  const samples = Math.max(4, Math.min(16, Math.ceil(2 / Math.max(1e-6, (m.minW || 1) * s))));
+  const h = 1 / (samples * s); // device height of one scan line
+  const [cx0, cy0, cx1, cy1] = m.clip ?? [-Infinity, -Infinity, Infinity, Infinity];
+  const evenOdd = m.rule === 'evenodd';
+  const xs = [];
+  const nEdges = e.length / 5;
+  let first = 0;
+  for (let y = band.y0; y < band.y1; y++) {
+    for (let k = 0; k < samples; k++) {
+      const dy = (y + (k + 0.5) / samples + ctx.oy) / s;
+      if (dy < cy0 || dy >= cy1 || dy < m.bounds[1] || dy > m.bounds[3]) continue;
+      while (first < nEdges && e[first * 5 + 1] <= dy) {
+        // edges that end above this line can be skipped only while they are a prefix
+        if (e[first * 5] <= dy) first++;
+        else break;
+      }
+      xs.length = 0;
+      for (let i = first; i < nEdges; i++) {
+        const o = i * 5;
+        if (e[o] > dy) break;
+        if (e[o + 1] <= dy) continue;
+        xs.push(e[o + 2] + (dy - e[o]) * e[o + 3], e[o + 4]);
+      }
+      if (xs.length < 4) continue;
+      // sort crossings by x (pairs)
+      const idx = [];
+      for (let i = 0; i < xs.length; i += 2) idx.push(i);
+      idx.sort((a, b) => xs[a] - xs[b]);
+      let wind = 0;
+      for (let q = 0; q < idx.length; q++) {
+        const i = idx[q];
+        const before = wind;
+        wind += evenOdd ? 1 : xs[i + 1];
+        const inside = evenOdd ? (before & 1) === 1 : before !== 0;
+        if (inside && q > 0) {
+          const xa = Math.max(cx0, xs[idx[q - 1]]);
+          const xb = Math.min(cx1, xs[i]);
+          if (xb > xa) deposit(xa, dy - h / 2, xb, dy + h / 2, 0, 0, 0);
+        }
       }
     }
   }
