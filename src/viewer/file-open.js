@@ -1,6 +1,6 @@
 /**
- * Opening files: the Open button's file chooser and dropping files anywhere on the window
- * (FR-001, FR-002). Any file can be chosen; the library decides by content whether it is PCL.
+ * Opening files: the Open button's file chooser, dropping files anywhere on the window and
+ * files opened with the installed app (FR-001, FR-002). Any file can be chosen; the library decides by content whether it is PCL.
  */
 
 import { el } from './dom.js';
@@ -56,5 +56,20 @@ export function enableDrop(root, onFiles, makeOverlay) {
     overlay = null;
     const files = [...(e.dataTransfer.files ?? [])];
     if (files.length) onFiles(files);
+  });
+}
+
+/**
+ * Receives the files the installed app was launched with (double-click on a .pcl file or
+ * "Open with", see the file_handlers in manifest.webmanifest). Only Chromium browsers have a
+ * launch queue; elsewhere this does nothing.
+ * @param {(files: File[]) => void} onFiles Called with the files of a launch.
+ * @returns {void}
+ */
+export function onLaunchFiles(onFiles) {
+  if (!('launchQueue' in window)) return;
+  window.launchQueue.setConsumer(async (params) => {
+    if (!params.files?.length) return;
+    onFiles(await Promise.all(params.files.map((handle) => handle.getFile())));
   });
 }

@@ -1,0 +1,23 @@
+{
+  "name": "neoPCL Viewer",
+  "short_name": "neoPCL",
+  "description": "View PCL print jobs in the browser. Files never leave the device.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f5f4f8",
+  "theme_color": "#9c1fd6",
+  "icons": [
+    { "src": "src/viewer/assets/icons/neopcl-app-icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "src/viewer/assets/icons/neopcl-app-icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "src/viewer/assets/icons/neopcl-app-icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ],
+  "file_handlers": [
+    {
+      "action": "./",
+      "accept": { "application/vnd.hp-pcl": [".pcl"] }
+    }
+  ],
+  "launch_handler": { "client_mode": "navigate-new" }
+}

@@ -32,6 +32,17 @@ from the published HP PCL and PJL references, not from what the code happens to 
 - **Eight interface languages**: English, German, French, Spanish, Italian, Dutch, Chinese
   (simplified) and Japanese.
 
+## Install as an app
+
+In Chrome, Edge and Brave on the desktop, neoPCL can be installed as an app: open neoPCL and
+choose **Install neoPCL** in the browser menu (in Chrome under *Cast, save and share*) or click
+the install icon in the address bar. neoPCL then has its own window and appears among your
+programs. Double-click a `.pcl` file, or use *Open with → neoPCL*, and it opens in a new neoPCL
+window; the browser asks once whether neoPCL may open these files. The files are read on your
+device as before, and the app always loads the current version of neoPCL. Safari and Firefox
+cannot associate file types with web apps; there, drop the files onto the window or use the Open
+buttons.
+
 ## Privacy
 
 Print jobs contain personal and confidential data. neoPCL processes them only on your device: the
