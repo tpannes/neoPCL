@@ -196,6 +196,7 @@
     "inspector.rows": "{first}–{last} 行",
     "inspector.rowN": "{row} 行",
     "inspector.calledFrom": "マクロ呼び出しから呼び出されました",
+    "inspector.calledFromStream": "ExecStream から呼び出されました",
     "inspector.hexData": "バイト（データブロックを強調表示）",
     "inspector.preview.glyph": "文字、{size} ドット",
     "inspector.preview.raster": "ラスター画像、{size} ピクセル",

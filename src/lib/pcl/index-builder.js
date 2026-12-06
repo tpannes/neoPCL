@@ -120,6 +120,7 @@ export async function buildIndex(source, o = {}) {
   });
   result.xlStreams = xl.streams;
   result.xlFontRequests = xl.fontRequests;
+  result.xlStreamDefs = xl.streamDefs;
 
   const tokenizer = new Tokenizer((t) => {
     if (t.kind === 'xlheader' || t.kind === 'xlop' || t.kind === 'xldata' || t.kind === 'xlunknown') {

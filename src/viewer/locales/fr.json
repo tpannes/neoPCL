@@ -196,6 +196,7 @@
     "inspector.rows": "lignes {first}–{last}",
     "inspector.rowN": "ligne {row}",
     "inspector.calledFrom": "Appelée par l’appel de macro",
+    "inspector.calledFromStream": "Appelée par ExecStream",
     "inspector.hexData": "Octets (bloc de données en surbrillance)",
     "inspector.preview.glyph": "Caractère, {size} points",
     "inspector.preview.raster": "Image tramée, {size} pixels",

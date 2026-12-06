@@ -196,6 +196,7 @@
     "inspector.rows": "rijen {first}–{last}",
     "inspector.rowN": "rij {row}",
     "inspector.calledFrom": "Aangeroepen door de macro-aanroep",
+    "inspector.calledFromStream": "Aangeroepen door ExecStream",
     "inspector.hexData": "Bytes (gegevensblok gemarkeerd)",
     "inspector.preview.glyph": "Teken, {size} punten",
     "inspector.preview.raster": "Rasterafbeelding, {size} pixels",

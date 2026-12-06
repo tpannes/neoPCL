@@ -196,6 +196,7 @@
     "inspector.rows": "第 {first}–{last} 行",
     "inspector.rowN": "第 {row} 行",
     "inspector.calledFrom": "由宏调用调用",
+    "inspector.calledFromStream": "由 ExecStream 调用",
     "inspector.hexData": "字节（数据块已突出显示）",
     "inspector.preview.glyph": "字符，{size} 点",
     "inspector.preview.raster": "光栅图像，{size} 像素",

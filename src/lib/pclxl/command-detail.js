@@ -117,6 +117,44 @@ export function xlCommandView(c, r, bytes, littleEndian) {
   return { ...base, name, group: op?.group ?? 'unknown', key: name, text, attributes };
 }
 
+/** The operator that opens the block of a Read or End operator. */
+const BLOCK_BEGIN = {
+  ReadImage: 'BeginImage', EndImage: 'BeginImage', ReadRastPattern: 'BeginRastPattern', EndRastPattern: 'BeginRastPattern',
+  ReadChar: 'BeginChar', EndChar: 'BeginChar', ReadFontHeader: 'BeginFontHeader', EndFontHeader: 'BeginFontHeader',
+  ReadStream: 'BeginStream', EndStream: 'BeginStream', ScanLineRel: 'BeginScan', EndScan: 'BeginScan',
+};
+/** The operator that closes a block. */
+const BLOCK_END = {
+  BeginImage: 'EndImage', BeginRastPattern: 'EndRastPattern', BeginChar: 'EndChar', BeginFontHeader: 'EndFontHeader',
+  BeginStream: 'EndStream', BeginScan: 'EndScan',
+};
+
+/**
+ * The Begin operator of the block a row belongs to (BeginImage for ReadImage, EndImage and their
+ * data rows, and so on); the row itself if it is a Begin operator.
+ * @param {import('../pcl/command-index.js').CommandIndex} c Command index.
+ * @param {number} r Row.
+ * @returns {number} Row of the Begin operator, or −1 if the row is in no block.
+ */
+export function xlBeginRow(c, r) {
+  let k = r;
+  // a data row belongs to the operator before it
+  while (k >= 0 && c.kind[k] === KIND.xldata) k--;
+  if (k < 0 || c.kind[k] !== KIND.xlop) return -1;
+  const own = OPERATORS.get(c.registryId[k] - XL_ID_BASE)?.name;
+  if (own && BLOCK_END[own]) return k;
+  const begin = BLOCK_BEGIN[own];
+  if (!begin) return -1;
+  const inStream = c.flags[k] & FLAG.inStream;
+  for (let j = k - 1; j >= 0 && j > k - 100000; j--) {
+    if (c.kind[j] !== KIND.xlop || (c.flags[j] & FLAG.inStream) !== inStream) continue;
+    const name = OPERATORS.get(c.registryId[j] - XL_ID_BASE)?.name;
+    if (name === begin) return j;
+    if (name === BLOCK_END[begin] || name === 'EndPage' || name === 'BeginPage') return -1;
+  }
+  return -1;
+}
+
 /**
  * Detail of a PCL XL row for the inspector.
  * @param {import('../pcl/command-index.js').CommandIndex} c Command index.
@@ -146,16 +184,20 @@ export function xlCommandDetail(c, r, bytes, littleEndian) {
       links.push({ row: d, label: 'Data block' });
     }
     // ReadImage/ReadRastPattern/ReadChar/ReadFontHeader/ReadStream ↔ the Begin operator
-    const begin = { ReadImage: 'BeginImage', EndImage: 'BeginImage', ReadRastPattern: 'BeginRastPattern', EndRastPattern: 'BeginRastPattern', ReadChar: 'BeginChar', EndChar: 'BeginChar', ReadFontHeader: 'BeginFontHeader', EndFontHeader: 'BeginFontHeader', ReadStream: 'BeginStream', EndStream: 'BeginStream', ScanLineRel: 'BeginScan', EndScan: 'BeginScan' }[op?.name];
-    if (begin) {
-      for (let k = r - 1; k >= 0 && k > r - 100000; k--) {
+    const b = xlBeginRow(c, r);
+    if (b >= 0 && b !== r) links.push({ row: b, label: OPERATORS.get(c.registryId[b] - XL_ID_BASE).name });
+    // the Begin operator → its first Read operator
+    const read = { BeginImage: 'ReadImage', BeginRastPattern: 'ReadRastPattern', BeginScan: 'ScanLineRel' }[op?.name];
+    if (read) {
+      const end = BLOCK_END[op.name];
+      for (let k = r + 1; k < c.length && k < r + 100000; k++) {
         if (c.kind[k] !== KIND.xlop) continue;
         const name = OPERATORS.get(c.registryId[k] - XL_ID_BASE)?.name;
-        if (name === begin) {
-          links.push({ row: k, label: begin });
+        if (name === read) {
+          links.push({ row: k, label: read });
           break;
         }
-        if (name === 'EndPage' || name === 'BeginPage') break;
+        if (name === end || name === 'EndPage') break;
       }
     }
   } else if (kind === KIND.xldata) {

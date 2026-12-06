@@ -398,7 +398,7 @@ export class CommandInspector {
     const fields = el('dl');
     for (const f of d.fields ?? []) fields.append(el('dt', { text: f.name }), el('dd', { text: String(f.value) }));
     const links = [...(d.links ?? [])];
-    if (callRow !== null && callRow !== undefined) links.unshift({ label: t('inspector.calledFrom'), row: callRow });
+    if (callRow !== null && callRow !== undefined) links.unshift({ label: t(v.inStream ? 'inspector.calledFromStream' : 'inspector.calledFrom'), row: callRow });
     const linkBar = links.length ? el('div', { className: 'links' }, ...links.map((l) => el('button', {
       className: 'btn link', text: `${l.label} → ${t('inspector.rowN', { row: l.row })}`, attrs: { type: 'button' },
       on: { click: () => this.select(l.row) },

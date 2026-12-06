@@ -1004,6 +1004,20 @@ export class XlInterpreter {
 }
 
 /**
+ * The decoded pixels of a stored raster pattern (XL20 §7.6).
+ * @param {{begin: object[], color: {space: number, palette: Uint8Array|null}, blocks: {attrs: object[], data: Uint8Array|null}[]}} pat
+ *   Pattern definition from the index.
+ * @returns {{f: import('./images.js').ImageFormat, px: Uint8Array}} Format and pixels.
+ */
+export function patternPixels(pat) {
+  const f = imageFormat(byName(pat.begin, 0xb3), pat.color);
+  const px = newPixels(f);
+  const st = {};
+  for (const b of pat.blocks) decodeBlock(f, byName(b.attrs, 0xb4), b.data ?? new Uint8Array(0), px, st);
+  return { f, px };
+}
+
+/**
  * Average color of a stored raster pattern (patterns are drawn as their average color, as PCL 5
  * patterns, research R7 of feature 001).
  * @param {{begin: object[], color: {space: number, palette: Uint8Array|null}, blocks: {attrs: object[], data: Uint8Array|null}[]}} pat
@@ -1013,10 +1027,7 @@ export class XlInterpreter {
 export function patternColor(pat) {
   let c = PATTERN_COLORS.get(pat);
   if (c) return c;
-  const f = imageFormat(byName(pat.begin, 0xb3), pat.color);
-  const px = newPixels(f);
-  const st = {};
-  for (const b of pat.blocks) decodeBlock(f, byName(b.attrs, 0xb4), b.data ?? new Uint8Array(0), px, st);
+  const { f, px } = patternPixels(pat);
   c = averageColor(f, px);
   PATTERN_COLORS.set(pat, c);
   return c;

@@ -196,6 +196,7 @@
     "inspector.rows": "rows {first}–{last}",
     "inspector.rowN": "row {row}",
     "inspector.calledFrom": "Called by macro call",
+    "inspector.calledFromStream": "Called by ExecStream",
     "inspector.hexData": "Bytes (data block highlighted)",
     "inspector.preview.glyph": "Character, {size} dots",
     "inspector.preview.raster": "Raster image, {size} pixels",

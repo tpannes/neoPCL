@@ -79,6 +79,8 @@ export class XlIndexer {
     this.charFont = null;
     this.charCode = null;
     this.streamDef = null;
+    /** @type {Map<number, string>} Stream names by the row of their BeginStream. */
+    this.streamDefs = new Map();
     this.pattern = null;
     /** Patterns with page persistence (removed at EndPage). */
     this.pagePatterns = [];
@@ -253,15 +255,26 @@ export class XlIndexer {
         break;
       }
       case 'BeginStream':
-        this.streamDef = { name: str(a.StreamName), parts: [], at, row, reading: false, size: 0, blocks: [], rows: new Map(), fonts: new Set(), scanner: null, rest: null };
+        this.streamDef = { name: str(a.StreamName), parts: [], at, row, reading: false, size: 0, blocks: [], rows: new Map(), fonts: new Set(), calls: new Set(), scanner: null, rest: null };
+        this.streamDefs.set(row, this.streamDef.name);
         break;
       case 'ExecStream': {
         // fonts selected inside the stream are used on this page
-        const def = store.get('xlstream', str(a.StreamName), at);
-        for (const name of def?.fonts ?? []) {
-          if (this.page) this.page.fontNames.add(name);
-          if (!store.get('xlfont', name, at)) this.#resident(name, at, row);
-        }
+        // the page runs this stream and the streams it calls (for tracing their rows)
+        const seen = new Set();
+        const visit = (name) => {
+          if (seen.has(name)) return;
+          seen.add(name);
+          const def = store.get('xlstream', name, at);
+          if (!def) return;
+          if (this.page) this.page.streams.add(name);
+          for (const f of def.fonts ?? []) {
+            if (this.page) this.page.fontNames.add(f);
+            if (!store.get('xlfont', f, at)) this.#resident(f, at, row);
+          }
+          for (const inner of def.calls ?? []) visit(inner);
+        };
+        visit(str(a.StreamName));
         break;
       }
       case 'ReadStream':
@@ -272,7 +285,7 @@ export class XlIndexer {
           const sd = this.streamDef;
           if (sd.rest?.length) this.#streamRows(new Uint8Array(0), at, this.#pageNumber(), true);
           store.define('xlstream', sd.name, {
-            name: sd.name, data: concat(sd.parts), row: sd.row, littleEndian: this.stream?.littleEndian ?? true, rows: sd.rows, fonts: [...sd.fonts],
+            name: sd.name, data: concat(sd.parts), row: sd.row, littleEndian: this.stream?.littleEndian ?? true, rows: sd.rows, fonts: [...sd.fonts], calls: [...sd.calls],
           }, at);
           this.streamDef = null;
         }
@@ -370,6 +383,9 @@ export class XlIndexer {
           if (ev.tag === OP.get('SetFont')) {
             const a = byName(ev.attrs, ev.tag);
             if (a.FontName) sd.fonts.add(str(a.FontName));
+          } else if (ev.tag === OP.get('ExecStream')) {
+            const a = byName(ev.attrs, ev.tag);
+            if (a.StreamName) sd.calls.add(str(a.StreamName));
           }
         }
         sd.rows.set(ev.offset, row);
@@ -470,7 +486,7 @@ export class XlIndexer {
     this.page = {
       number: this.o.nextPageNumber(), start: e.offset, end: e.offset + e.length, language: 'pclxl', snapshot: null, defaults: { ...d },
       duplex, side, copies: d.copies ?? 1, pageSize: media.code, orientation, size: { width: media.width, length: media.length },
-      paperSource: num(a.MediaSource, 0), unit: 0, rasterRes: 0, fontNames: new Set(), macros: [],
+      paperSource: num(a.MediaSource, 0), unit: 0, rasterRes: 0, fontNames: new Set(), streams: new Set(), macros: [],
       xl: {
         stream: this.streams.length - 1, littleEndian: this.stream?.littleEndian ?? true, protocolClass: this.stream?.protocolClass ?? 0,
         revision: this.stream?.revision ?? 0, binding: this.stream?.binding ?? 'binary-low', sessionStart: ses.start, measure: ses.measure,
@@ -494,6 +510,7 @@ export class XlIndexer {
     p.reason = reason;
     p.fonts = [...p.fontNames];
     delete p.fontNames;
+    p.streams = [...p.streams];
     for (const id of this.pagePatterns) this.o.store.remove('xlpattern', id, end);
     this.pagePatterns = [];
     this.o.pageDone(p);

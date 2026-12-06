@@ -23,12 +23,12 @@ import { detectCodePage, chooseEncodings, SAMPLE_BYTES } from './text/encoding.j
 import { buildPageText } from './text/text-runs.js';
 import { queryWords, searchPage } from './text/search.js';
 import { KIND } from './pcl/command-index.js';
-import { isXlRow, xlCommandView, xlCommandDetail, streamOrderAt } from './pclxl/command-detail.js';
-import { interpretXlPage } from './pclxl/interpreter.js';
+import { isXlRow, xlCommandView, xlCommandDetail, streamOrderAt, xlBeginRow, decodeXlRow } from './pclxl/command-detail.js';
+import { interpretXlPage, patternPixels } from './pclxl/interpreter.js';
 import { residentFont } from './pclxl/fonts.js';
 import { scanAll } from './pclxl/scanner.js';
-import { OP } from './pclxl/registry.js';
-import { byName, num } from './pclxl/attrs.js';
+import { byName, num, str } from './pclxl/attrs.js';
+import { OP, OPERATORS, XL_ID_BASE } from './pclxl/registry.js';
 
 /** Device resolution of the display list. */
 export const DEVICE_DPI = 600;
@@ -618,6 +618,7 @@ export class Job {
    * @returns {Promise<object|null>} RGBA image (reduced for large images).
    */
   async rasterImage(row) {
+    if (isXlRow(this.ix.commands, row)) return this.#xlImage(row);
     const range = rasterRange(this.ix.commands, row);
     if (!range) return null;
     const page = pageOfRow(this.ix, range.start);
@@ -625,6 +626,66 @@ export class Job {
     const { marks } = await this.displayList(page);
     const m = marks.find((x) => x.t === 'raster' && x.row >= range.first && x.row <= range.last);
     return m ? rasterImage(m) : null;
+  }
+
+  /**
+   * Picture of the PCL XL image or raster pattern a row belongs to (BeginImage, ReadImage,
+   * EndImage, their data, and the same for raster patterns).
+   * @param {number} row Command row.
+   * @returns {Promise<object|null>} RGBA image (reduced for large images) with `kind` 'raster'
+   *   or 'pattern'.
+   */
+  async #xlImage(row) {
+    const c = this.ix.commands;
+    const b = xlBeginRow(c, row);
+    if (b < 0) return null;
+    const name = OPERATORS.get(c.registryId[b] - XL_ID_BASE)?.name;
+    if (name === 'BeginRastPattern') {
+      const pat = this.ix.store.list('xlpattern').find(({ version }) => version.value?.row === b)?.version.value;
+      if (!pat) return null;
+      const { f, px } = patternPixels(pat);
+      return { kind: 'pattern', ...rasterImage({ width: f.width, height: f.height, kind: f.kind, stride: f.stride, data: px, palette: f.outPalette }) };
+    }
+    if (name !== 'BeginImage') return null;
+    const page = pageOfRow(this.ix, b);
+    if (!page) return null;
+    const { marks } = await this.displayList(page);
+    const m = marks.find((x) => (x.t === 'raster' || x.t === 'image') && x.row === b);
+    return m ? { kind: 'raster', ...rasterImage(m) } : null;
+  }
+
+  /**
+   * Links of a PCL XL operator to the definitions it uses (contracts "commandDetail"): SetFont
+   * and BeginChar → the font header, a font header → its characters, ExecStream and RemoveStream
+   * → the stream definition, a pattern brush or pen → the raster pattern.
+   * @param {number} row Command row.
+   * @param {string} name Operator name.
+   * @param {Record<string, *>} a Attributes.
+   * @returns {{label: string, row: number}[]} Links.
+   */
+  #xlResourceLinks(row, name, a) {
+    const store = this.ix.store;
+    const at = this.ix.commands.offset[row];
+    const out = [];
+    const font = (n) => {
+      const v = store.version('xlfont', n, at) ?? store.list('xlfont').filter((x) => x.id === n).pop()?.version;
+      if (v?.value?.row !== undefined) out.push({ label: 'Font header', row: v.value.row });
+    };
+    if ((name === 'SetFont' || name === 'BeginChar' || name === 'RemoveFont') && a.FontName) font(str(a.FontName));
+    if (name === 'BeginFontHeader' && a.FontName) {
+      const prefix = `${str(a.FontName)}\u0000`;
+      const rows = store.list('xlchar').filter(({ id, version }) => String(id).startsWith(prefix) && version.definedAt > at).map(({ version }) => version.value.row);
+      if (rows.length) out.push({ label: 'Characters', row: Math.min(...rows) });
+    }
+    if ((name === 'ExecStream' || name === 'RemoveStream') && a.StreamName) {
+      const v = store.version('xlstream', str(a.StreamName), at);
+      if (v?.value?.row !== undefined) out.push({ label: 'Stream definition', row: v.value.row });
+    }
+    if ((name === 'SetBrushSource' || name === 'SetPenSource') && a.PatternSelectID !== undefined) {
+      const v = store.version('xlpattern', num(a.PatternSelectID, 0), at);
+      if (v?.value?.row !== undefined) out.push({ label: 'Raster pattern', row: v.value.row });
+    }
+    return out;
   }
 
   /**
@@ -687,11 +748,18 @@ export class Job {
     const view = xlCommandView(c, row, bytes, le);
     const d = xlCommandDetail(c, row, bytes, le);
     let drawsOn = 0;
-    if (view.kind === 'xlop' && ['paint', 'image', 'font', 'stream'].includes(view.group)) {
+    if (view.kind === 'xlop' || view.kind === 'xldata') {
       const res = await this.marksOf(row);
       if (res?.bounds.length) drawsOn = res.page;
     }
+    const links = [...d.links];
+    if (view.kind === 'xlop') {
+      const e = decodeXlRow(bytes, c.offset[row], le);
+      if (e) links.push(...this.#xlResourceLinks(row, view.name, byName(e.attrs, e.tag)));
+    }
     let preview = null;
+    const pic = await this.#xlImage(row);
+    if (pic) preview = pic;
     const charRow = view.name === 'ReadChar' ? row : view.key === 'ReadChar' ? row - 1 : -1;
     if (charRow >= 0) {
       // the character a ReadChar (or its data) downloads, stored with the ReadChar row
@@ -702,7 +770,7 @@ export class Job {
         if (img) preview = { kind: 'glyph', ...img };
       }
     }
-    return { view, spec: d.spec, fields: d.fields, dataBlock: d.dataBlock, links: d.links, preview, drawsOn, bytes: bytes.subarray(0, 4096) };
+    return { view, spec: d.spec, fields: d.fields, dataBlock: d.dataBlock, links, preview, drawsOn, bytes: bytes.subarray(0, 4096) };
   }
 
   /**
@@ -713,7 +781,12 @@ export class Job {
   async marksOf(row) {
     const c = this.ix.commands;
     if (row < 0 || row >= c.length) throw new RangeError(`row ${row} does not exist`);
-    const target = rasterRange(c, row)?.start ?? row;
+    let target = rasterRange(c, row)?.start ?? row;
+    if (isXlRow(c, row)) {
+      // the rows of an image draw through their BeginImage
+      const b = xlBeginRow(c, row);
+      if (b >= 0 && OPERATORS.get(c.registryId[b] - XL_ID_BASE)?.name === 'BeginImage') target = b;
+    }
     const page = pageOfRow(this.ix, target);
     if (!page) return null;
     const { marks } = await this.displayList(page);

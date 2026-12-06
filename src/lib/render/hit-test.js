@@ -1,7 +1,7 @@
 /**
  * Tracing between the page and the commands (FR-053): the topmost mark under a point, and the
- * marks a command drew — directly, as the call of a macro, or as a command inside a macro body
- * (then on the first page that runs the macro).
+ * marks a command drew — directly, as the call of a macro or PCL XL stream, or as a command inside
+ * a macro body or stream definition (then on the first page that runs it).
  */
 
 import { markBounds } from './rasterizer.js';
@@ -19,11 +19,29 @@ import { macroIdAt } from '../pcl/command-detail.js';
 export function hitTest(marks, x, y) {
   for (let i = marks.length - 1; i >= 0; i--) {
     const b = markBounds(marks[i]);
-    if (x >= b[0] && x < b[2] && y >= b[1] && y < b[3]) {
+    if (x >= b[0] && x < b[2] && y >= b[1] && y < b[3] && insideImage(marks[i], x, y)) {
       return { commandRow: marks[i].row, macroCallRow: marks[i].callRow >= 0 ? marks[i].callRow : null, bounds: b };
     }
   }
   return null;
+}
+
+/**
+ * True unless the mark is a turned or sheared image (PCL XL `image` mark) and the point lies
+ * outside its quad.
+ * @param {object} m Mark.
+ * @param {number} x Device x.
+ * @param {number} y Device y.
+ * @returns {boolean} Result.
+ */
+function insideImage(m, x, y) {
+  if (m.t !== 'image' || !m.matrix) return true;
+  const [a, b, c, d, e, f] = m.matrix;
+  const det = a * d - b * c;
+  if (!det) return false;
+  const u = (d * (x - e) - c * (y - f)) / det;
+  const v = (a * (y - f) - b * (x - e)) / det;
+  return u >= 0 && u < m.width && v >= 0 && v < m.height;
 }
 
 /**
@@ -35,6 +53,15 @@ export function hitTest(marks, x, y) {
 export function pageOfRow(ix, row) {
   const c = ix.commands;
   if (row < 0 || row >= c.length) return 0;
+  if ((c.flags[row] & FLAG.inStream) !== 0 && ix.xlStreamDefs) {
+    // a row inside a PCL XL stream definition draws on the first page that runs the stream
+    let k = row;
+    while (k >= 0 && !ix.xlStreamDefs.has(k) && row - k < 1000000) k--;
+    const name = ix.xlStreamDefs.get(k);
+    if (name === undefined) return 0;
+    const page = ix.pages.find((p) => p.end > c.offset[row] && p.streams?.includes(name));
+    return page ? page.number : 0;
+  }
   if ((c.flags[row] & FLAG.inMacro) === 0) {
     const p = c.page[row];
     return p >= 1 && p <= ix.pages.length ? p : 0;

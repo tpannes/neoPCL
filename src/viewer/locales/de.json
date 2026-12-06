@@ -196,6 +196,7 @@
     "inspector.rows": "Zeilen {first}–{last}",
     "inspector.rowN": "Zeile {row}",
     "inspector.calledFrom": "Aufgerufen vom Makroaufruf",
+    "inspector.calledFromStream": "Aufgerufen von ExecStream",
     "inspector.hexData": "Bytes (Datenblock hervorgehoben)",
     "inspector.preview.glyph": "Zeichen, {size} Punkte",
     "inspector.preview.raster": "Rasterbild, {size} Pixel",
