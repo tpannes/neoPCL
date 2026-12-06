@@ -17,7 +17,7 @@ from the published HP PCL and PJL references, not from what the code happens to 
 ## Features (in progress)
 
 - **Open PCL jobs** by dropping them onto the window or with the Open button; the content decides,
-  not the file extension (`.pcl`, `.prn`, …). Large jobs (40 MB and more of raster data) open
+  not the file extension (`.pcl`, `.prn`, …). Large jobs (100 MB and more of raster data) open
   quickly; only the pages you look at are drawn.
 - **See the pages as the printer prints them**: downloaded bitmap and TrueType soft fonts, raster
   images with every compression method, rectangles, patterns, macros and overlays, PCL 5c color,
@@ -69,22 +69,6 @@ buttons.
 Print jobs contain personal and confidential data. neoPCL processes them only on your device: the
 page loads its own files and nothing else; the job is never uploaded or stored. Only your
 preferences (language, theme, view settings, fonts you add) are kept in your browser.
-
-## Run and test
-
-neoPCL has no build step and no dependencies. Any static web server works, for example:
-
-```bash
-python3 -m http.server 8000
-```
-
-Then open http://localhost:8000. You need Node.js 24 or newer for the tests. To run the tests:
-
-```bash
-node --test tests/
-```
-
-`tools/`, `package.json` and the sample jobs are not part of the repository.
 
 ## License
 

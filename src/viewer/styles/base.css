@@ -16,6 +16,7 @@
   --accent-strong: #7d14ad;
   --accent-text: #ffffff;
   --accent-soft: #f4e6fc;
+  --feature-check: #15803d;
   --accent-soft-strong: #ead2fa;
   --warning: #b45309;
   --warning-soft: #fff6e6;
@@ -46,6 +47,7 @@
     --accent-strong: #d68cff;
     --accent-text: #170a20;
     --accent-soft: #2e1a3b;
+    --feature-check: #4ade80;
     --accent-soft-strong: #3b2250;
     --warning: #f59e0b;
     --warning-soft: #2c2312;
@@ -70,6 +72,7 @@
   --accent-strong: #d68cff;
   --accent-text: #170a20;
   --accent-soft: #2e1a3b;
+  --feature-check: #4ade80;
   --accent-soft-strong: #3b2250;
   --warning: #f59e0b;
   --warning-soft: #2c2312;
@@ -710,10 +713,63 @@ dialog.fonts h3 {
 
 .welcome {
   display: grid;
-  place-items: center;
   height: 100%;
   overflow: auto;
   padding: 24px;
+}
+
+/* The drop box with the feature list below it, centered while it fits and scrolled from the top
+   when it does not (auto margins in a grid never cut the top off). */
+.welcome-inner {
+  margin: auto;
+  width: min(880px, 100%);
+  display: grid;
+  justify-items: center;
+  gap: 28px;
+}
+
+/* The main features (FR-004): two columns filled row by row, one column on narrow windows. */
+.welcome-features {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 14px 28px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  text-align: left;
+}
+
+.welcome-features li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.welcome-features .ico {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  color: var(--feature-check);
+}
+
+/* A feature: bold title, then one sentence. */
+.welcome-feature {
+  display: grid;
+  gap: 2px;
+}
+
+.welcome-feature strong {
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.welcome .welcome-feature span {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.4;
 }
 
 .welcome .drop {

@@ -27,6 +27,12 @@ import './language-menu.js';
 import { icon, toolButton } from '../icons.js';
 
 /**
+ * The main features on the start page, each with a short title (`welcome.feature.<key>`) and a
+ * sentence (`.text`). Two columns filled row by row: the second entry stands at the top right.
+ */
+const WELCOME_FEATURES = ['view', 'performance', 'languages', 'large', 'inspect', 'structure', 'fonts', 'problems', 'search', 'sheets', 'grid', 'export', 'international', 'app'];
+
+/**
  * The written-out neoPCL logo: one image per theme; CSS shows the one that fits the theme in effect.
  * @returns {HTMLImageElement[]} Light and dark logo.
  */
@@ -203,7 +209,8 @@ export class AppShell extends HTMLElement {
   }
 
   /**
-   * Builds the welcome panel shown before a job is open (FR-004).
+   * Builds the welcome panel shown before a job is open (FR-004): the drop box, then the main
+   * features (title and one sentence each, as on the neoAFP start page).
    * @returns {HTMLElement} Panel.
    */
   #buildWelcome() {
@@ -213,7 +220,10 @@ export class AppShell extends HTMLElement {
       el('p', { i18n: 'welcome.text' }),
       el('button', { className: 'btn primary', i18n: 'welcome.open', attrs: { type: 'button' }, on: { click: () => pickFiles((f) => this.openFiles(f)) } }),
       el('p', { className: 'privacy', i18n: 'welcome.privacy' }));
-    return el('section', { className: 'welcome' }, drop);
+    const features = el('ul', { className: 'welcome-features', attrs: { 'aria-label': t('welcome.featuresLabel'), 'data-i18n-attr': 'aria-label:welcome.featuresLabel' } },
+      ...WELCOME_FEATURES.map((key) => el('li', {}, icon('check'),
+        el('span', { className: 'welcome-feature' }, el('strong', { i18n: `welcome.feature.${key}` }), el('span', { i18n: `welcome.feature.${key}.text` })))));
+    return el('section', { className: 'welcome' }, el('div', { className: 'welcome-inner' }, drop, features));
   }
 
   /**

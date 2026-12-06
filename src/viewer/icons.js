@@ -38,6 +38,8 @@ export const ICONS = {
   sheetSides: '<rect x="2.5" y="5" width="8.5" height="14" rx="1"/><rect x="13" y="5" width="8.5" height="14" rx="1"/><path d="M5 9h4M5 12h4M15.5 9h4M15.5 12h4"/>',
   // millimetre grid (graph paper) over the pages
   grid: '<rect x="3" y="3" width="18" height="18" rx="1"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/>',
+  // a tick in a circle: a feature on the start page
+  check: '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.6 2.6L16 9.5"/>',
   // hide a side panel (to the left or right)
   collapseLeft: '<path d="M12 6l-6 6 6 6M18 6l-6 6 6 6"/>',
   collapseRight: '<path d="M12 6l6 6-6 6M6 6l6 6-6 6"/>',
