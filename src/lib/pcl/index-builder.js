@@ -14,6 +14,7 @@ import { Interpreter } from './interpreter.js';
 import { snapshot } from './state.js';
 import { PjlState } from '../pjl/pjl.js';
 import { DiagnosticList } from '../diagnostics.js';
+import { XlIndexer, xlNeedData } from '../pclxl/xl-index.js';
 
 /** Default slice size in bytes. */
 export const SLICE_SIZE = 4 * 1024 * 1024;
@@ -102,7 +103,27 @@ export async function buildIndex(source, o = {}) {
     },
   };
 
+  // PCL XL parts: rows, pages and session resources (research X3)
+  const xl = new XlIndexer({
+    commands, store, diagnostics, pages,
+    nextPageNumber: () => pages.length + 1,
+    defaults: () => interp.defaults,
+    pageDone: (page) => {
+      pages.push(page);
+      o.onPage?.(page);
+      // the next PCL 5 page (if any) starts after the PCL XL page
+      startPage(page.end);
+    },
+  });
+  result.xlStreams = xl.streams;
+  result.xlFontRequests = xl.fontRequests;
+
   const tokenizer = new Tokenizer((t) => {
+    if (t.kind === 'xlheader' || t.kind === 'xlop' || t.kind === 'xldata' || t.kind === 'xlunknown') {
+      xl.token(t);
+      return;
+    }
+    if (t.kind === 'uel') xl.uel(t.offset);
     // HP-GL/2 data belongs to the block command that follows it
     if (t.kind === 'hpgldata') {
       interp.token(t, commands.length);
@@ -118,7 +139,7 @@ export async function buildIndex(source, o = {}) {
     const row = commands.append(KIND[t.kind === 'esc2' ? 'escape2' : t.kind], t.offset, t.length,
       t.entry ? t.entry.id : 0xffff, value, current.number, flags);
     interp.token(t, row);
-  });
+  }, { xlNeedData });
 
   let pos = 0;
   let carry = new Uint8Array(0);
@@ -144,6 +165,7 @@ export async function buildIndex(source, o = {}) {
     if (final && (carry.length === 0 || used === 0)) break;
   }
   tokenizer.finish(size);
+  xl.finish(size);
   interp.finish(size);
   commands.trim();
   if (pages.length === 0 && size > 0) {

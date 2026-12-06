@@ -6,6 +6,8 @@
 
 import { trueTypeSoftFont } from '../fonts/text-font.js';
 import { rasterizeOutline } from '../fonts/truetype.js';
+import { parseFontHeader, parseChar, XlTrueType } from '../pclxl/fonts.js';
+import { charKey } from '../pclxl/xl-index.js';
 import { decodeUserPattern } from '../color/patterns.js';
 
 /** Longest side of a raster preview in pixels. */
@@ -42,13 +44,14 @@ export function bitsToImage(g, on = [0, 0, 0], off = [255, 255, 255]) {
 /**
  * The image of a downloaded character as the job defines it at an offset.
  * @param {import('../pcl/resource-store.js').ResourceStore} store Resources of the job.
- * @param {number} fontId Soft font ID.
+ * @param {number|string} fontId Soft font ID (PCL 5) or font name (PCL XL).
  * @param {number} code Character code.
  * @param {number} at Byte offset (the character as defined before it).
  * @returns {{width: number, height: number, pixels: Uint8ClampedArray, resolution: number}|null}
  *   RGBA image, or null if the font or character does not exist or is empty.
  */
 export function glyphImage(store, fontId, code, at) {
+  if (typeof fontId === 'string') return xlGlyphImage(store, fontId, code, at);
   const soft = store.get('font', fontId, at) ?? store.version('font', fontId, at - 1)?.value ?? null;
   if (!soft?.header) return null;
   if (soft.header.bitmap) {
@@ -66,6 +69,33 @@ export function glyphImage(store, fontId, code, at) {
     return { ...bitsToImage(g), resolution: 300 };
   }
   return null;
+}
+
+/**
+ * The image of a character downloaded to a PCL XL font (XL20 §5.8; FDL §4): bitmap rows at the
+ * font's resolution or the TrueType outline at 300 dpi.
+ * @param {import('../pcl/resource-store.js').ResourceStore} store Resources of the job.
+ * @param {string} name Font name.
+ * @param {number} code Character code.
+ * @param {number} at Byte offset (the character as defined before it).
+ * @returns {{width: number, height: number, pixels: Uint8ClampedArray, resolution: number}|null}
+ *   RGBA image, or null if the font or character does not exist or is empty.
+ */
+function xlGlyphImage(store, name, code, at) {
+  const font = store.get('xlfont', name, at) ?? store.version('xlfont', name, at - 1)?.value ?? null;
+  const key = charKey(name, code);
+  const data = store.get('xlchar', key, at) ?? store.version('xlchar', key, at - 1)?.value ?? null;
+  if (!font || !data) return null;
+  const header = parseFontHeader(font.header);
+  const c = parseChar(data.data);
+  if (!c) return null;
+  if (c.kind === 'bitmap') return c.width && c.height ? { ...bitsToImage(c), resolution: header.resolution } : null;
+  if (header.bitmap || !header.tables) return null;
+  const tt = new XlTrueType(header);
+  tt.add(c);
+  const s = TT_EM / tt.ttf.unitsPerEm;
+  const g = rasterizeOutline(tt.ttf.outline(c.gid), s, s, (c.advance ?? tt.ttf.advance(c.gid)) * s, 300);
+  return g.width && g.height ? { ...bitsToImage(g), resolution: 300 } : null;
 }
 
 /**

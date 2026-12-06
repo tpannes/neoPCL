@@ -1,0 +1,301 @@
+/**
+ * PCL XL paths (XL20 §7.2, §7.3): the current path is built in user units and stored flattened
+ * in device dots, so later changes of the page matrix do not move it. Curves are flattened with
+ * the HP-GL/2 geometry helpers; strokes use its line outline code (research X5, X8).
+ *
+ * Current point: kept in device dots like the path (PostScript-style), so relative moves and
+ * text advances are added through the matrix in effect when they happen.
+ */
+
+import { apply, applyVector, meanScale } from './state.js';
+import { bezierPoints, strokePolyline, dashPolyline } from '../hpgl/geometry.js';
+
+/**
+ * @typedef {object} Subpath
+ * @property {number[]} pts Device points x0, y0, x1, y1, ….
+ * @property {boolean} closed Closed by CloseSubPath or a closed figure.
+ */
+
+/**
+ * Starts a new subpath at a user point (the point becomes the cursor).
+ * @param {object} gs Graphics state.
+ * @param {number} x User x.
+ * @param {number} y User y.
+ * @returns {void}
+ */
+export function moveTo(gs, x, y) {
+  gs.cur = apply(gs.ctm, x, y);
+  gs.path.push({ pts: [gs.cur[0], gs.cur[1]], closed: false });
+}
+
+/**
+ * Moves the cursor to a device point without drawing (SetCursor).
+ * @param {object} gs Graphics state.
+ * @param {number} dx Device x.
+ * @param {number} dy Device y.
+ * @returns {void}
+ */
+export function moveToDevice(gs, dx, dy) {
+  gs.cur = [dx, dy];
+  gs.path.push({ pts: [dx, dy], closed: false });
+}
+
+/**
+ * The open subpath to extend (a new one at the cursor if the last is closed or missing).
+ * @param {object} gs Graphics state.
+ * @returns {Subpath} Subpath.
+ */
+function open(gs) {
+  let sp = gs.path[gs.path.length - 1];
+  if (!sp || sp.closed) {
+    const [x, y] = gs.cur ?? apply(gs.ctm, 0, 0);
+    sp = { pts: [x, y], closed: false };
+    gs.path.push(sp);
+  }
+  return sp;
+}
+
+/**
+ * Adds a line to a device point.
+ * @param {object} gs Graphics state.
+ * @param {number} dx Device x.
+ * @param {number} dy Device y.
+ * @returns {void}
+ */
+export function lineToDevice(gs, dx, dy) {
+  open(gs).pts.push(dx, dy);
+  gs.cur = [dx, dy];
+}
+
+/**
+ * Adds a line to a user point (LinePath) or by a user vector (LineRelPath).
+ * @param {object} gs Graphics state.
+ * @param {number} x User x (or dx).
+ * @param {number} y User y (or dy).
+ * @param {boolean} relative Relative to the cursor.
+ * @returns {void}
+ */
+export function lineTo(gs, x, y, relative) {
+  const p = relative ? add(gs.cur ?? apply(gs.ctm, 0, 0), applyVector(gs.ctm, x, y)) : apply(gs.ctm, x, y);
+  lineToDevice(gs, p[0], p[1]);
+}
+
+/**
+ * Adds a cubic Bézier curve (BezierPath, BezierRelPath: control points relative to the cursor
+ * for the relative form, each to the cursor at the start of the curve).
+ * @param {object} gs Graphics state.
+ * @param {number[]} c Control point 1, control point 2, end point (6 user numbers).
+ * @param {boolean} relative Relative to the cursor.
+ * @returns {void}
+ */
+export function curveTo(gs, c, relative) {
+  const sp = open(gs);
+  const p0 = gs.cur ?? apply(gs.ctm, 0, 0);
+  const pt = (x, y) => (relative ? add(p0, applyVector(gs.ctm, x, y)) : apply(gs.ctm, x, y));
+  const p1 = pt(c[0], c[1]);
+  const p2 = pt(c[2], c[3]);
+  const p3 = pt(c[4], c[5]);
+  const len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) + Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) + Math.hypot(p3[0] - p2[0], p3[1] - p2[1]);
+  const steps = Math.max(4, Math.min(256, Math.ceil(len / 6)));
+  sp.pts.push(...bezierPoints([p0[0], p0[1], p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]], steps));
+  gs.cur = p3;
+}
+
+/**
+ * Closes the current subpath (CloseSubPath); the cursor returns to its start.
+ * @param {object} gs Graphics state.
+ * @returns {void}
+ */
+export function closeSubpath(gs) {
+  const sp = gs.path[gs.path.length - 1];
+  if (!sp || sp.closed) return;
+  sp.closed = true;
+  gs.cur = [sp.pts[0], sp.pts[1]];
+}
+
+/**
+ * Adds a vector.
+ * @param {number[]} p Point.
+ * @param {number[]} v Vector.
+ * @returns {[number, number]} Sum.
+ */
+function add(p, v) {
+  return [p[0] + v[0], p[1] + v[1]];
+}
+
+/**
+ * Normalizes a bounding box to [x0, y0, x1, y1] with x0 ≤ x1, y0 ≤ y1.
+ * @param {number[]} b Box.
+ * @returns {number[]} Box.
+ */
+function norm(b) {
+  return [Math.min(b[0], b[2]), Math.min(b[1], b[3]), Math.max(b[0], b[2]), Math.max(b[1], b[3])];
+}
+
+/**
+ * Number of segments for an ellipse of given device radii.
+ * @param {object} gs Graphics state.
+ * @param {number} rx User radius x.
+ * @param {number} ry User radius y.
+ * @param {number} sweep Sweep in radians.
+ * @returns {number} Segments.
+ */
+function segments(gs, rx, ry, sweep) {
+  const r = Math.max(rx, ry) * meanScale(gs.ctm);
+  return Math.max(8, Math.min(1024, Math.ceil(Math.abs(sweep) * Math.sqrt(Math.max(1, r)) * 2)));
+}
+
+/**
+ * Adds a closed rectangle (RectanglePath; XL20 §7.3). The cursor is left at the box's top left.
+ * @param {object} gs Graphics state.
+ * @param {number[]} box User box.
+ * @returns {void}
+ */
+export function rectangle(gs, box) {
+  const [x0, y0, x1, y1] = norm(box);
+  const pts = [];
+  for (const [x, y] of [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]) pts.push(...apply(gs.ctm, x, y));
+  gs.path.push({ pts, closed: true });
+  gs.cur = apply(gs.ctm, x0, y0);
+}
+
+/**
+ * Points of an elliptic arc in device dots.
+ * @param {object} gs Graphics state.
+ * @param {number} cx Centre x (user).
+ * @param {number} cy Centre y (user).
+ * @param {number} rx Radius x.
+ * @param {number} ry Radius y.
+ * @param {number} t0 Start parameter (radians; t grows from +x towards +y, i.e. clockwise on
+ *   the page because y points down).
+ * @param {number} sweep Sweep (negative = counter-clockwise on the page).
+ * @returns {number[]} Device points including both ends.
+ */
+function arcPts(gs, cx, cy, rx, ry, t0, sweep) {
+  const n = segments(gs, rx, ry, sweep);
+  const out = [];
+  for (let i = 0; i <= n; i++) {
+    const t = t0 + (sweep * i) / n;
+    out.push(...apply(gs.ctm, cx + rx * Math.cos(t), cy + ry * Math.sin(t)));
+  }
+  return out;
+}
+
+/**
+ * Adds a closed ellipse inscribed in a box (EllipsePath).
+ * @param {object} gs Graphics state.
+ * @param {number[]} box User box.
+ * @returns {void}
+ */
+export function ellipse(gs, box) {
+  const [x0, y0, x1, y1] = norm(box);
+  const pts = arcPts(gs, (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2, 0, -2 * Math.PI);
+  pts.length -= 2;
+  gs.path.push({ pts, closed: true });
+  gs.cur = apply(gs.ctm, x0, y0);
+}
+
+/**
+ * Adds a rectangle with rounded corners (RoundRectanglePath): `dims` are the width and height of
+ * the corner ellipse.
+ * @param {object} gs Graphics state.
+ * @param {number[]} box User box.
+ * @param {number[]} dims Corner ellipse size.
+ * @returns {void}
+ */
+export function roundRectangle(gs, box, dims) {
+  const [x0, y0, x1, y1] = norm(box);
+  const rx = Math.min(Math.abs(dims[0]) / 2, (x1 - x0) / 2);
+  const ry = Math.min(Math.abs(dims[1]) / 2, (y1 - y0) / 2);
+  const h = Math.PI / 2;
+  const pts = [
+    ...arcPts(gs, x1 - rx, y0 + ry, rx, ry, -h, h),
+    ...arcPts(gs, x1 - rx, y1 - ry, rx, ry, 0, h),
+    ...arcPts(gs, x0 + rx, y1 - ry, rx, ry, h, h),
+    ...arcPts(gs, x0 + rx, y0 + ry, rx, ry, Math.PI, h),
+  ];
+  gs.path.push({ pts, closed: true });
+  gs.cur = apply(gs.ctm, x0, y0);
+}
+
+/**
+ * Adds an arc, chord or pie of the ellipse in a box, from the ray through the start point to the
+ * ray through the end point (ArcPath, ChordPath, PiePath; XL20 §7.3). Equal points give a whole
+ * ellipse. Direction: counter-clockwise on the page unless `clockwise`
+ * (ArcDirection; source: 'oracle' for the sense on a y-down page).
+ * @param {object} gs Graphics state.
+ * @param {number[]} box User box.
+ * @param {number[]} start Start point.
+ * @param {number[]} end End point.
+ * @param {'arc'|'chord'|'pie'} kind Figure.
+ * @param {boolean} clockwise Draw clockwise.
+ * @returns {void}
+ */
+export function arc(gs, box, start, end, kind, clockwise) {
+  const [x0, y0, x1, y1] = norm(box);
+  const cx = (x0 + x1) / 2;
+  const cy = (y0 + y1) / 2;
+  const rx = (x1 - x0) / 2 || 1e-9;
+  const ry = (y1 - y0) / 2 || 1e-9;
+  const t0 = Math.atan2((start[1] - cy) / ry, (start[0] - cx) / rx);
+  const t1 = Math.atan2((end[1] - cy) / ry, (end[0] - cx) / rx);
+  let sweep = t1 - t0;
+  if (clockwise) {
+    while (sweep <= 0) sweep += 2 * Math.PI;
+  } else {
+    while (sweep >= 0) sweep -= 2 * Math.PI;
+  }
+  if (Math.abs(start[0] - end[0]) < 1e-9 && Math.abs(start[1] - end[1]) < 1e-9) sweep = clockwise ? 2 * Math.PI : -2 * Math.PI;
+  const pts = arcPts(gs, cx, cy, rx, ry, t0, sweep);
+  if (kind === 'arc') {
+    const sp = open(gs);
+    // the arc starts at the cursor's subpath: connect with a line
+    sp.pts.push(...pts);
+    gs.cur = [pts[pts.length - 2], pts[pts.length - 1]];
+    return;
+  }
+  if (kind === 'pie') pts.push(...apply(gs.ctm, cx, cy));
+  gs.path.push({ pts, closed: true });
+  gs.cur = [pts[pts.length - 2], pts[pts.length - 1]];
+}
+
+/**
+ * Polygons for filling the current path: every subpath with at least 3 points, closed.
+ * @param {Subpath[]} path Path.
+ * @returns {number[][]} Polygons.
+ */
+export function fillPolygons(path) {
+  return path.filter((sp) => sp.pts.length >= 6).map((sp) => sp.pts.slice());
+}
+
+/**
+ * Outline polygons of the pen stroke of the current path (XL20 §5.4 line attributes).
+ * @param {object} gs Graphics state (pen width, caps, joins, miter limit, dash).
+ * @returns {{polys: number[][], minW: number}} Polygons (non-zero rule) and the line width in
+ *   device dots.
+ */
+export function strokePolygons(gs) {
+  const k = meanScale(gs.ctm);
+  // a zero width draws the thinnest line the device can (one dot)
+  const w = Math.max(1, gs.penWidth * k);
+  const la = { cap: CAPS[gs.cap] ?? 1, join: JOINS[gs.join] ?? 1, miter: gs.miter || 10 };
+  const out = [];
+  for (const sp of gs.path) {
+    if (sp.pts.length < 2) continue;
+    if (gs.dash && gs.dash.length) {
+      const pattern = gs.dash.map((d) => Math.abs(d) * k);
+      if (pattern.every((d) => d === 0)) continue;
+      const pts = sp.closed ? [...sp.pts, sp.pts[0], sp.pts[1]] : sp.pts;
+      for (const piece of dashPolyline(pts, pattern, { pos: gs.dashOffset * k })) out.push(...strokePolyline(piece, w, la, false));
+    } else if (sp.pts.length === 2) {
+      // a lone point is drawn only for round and square caps
+      if (gs.cap === 1 || gs.cap === 2) out.push(...strokePolyline(sp.pts, w, la, false));
+    } else out.push(...strokePolyline(sp.pts, w, la, sp.closed));
+  }
+  return { polys: out, minW: w };
+}
+
+/** PCL XL line caps (App. G LineCap) → geometry.js codes (1 butt, 2 square, 3 triangular, 4 round). */
+const CAPS = [1, 4, 2, 3];
+/** PCL XL line joins (App. G LineJoin) → geometry.js codes (1 mitered, 4 round, 5 beveled, 6 none). */
+const JOINS = [1, 4, 5, 6];

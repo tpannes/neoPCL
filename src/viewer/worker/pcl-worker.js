@@ -9,7 +9,27 @@
 import { buildIndex } from '../../lib/pcl/index-builder.js';
 import { detectLanguage } from '../../lib/detect.js';
 import { Job, pageInfo, parseUserFonts } from '../../lib/job.js';
-import { openJob, fromBlob } from '../../lib/index.js';
+import { openJob, fromBlob, jobLanguage } from '../../lib/index.js';
+
+/**
+ * Decodes a JPEG block of a PCL XL image with the browser's decoder (research X7).
+ * @param {Uint8Array} bytes JPEG data.
+ * @returns {Promise<{width: number, height: number, pixels: Uint8ClampedArray}|null>} RGBA
+ *   pixels, or null if the data cannot be decoded.
+ */
+async function decodeJpeg(bytes) {
+  try {
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    return { width: img.width, height: img.height, pixels: img.data };
+  } catch {
+    return null;
+  }
+}
 
 /** @type {Map<number, Job>} */
 const jobs = new Map();
@@ -64,8 +84,8 @@ async function open(m) {
   const jobId = nextJobId++;
   const head = await source.read(0, 4096);
   const det = detectLanguage(head);
-  if (det.language !== 'pcl5') {
-    const job = await openJob(source, { name });
+  if (det.language !== 'pcl5' && det.language !== 'pclxl') {
+    const job = await openJob(source, { name, decodeJpeg });
     jobs.set(jobId, job);
     post({ id: m.id, ok: true, result: { jobId } });
     post({ event: 'ready', jobId, summary: job.summary() });
@@ -82,7 +102,7 @@ async function open(m) {
   await buildIndex(source, {
     fonts: { user: userFonts },
     onStart: (index) => {
-      job = new Job(source, index, { name, state: 'indexing', userFonts });
+      job = new Job(source, index, { name, state: 'indexing', userFonts, language: det.language, decodeJpeg });
       jobs.set(jobId, job);
       post({ id: m.id, ok: true, result: { jobId } });
       answered = true;
@@ -98,7 +118,9 @@ async function open(m) {
     },
   });
   if (!answered) post({ id: m.id, ok: true, result: { jobId } });
-  job.state = 'ready';
+  const { language, state } = jobLanguage(job.ix, det.language);
+  job.language = language;
+  job.state = state;
   // page texts decoded while indexing used a provisional code page choice
   job.textCache.clear();
   flushDiagnostics();

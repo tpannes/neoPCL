@@ -1,0 +1,1012 @@
+/**
+ * PCL XL page interpreter (render mode; research X5–X9): walks the rows of one page (BeginPage …
+ * EndPage) as the scanner returns them, keeps the graphics state and turns the paint operators
+ * into display list marks for the rasterizer — `path` marks for filled and stroked paths, `raster`
+ * marks for images whose matrix keeps them upright (quarter turns), `image` marks for any other
+ * image matrix. Every mark carries the command row of the operator that drew it (`row`) and of
+ * the ExecStream that ran it (`callRow`), for the trace between page and command list.
+ *
+ * Print model: as in PCL 5 (rasterizer header) — paths are a black source with the pen or brush
+ * color as texture; images are their pixels as source with the brush as texture; ROP3 and source
+ * and pattern transparency come from the graphics state (XL20 §6.13, App. M).
+ *
+ * The index pass (xl-index.js) has already reported the stream's syntax problems; this pass only
+ * reports what depends on drawing (undefined patterns, JPEG blocks that could not be decoded).
+ */
+
+import { OPERATORS, DATA_TYPES } from './registry.js';
+import { byName, str, num } from './attrs.js';
+import { measureUnit } from './media.js';
+import { scanAll } from './scanner.js';
+import { multiply, apply, applyVector, invert, defaultCtm, defaultState, pushState } from './state.js';
+import {
+  moveTo, moveToDevice, lineTo, curveTo, closeSubpath, rectangle, ellipse, roundRectangle, arc,
+  fillPolygons, strokePolygons,
+} from './paths.js';
+import { imageFormat, newPixels, decodeBlock, averageColor } from './images.js';
+import { ClipRegion } from '../render/clip-region.js';
+import { U } from '../pcl/state.js';
+import { parseFontHeader, parseChar, XlTrueType, residentFont } from './fonts.js';
+import { charKey } from './xl-index.js';
+import { substituteFont } from '../fonts/substitutes.js';
+import { substituteLabel } from '../fonts/substitutes.js';
+import { outlinePolygons } from '../fonts/truetype.js';
+import { unicodeTable } from '../fonts/symbol-sets.js';
+
+/** Deepest ExecStream nesting (XL20 §5.11 leaves it to the device; neoPCL stops here). */
+const MAX_STREAM_DEPTH = 16;
+/** Parsed downloaded fonts, per stored font definition. */
+const FONTS = new WeakMap();
+/** Parsed downloaded characters, per stored character definition. */
+const CHARS = new WeakMap();
+/** Palette of glyph bitmaps: clear dots white (transparent), set dots black. */
+const GLYPH_PALETTE = [[255, 255, 255], [0, 0, 0]];
+/** Average colors of raster patterns, per stored pattern definition. */
+const PATTERN_COLORS = new WeakMap();
+/** Operators that read point data from the data source when their points are not attributes. */
+const POINT_DATA = new Set(['LinePath', 'LineRelPath', 'BezierPath', 'BezierRelPath']);
+/** Operators whose embedded data block is read by this pass. */
+const READS_DATA = new Set([...POINT_DATA, 'ReadImage', 'ScanLineRel']);
+
+/**
+ * True if an attribute value was sent as real32 (colors are then 0–1 instead of 0–255).
+ * @param {{type: number}|undefined} a Raw attribute.
+ * @returns {boolean} Result.
+ */
+function isReal(a) {
+  return DATA_TYPES.get(a?.type)?.elem === 'real32';
+}
+
+/**
+ * Interprets the pages of a PCL XL stream.
+ */
+export class XlInterpreter {
+  /**
+   * @param {{store: import('../pcl/resource-store.js').ResourceStore, page: object,
+   *   deviceDpi: number, textOnly?: boolean,
+   *   jpeg?: Map<number, {width: number, height: number, pixels: Uint8ClampedArray}|null>}} o
+   *   Resource store of the index, the page entry, the device resolution, and decoded JPEG blocks
+   *   by the offset of their data.
+   */
+  constructor(o) {
+    this.o = o;
+    this.store = o.store;
+    this.page = o.page;
+    this.dpi = o.deviceDpi;
+    /** @type {object[]} Display list. */
+    this.marks = [];
+    /** @type {object[]} Printed characters (text search; filled by the text operators). */
+    this.chars = [];
+    this.textFonts = [];
+    /** @type {{code: string, message: string, offset: number}[]} Problems found while drawing. */
+    this.diagnostics = [];
+    this.reported = new Set();
+    this.row = 0;
+    this.callRow = -1;
+    this.depth = 0;
+    this.pending = null;
+    this.image = null;
+    this.scan = null;
+    const xl = this.page.xl ?? {};
+    this.session = { measure: xl.measure ?? 0, units: xl.units ?? [600, 600] };
+    this.dataLe = xl.dataOrg === 0 ? false : xl.dataOrg === 1 ? true : xl.littleEndian ?? true;
+    const k = this.dpi / U;
+    this.width = Math.round((this.page.size?.width ?? 0) * k);
+    this.height = Math.round((this.page.size?.length ?? 0) * k);
+    this.gs = defaultState(defaultCtm(this.session, this.page.orientation ?? 0, this.width, this.height, this.dpi), [0, 0, this.width, this.height]);
+    /** @type {object[]} PushGS stack. */
+    this.stack = [];
+  }
+
+  /**
+   * Notes a problem once per key.
+   * @param {string} code Diagnostic code.
+   * @param {string} message English message.
+   * @param {number} offset Offset.
+   * @returns {void}
+   */
+  report(code, message, offset) {
+    const key = `${code}|${message}`;
+    if (this.reported.has(key)) return;
+    this.reported.add(key);
+    this.diagnostics.push({ code, message, offset });
+  }
+
+  /**
+   * Runs the rows of the page.
+   * @param {import('./scanner.js').XlEvent[]} events Scanner rows of the page.
+   * @param {number} firstRow Command row of the first event.
+   * @returns {void}
+   */
+  run(events, firstRow) {
+    let row = firstRow;
+    for (const e of events) {
+      this.row = this.depth ? this.callRow : row;
+      this.event(e);
+      row++;
+    }
+    this.flush();
+  }
+
+  /**
+   * Processes one scanner row.
+   * @param {import('./scanner.js').XlEvent} e Row.
+   * @returns {void}
+   */
+  event(e) {
+    if (e.kind === 'xldata') {
+      const p = this.pending;
+      this.pending = null;
+      if (p) this.#withData(p, e.data ?? new Uint8Array(0), e);
+      return;
+    }
+    this.flush();
+    if (e.kind !== 'xlop') return;
+    const op = OPERATORS.get(e.tag);
+    if (!op || op.ignored) return;
+    const a = byName(e.attrs, e.tag);
+    if (READS_DATA.has(op.name) && !(POINT_DATA.has(op.name) && a.NumberOfPoints === undefined)) {
+      this.pending = { op: op.name, a, raw: e.attrs, at: e.offset, row: this.row };
+      return;
+    }
+    this.op(op.name, a, e);
+  }
+
+  /**
+   * Runs an operator that waited for its data block when no block follows (the data is missing).
+   * @returns {void}
+   */
+  flush() {
+    const p = this.pending;
+    if (!p) return;
+    this.pending = null;
+    this.#withData(p, new Uint8Array(0), null);
+  }
+
+  /**
+   * Executes an operator with its data block.
+   * @param {{op: string, a: Record<string, *>, at: number, row: number}} p Pending operator.
+   * @param {Uint8Array} data Data.
+   * @param {object|null} e Data row (null if missing).
+   * @returns {void}
+   */
+  #withData(p, data, e) {
+    const keep = this.row;
+    this.row = p.row;
+    switch (p.op) {
+      case 'ReadImage': this.#readImage(p.a, data, e); break;
+      case 'ScanLineRel': this.#scanLines(p.a, data); break;
+      default: this.#pointData(p.op, p.a, data); break;
+    }
+    this.row = keep;
+  }
+
+  /**
+   * Executes one operator (XL20 chapters 5–7).
+   * @param {string} name Operator name.
+   * @param {Record<string, *>} a Attributes by name.
+   * @param {{offset: number, attrs: object[]}} e Operator row.
+   * @returns {void}
+   */
+  op(name, a, e) {
+    const gs = this.gs;
+    const at = e.offset;
+    switch (name) {
+      // ---------------------------------------------------------- graphics state (XL20 §6)
+      case 'PushGS':
+        this.stack.push(gs);
+        this.gs = pushState(gs);
+        break;
+      case 'PopGS':
+        if (this.stack.length) this.gs = this.stack.pop();
+        break;
+      case 'SetDefaultGS': {
+        const fresh = defaultState(gs.defaultCtm, gs.pageClip);
+        this.gs = { ...fresh, ctm: gs.ctm, path: gs.path, cur: gs.cur };
+        break;
+      }
+      case 'SetPageDefaultCTM':
+        gs.ctm = gs.defaultCtm;
+        break;
+      case 'SetPageOrigin': {
+        const o = a.PageOrigin ?? [0, 0];
+        gs.ctm = multiply([1, 0, 0, 1, o[0], o[1]], gs.ctm);
+        break;
+      }
+      case 'SetPageRotation': {
+        // gs_rotate on the y-down page: positive angles turn the x axis towards +y
+        // (source: 'oracle', research X5)
+        const t = (num(a.PageAngle, 0) * Math.PI) / 180;
+        gs.ctm = multiply([Math.cos(t), Math.sin(t), -Math.sin(t), Math.cos(t), 0, 0], gs.ctm);
+        break;
+      }
+      case 'SetPageScale': {
+        let s = a.PageScale;
+        if (!s && a.UnitsPerMeasure) {
+          const u = a.UnitsPerMeasure;
+          const m = measureUnit(num(a.Measure, 0));
+          const m0 = measureUnit(this.session.measure);
+          s = [(m / u[0]) / (m0 / (this.session.units[0] || 600)), (m / u[1]) / (m0 / (this.session.units[1] || 600))];
+        }
+        if (s) gs.ctm = multiply([s[0], 0, 0, s[1], 0, 0], gs.ctm);
+        break;
+      }
+      case 'SetColorSpace':
+        if (a.ColorSpace !== undefined) gs.colorSpace = num(a.ColorSpace, 2);
+        gs.palette = a.PaletteData ? Uint8Array.from(a.PaletteData) : null;
+        gs.paletteDepth = num(a.PaletteDepth, 2);
+        // pen and brush paint black in the new color space (XL20 §6.6)
+        gs.pen = { kind: 'color', color: [0, 0, 0] };
+        gs.brush = { kind: 'color', color: [0, 0, 0] };
+        break;
+      case 'SetPenSource':
+        gs.pen = this.#source(a, e, 'NullPen');
+        break;
+      case 'SetBrushSource':
+        gs.brush = this.#source(a, e, 'NullBrush');
+        break;
+      case 'SetPenWidth':
+        gs.penWidth = Math.abs(num(a.PenWidth, 1));
+        break;
+      case 'SetLineCap':
+        gs.cap = num(a.LineCapStyle, 0);
+        break;
+      case 'SetLineJoin':
+        gs.join = num(a.LineJoinStyle, 0);
+        break;
+      case 'SetMiterLimit':
+        gs.miter = num(a.MiterLength, 10) || 10;
+        break;
+      case 'SetLineDash':
+        if (a.SolidLine !== undefined || !a.LineDashStyle) {
+          gs.dash = null;
+          gs.dashOffset = 0;
+        } else {
+          gs.dash = Array.from(a.LineDashStyle);
+          gs.dashOffset = num(a.DashOffset, 0);
+        }
+        break;
+      case 'SetFillMode':
+        gs.fillMode = num(a.FillMode, 0);
+        break;
+      case 'SetClipMode':
+        gs.clipMode = num(a.ClipMode, 0);
+        break;
+      case 'SetROP':
+        gs.rop = num(a.ROP3, 252) & 255;
+        break;
+      case 'SetSourceTxMode':
+        gs.sourceTx = num(a.TxMode, 0);
+        break;
+      case 'SetPatternTxMode':
+        gs.patternTx = num(a.TxMode, 0);
+        break;
+      case 'SetCursor': {
+        const p = a.Point ?? [0, 0];
+        moveTo(gs, p[0], p[1]);
+        break;
+      }
+      case 'SetCursorRel': {
+        const p = a.Point ?? [0, 0];
+        const base = gs.cur ?? apply(gs.ctm, 0, 0);
+        const v = applyVector(gs.ctm, p[0], p[1]);
+        moveToDevice(gs, base[0] + v[0], base[1] + v[1]);
+        break;
+      }
+      // ------------------------------------------------------------------- clip (XL20 §6.3)
+      case 'SetClipToPage':
+        gs.clip = { rect: gs.pageClip.slice(), parts: null };
+        gs.path = [];
+        break;
+      case 'SetClipRectangle': {
+        const box = a.BoundingBox ?? [0, 0, 0, 0];
+        const exterior = num(a.ClipRegion, 0) === 1;
+        const pts = [];
+        for (const [x, y] of [[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]]) pts.push(...apply(gs.ctm, x, y));
+        const upright = !exterior && Math.abs(gs.ctm[1]) < 1e-9 && Math.abs(gs.ctm[2]) < 1e-9;
+        if (upright) {
+          const xs = [pts[0], pts[2], pts[4], pts[6]];
+          const ys = [pts[1], pts[3], pts[5], pts[7]];
+          const r = gs.clip.rect;
+          gs.clip = { rect: [Math.max(r[0], Math.min(...xs)), Math.max(r[1], Math.min(...ys)), Math.min(r[2], Math.max(...xs)), Math.min(r[3], Math.max(...ys))], parts: gs.clip.parts };
+        } else this.#clipPart([pts], 'nonzero', exterior, false);
+        gs.path = [];
+        break;
+      }
+      case 'SetClipReplace':
+      case 'SetClipIntersect': {
+        const polys = fillPolygons(gs.path);
+        const exterior = num(a.ClipRegion, 0) === 1;
+        this.#clipPart(polys, gs.clipMode === 1 ? 'evenodd' : 'nonzero', exterior, name === 'SetClipReplace');
+        gs.path = [];
+        break;
+      }
+      case 'SetPathToClip': {
+        const r = gs.clip.rect;
+        gs.path = [{ pts: [r[0], r[1], r[2], r[1], r[2], r[3], r[0], r[3]], closed: true }];
+        for (const p of gs.clip.parts ?? []) if (!p.exterior) for (const poly of p.polys) gs.path.push({ pts: Array.from(poly), closed: true });
+        break;
+      }
+      // ------------------------------------------------------------------- paths (XL20 §7.2)
+      case 'NewPath':
+        gs.path = [];
+        gs.cur = null;
+        break;
+      case 'CloseSubPath':
+        closeSubpath(gs);
+        break;
+      case 'PaintPath':
+        this.#paint();
+        break;
+      case 'LinePath':
+      case 'LineRelPath':
+        if (a.EndPoint) lineTo(gs, a.EndPoint[0], a.EndPoint[1], name === 'LineRelPath');
+        break;
+      case 'BezierPath':
+      case 'BezierRelPath':
+        if (a.EndPoint && a.ControlPoint1 && a.ControlPoint2) {
+          curveTo(gs, [...a.ControlPoint1, ...a.ControlPoint2, ...a.EndPoint], name === 'BezierRelPath');
+        }
+        break;
+      case 'ArcPath':
+        // ArcDirection: eClockWise = 0, eCounterClockWise = 1 (default counter-clockwise)
+        arc(gs, a.BoundingBox ?? [0, 0, 0, 0], a.StartPoint ?? [0, 0], a.EndPoint ?? [0, 0], 'arc', num(a.ArcDirection, 1) === 0);
+        break;
+      case 'ChordPath':
+      case 'Chord':
+      case 'PiePath':
+      case 'Pie':
+      case 'EllipsePath':
+      case 'Ellipse':
+      case 'RectanglePath':
+      case 'Rectangle':
+      case 'RoundRectanglePath':
+      case 'RoundRectangle':
+        this.#figure(name, a);
+        break;
+      // ---------------------------------------------------------------- images (XL20 §7.5)
+      case 'BeginImage':
+        this.#beginImage(a, e);
+        break;
+      case 'EndImage':
+        this.#endImage();
+        break;
+      case 'BeginScan':
+        this.scan = { row: this.row };
+        break;
+      case 'EndScan':
+        this.scan = null;
+        gs.path = [];
+        break;
+      // ------------------------------------------------------- fonts and text (XL20 §6.5, §7.4)
+      case 'SetFont':
+        gs.font = {
+          name: a.FontName ? str(a.FontName) : gs.font?.name ?? '',
+          size: num(a.CharSize, gs.font?.size ?? 0),
+          symbolSet: a.SymbolSet !== undefined ? num(a.SymbolSet, 0) : gs.font?.symbolSet ?? 0,
+        };
+        break;
+      case 'SetCharAngle':
+        gs.charAngle = num(a.CharAngle, 0);
+        break;
+      case 'SetCharScale':
+        gs.charScale = a.CharScale ? [a.CharScale[0], a.CharScale[1]] : [1, 1];
+        break;
+      case 'SetCharShear':
+        gs.charShear = a.CharShear ? [a.CharShear[0], a.CharShear[1]] : [0, 0];
+        break;
+      case 'SetCharBoldValue':
+        gs.charBold = num(a.CharBoldValue, 0);
+        break;
+      case 'SetCharSubMode':
+        gs.charSubMode = num(a.CharSubModeArray, 0);
+        break;
+      case 'SetCharAttributes':
+        gs.writingMode = num(a.WritingMode, 0);
+        break;
+      case 'Text':
+      case 'TextPath':
+        this.#text(a, at, name === 'TextPath');
+        break;
+      // ------------------------------------------------------------ streams (XL20 §5.11)
+      case 'ExecStream':
+        this.#execStream(str(a.StreamName), at);
+        break;
+      default:
+        break;
+    }
+  }
+
+  /**
+   * Builds a pen or brush source (XL20 §6.4): a color in the current color space (an index if it
+   * has a palette), a raster pattern, or null.
+   * @param {Record<string, *>} a Attributes.
+   * @param {{offset: number, attrs: object[]}} e Operator row.
+   * @param {string} nullName NullPen or NullBrush.
+   * @returns {import('./state.js').Source} Source.
+   */
+  #source(a, e, nullName) {
+    const gs = this.gs;
+    if (a[nullName] !== undefined) return { kind: 'null', color: [255, 255, 255] };
+    if (a.PatternSelectID !== undefined) {
+      const id = num(a.PatternSelectID, 0);
+      const pat = this.store.get('xlpattern', id, e.offset);
+      if (!pat) {
+        this.report('xlAttribute', `RasterPatternUndefined: pattern ${id} is not defined`, e.offset);
+        return { kind: 'color', color: [0, 0, 0] };
+      }
+      return { kind: 'pattern', pattern: id, color: patternColor(pat) };
+    }
+    const raw = (name) => e.attrs.find((x) => byName([x], 0)[name] !== undefined);
+    const scale = (v, name) => (isReal(raw(name)) ? Math.round(v * 255) : v);
+    if (gs.palette) {
+      const index = num(a.GrayLevel ?? a.RGBColor ?? a.PrimaryArray, 0);
+      return { kind: 'color', color: paletteEntry(gs, index) };
+    }
+    if (a.RGBColor !== undefined) {
+      const c = Array.from(a.RGBColor);
+      return { kind: 'color', color: [0, 1, 2].map((i) => clamp(scale(c[i] ?? 0, 'RGBColor'))) };
+    }
+    if (a.PrimaryArray !== undefined) {
+      const c = Array.from(a.PrimaryArray);
+      const depth = num(a.PrimaryDepth, 2);
+      const max = depth === 0 ? 1 : depth === 1 ? 15 : 255;
+      const v = c.map((x) => clamp(Math.round((x / max) * 255)));
+      return { kind: 'color', color: v.length >= 3 ? v.slice(0, 3) : [v[0], v[0], v[0]] };
+    }
+    if (a.GrayLevel !== undefined) {
+      const g = clamp(scale(num(a.GrayLevel, 0), 'GrayLevel'));
+      return { kind: 'color', color: [g, g, g] };
+    }
+    return { kind: 'color', color: [0, 0, 0] };
+  }
+
+  /**
+   * Adds a part to the clip (or replaces the path parts, keeping the page).
+   * @param {ArrayLike<number>[]} polys Device polygons.
+   * @param {'nonzero'|'evenodd'} rule Rule.
+   * @param {boolean} exterior Keep the outside.
+   * @param {boolean} replace Start from the whole page.
+   * @returns {void}
+   */
+  #clipPart(polys, rule, exterior, replace) {
+    const gs = this.gs;
+    const base = replace ? { rect: gs.pageClip.slice(), parts: null } : gs.clip;
+    const part = { polys: polys.map((p) => Float64Array.from(p)), rule, exterior };
+    gs.clip = { rect: base.rect.slice(), parts: [...(base.parts ?? []), part] };
+  }
+
+  /**
+   * Mark fields for the current clip: its rectangle and, for path clips, the shared region.
+   * @returns {{clip: number[], region: ClipRegion|null}} Fields.
+   */
+  #clipFields() {
+    const c = this.gs.clip;
+    if (c.parts && !c.region) c.region = new ClipRegion(c.parts);
+    return { clip: c.rect, region: c.region ?? null };
+  }
+
+  /**
+   * The rasterizer paint for a texture color with the current ROP and transparency modes.
+   * @param {number[]} color Texture color.
+   * @returns {object} Paint.
+   */
+  #paintOf(color) {
+    const gs = this.gs;
+    return { color: color.slice(), density: 1, image: null, rop: gs.rop, st: gs.sourceTx === 1, pt: gs.patternTx === 1 };
+  }
+
+  /**
+   * Adds a path mark.
+   * @param {ArrayLike<number>[]} polys Device polygons.
+   * @param {'nonzero'|'evenodd'} rule Fill rule.
+   * @param {number[]} color Texture color.
+   * @param {number} minW Thinnest feature in device dots.
+   * @returns {void}
+   */
+  #pathMark(polys, rule, color, minW) {
+    if (!polys.length) return;
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    const out = [];
+    for (const p of polys) {
+      const f = Float64Array.from(p);
+      for (let i = 0; i < f.length; i += 2) {
+        if (f[i] < x0) x0 = f[i];
+        if (f[i] > x1) x1 = f[i];
+        if (f[i + 1] < y0) y0 = f[i + 1];
+        if (f[i + 1] > y1) y1 = f[i + 1];
+      }
+      out.push(f);
+    }
+    const { clip, region } = this.#clipFields();
+    const bounds = intersectBox([x0, y0, x1, y1], clip, region);
+    if (!bounds) return;
+    this.marks.push({ t: 'path', polys: out, rule, paint: this.#paintOf(color), minW, clip, region, bounds, row: this.row, callRow: this.callRow });
+  }
+
+  /**
+   * PaintPath (XL20 §7.2): fills the current path with the brush, then strokes it with the pen.
+   * @returns {void}
+   */
+  #paint() {
+    const gs = this.gs;
+    if (this.o.textOnly) return;
+    if (gs.brush.kind !== 'null') this.#pathMark(fillPolygons(gs.path), gs.fillMode === 1 ? 'evenodd' : 'nonzero', gs.brush.color, 1);
+    if (gs.pen.kind !== 'null') {
+      const { polys, minW } = strokePolygons(gs);
+      this.#pathMark(polys, 'nonzero', gs.pen.color, minW);
+    }
+  }
+
+  /**
+   * Closed figures (XL20 §7.3): the *Path forms add to the path, the painting forms are
+   * NewPath + figure + PaintPath and leave the path empty.
+   * @param {string} name Operator.
+   * @param {Record<string, *>} a Attributes.
+   * @returns {void}
+   */
+  #figure(name, a) {
+    const gs = this.gs;
+    const paints = !name.endsWith('Path');
+    if (paints) gs.path = [];
+    const box = a.BoundingBox ?? [0, 0, 0, 0];
+    const base = name.replace(/Path$/, '');
+    if (base === 'Rectangle') rectangle(gs, box);
+    else if (base === 'RoundRectangle') roundRectangle(gs, box, a.EllipseDimension ?? [0, 0]);
+    else if (base === 'Ellipse') ellipse(gs, box);
+    else arc(gs, box, a.StartPoint ?? [0, 0], a.EndPoint ?? [0, 0], base === 'Pie' ? 'pie' : 'chord', false);
+    if (paints) {
+      this.#paint();
+      gs.path = [];
+    }
+  }
+
+  /**
+   * Points of LinePath, LineRelPath, BezierPath and BezierRelPath read from the data source
+   * (XL20 §7.3: NumberOfPoints values of PointType, in the byte order of OpenDataSource).
+   * @param {string} name Operator.
+   * @param {Record<string, *>} a Attributes.
+   * @param {Uint8Array} data Data block.
+   * @returns {void}
+   */
+  #pointData(name, a, data) {
+    const n = num(a.NumberOfPoints, 0);
+    const type = num(a.PointType, 3);
+    const size = type <= 1 ? 1 : 2;
+    const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const read = (i) => {
+      if (i + size > data.length) return null;
+      switch (type) {
+        case 0: return data[i];
+        case 1: return dv.getInt8(i);
+        case 2: return dv.getUint16(i, this.dataLe);
+        default: return dv.getInt16(i, this.dataLe);
+      }
+    };
+    const pts = [];
+    for (let i = 0; i < n; i++) {
+      const x = read(i * 2 * size);
+      const y = read(i * 2 * size + size);
+      if (x === null || y === null) {
+        this.report('truncated', `MissingData: ${name} has fewer points than NumberOfPoints`, 0);
+        break;
+      }
+      pts.push(x, y);
+    }
+    const gs = this.gs;
+    const rel = name.endsWith('RelPath');
+    if (name.startsWith('Line')) {
+      for (let i = 0; i < pts.length; i += 2) lineTo(gs, pts[i], pts[i + 1], rel);
+    } else {
+      for (let i = 0; i + 5 < pts.length; i += 6) curveTo(gs, pts.slice(i, i + 6), rel);
+    }
+  }
+
+  /**
+   * BeginImage (XL20 §7.5): the image is placed with its top left corner at the cursor and
+   * scaled to DestinationSize (user units), or into DestinationBox.
+   * @param {Record<string, *>} a Attributes.
+   * @param {{offset: number}} e Operator row.
+   * @returns {void}
+   */
+  #beginImage(a, e) {
+    const gs = this.gs;
+    const f = imageFormat(a, { space: gs.colorSpace, palette: gs.palette });
+    let origin = gs.cur ?? apply(gs.ctm, 0, 0);
+    let size = a.DestinationSize ?? [f.width, f.height];
+    if (a.DestinationBox) {
+      const b = a.DestinationBox;
+      origin = apply(gs.ctm, b[0], b[1]);
+      size = [b[2] - b[0], b[3] - b[1]];
+    }
+    const sx = f.width ? size[0] / f.width : 1;
+    const sy = f.height ? size[1] / f.height : 1;
+    const m = gs.ctm;
+    this.image = {
+      f, px: newPixels(f), st: {}, row: this.row, at: e.offset,
+      matrix: [m[0] * sx, m[1] * sx, m[2] * sy, m[3] * sy, origin[0], origin[1]],
+    };
+  }
+
+  /**
+   * ReadImage (XL20 §7.5; XL21 §3): decodes one block of rows.
+   * @param {Record<string, *>} a Attributes.
+   * @param {Uint8Array} data Block data.
+   * @param {{dataOffset?: number, offset: number}|null} e Data row.
+   * @returns {void}
+   */
+  #readImage(a, data, e) {
+    const im = this.image;
+    if (!im || this.o.textOnly) return;
+    let jpeg = null;
+    if (num(a.CompressMode, 0) === 2) {
+      jpeg = e ? this.o.jpeg?.get(e.dataOffset ?? e.offset) ?? null : null;
+      if (!jpeg) this.report('jpegDecode', 'A JPEG image block could not be decoded', e?.offset ?? im.at);
+    }
+    const r = decodeBlock(im.f, a, data, im.px, im.st, jpeg);
+    if (r.unsupported) this.report('xlAttribute', `IllegalAttributeValue: CompressMode ${num(a.CompressMode, 0)}`, e?.offset ?? im.at);
+  }
+
+  /**
+   * EndImage: the image becomes a `raster` mark (upright or quarter-turned matrix) or an `image`
+   * mark (any other matrix).
+   * @returns {void}
+   */
+  #endImage() {
+    const im = this.image;
+    this.image = null;
+    if (!im || this.o.textOnly || !im.f.width || !im.f.height) return;
+    const f = im.f;
+    const paint = this.#paintOf(this.gs.brush.kind === 'null' ? [0, 0, 0] : this.gs.brush.color);
+    this.#placePixels(im.matrix, { width: f.width, height: f.height, kind: f.kind, stride: f.stride, data: im.px, palette: f.outPalette }, paint, im.row);
+  }
+
+  /**
+   * Adds pixels under a matrix: a `raster` mark when the matrix keeps them upright or turns them
+   * by quarter turns, an `image` mark otherwise; nothing if they are outside the clip.
+   * @param {number[]} matrix Source pixel (column, row) → device dots.
+   * @param {{width: number, height: number, kind: string, stride: number, data: Uint8Array, palette: number[][]|null}} pix
+   *   Pixels.
+   * @param {object} paint Paint.
+   * @param {number} row Command row.
+   * @returns {void}
+   */
+  #placePixels(matrix, pix, paint, row) {
+    const [a, b, c, d, x, y] = matrix;
+    const { clip, region } = this.#clipFields();
+    const base = { ...pix, paint, clip, region, row, callRow: this.callRow };
+    const pts = [[0, 0], [pix.width, 0], [pix.width, pix.height], [0, pix.height]].map(([u, v]) => apply(matrix, u, v));
+    const box = [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))];
+    const bounds = intersectBox(box, clip, region);
+    if (!bounds) return;
+    const eps = 1e-9;
+    let q = -1;
+    let fx = 0;
+    let fy = 0;
+    if (Math.abs(b) < eps && Math.abs(c) < eps && a > 0 && d > 0) [q, fx, fy] = [0, a, d];
+    else if (Math.abs(a) < eps && Math.abs(d) < eps && b < 0 && c > 0) [q, fx, fy] = [1, -b, c];
+    else if (Math.abs(b) < eps && Math.abs(c) < eps && a < 0 && d < 0) [q, fx, fy] = [2, -a, -d];
+    else if (Math.abs(a) < eps && Math.abs(d) < eps && b > 0 && c < 0) [q, fx, fy] = [3, b, -c];
+    if (q >= 0) this.marks.push({ t: 'raster', x, y, q, fx, fy, ...base });
+    else if (invert(matrix)) this.marks.push({ t: 'image', matrix, bounds, ...base });
+  }
+
+
+  /**
+   * ScanLineRel (XL20 §7.7): one-user-unit-high spans filled with the brush. Every scan line
+   * starts with the type of XStart/YStart (eSInt16), the start point, the number of x pairs
+   * (uint16) and their type (eUByte or eUInt16); the first pair is relative to XStart, every
+   * further pair to the end of the previous span (source: 'oracle' for the pair semantics).
+   * @param {Record<string, *>} a Attributes.
+   * @param {Uint8Array} data Data block.
+   * @returns {void}
+   */
+  #scanLines(a, data) {
+    const gs = this.gs;
+    if (this.o.textOnly || gs.brush.kind === 'null') return;
+    const lines = num(a.NumberOfScanLines, 1);
+    const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const le = this.dataLe;
+    let p = 0;
+    const polys = [];
+    for (let l = 0; l < lines; l++) {
+      if (p + 8 > data.length) break;
+      p += 1; // XStart/YStart type: eSInt16
+      const xs = dv.getInt16(p, le);
+      const ys = dv.getInt16(p + 2, le);
+      const pairs = dv.getUint16(p + 4, le);
+      const wide = data[p + 6] === 2;
+      p += 7;
+      const sz = wide ? 2 : 1;
+      let ref = xs;
+      for (let i = 0; i < pairs; i++) {
+        if (p + 2 * sz > data.length) break;
+        const x0 = wide ? dv.getUint16(p, le) : data[p];
+        const x1 = wide ? dv.getUint16(p + sz, le) : data[p + sz];
+        p += 2 * sz;
+        const sa = ref + x0;
+        const sb = ref + x1;
+        ref = sb;
+        if (sb <= sa) continue;
+        const poly = [];
+        for (const [x, y] of [[sa, ys], [sb, ys], [sb, ys + 1], [sa, ys + 1]]) poly.push(...apply(gs.ctm, x, y));
+        polys.push(poly);
+      }
+    }
+    this.#pathMark(polys, 'nonzero', gs.brush.color, 1);
+  }
+
+  /**
+   * The font a SetFont name stands for at an offset: a downloaded font (bitmap or TrueType) or a
+   * printer-resident font drawn with its substitute (research X10).
+   * @param {string} name Font name.
+   * @param {number} at Offset.
+   * @returns {{kind: 'bitmap'|'truetype'|'resident', header?: object, tt?: XlTrueType,
+   *   ttf?: object, resident?: object, name: string}|null} Font, or null if nothing can draw it.
+   */
+  #font(name, at) {
+    const v = this.store.get('xlfont', name, at);
+    if (v) {
+      let f = FONTS.get(v);
+      if (!f) {
+        const header = parseFontHeader(v.header);
+        f = header.bitmap ? { kind: 'bitmap', header, name } : { kind: 'truetype', header, tt: new XlTrueType(header), name };
+        FONTS.set(v, f);
+      }
+      return f;
+    }
+    const resident = residentFont(name);
+    const ttf = substituteFont(resident.file);
+    if (!ttf) {
+      this.report('fontSubstituted', `The printer font ${resident.name} cannot be drawn: its substitute ${substituteLabel(resident.file)} is not loaded`, at);
+      return null;
+    }
+    return { kind: 'resident', resident, ttf, name };
+  }
+
+  /**
+   * A downloaded character.
+   * @param {string} font Font name.
+   * @param {number} code Character code.
+   * @param {number} at Offset.
+   * @returns {object|null} Parsed character.
+   */
+  #char(font, code, at) {
+    const v = this.store.get('xlchar', charKey(font, code), at);
+    if (!v) return null;
+    let c = CHARS.get(v);
+    if (c === undefined) {
+      c = parseChar(v.data);
+      CHARS.set(v, c);
+    }
+    return c;
+  }
+
+  /**
+   * Text and TextPath (XL20 §7.4): draws (or adds to the path) the characters of TextData at the
+   * cursor with the brush. Each character advances the cursor by XSpacingData/YSpacingData (user
+   * units) or, without them, by the glyph's advance width through the character matrix. The
+   * character matrix is CharSize (TrueType; bitmap fonts keep their resolution), CharScale,
+   * CharShear and CharAngle (gs convention as SetPageRotation, source: 'oracle') applied in user
+   * space. CharBoldValue and vertical substitution are recorded only.
+   * @param {Record<string, *>} a Attributes.
+   * @param {number} at Offset.
+   * @param {boolean} toPath TextPath.
+   * @returns {void}
+   */
+  #text(a, at, toPath) {
+    const gs = this.gs;
+    const codes = a.TextData ? Array.from(a.TextData) : [];
+    if (!codes.length) return;
+    if (!gs.font) {
+      this.report('xlSequence', 'NoCurrentFont: Text without SetFont', at);
+      return;
+    }
+    const font = this.#font(gs.font.name, at);
+    if (!font) return;
+    const xs = a.XSpacingData ? Array.from(a.XSpacingData) : null;
+    const ys = a.YSpacingData ? Array.from(a.YSpacingData) : null;
+    const t = (gs.charAngle * Math.PI) / 180;
+    let m = [gs.charScale[0], 0, 0, gs.charScale[1], 0, 0];
+    m = multiply(m, [1, gs.charShear[1], gs.charShear[0], 1, 0, 0]);
+    m = multiply(m, [Math.cos(t), Math.sin(t), -Math.sin(t), Math.cos(t), 0, 0]);
+    const lin = [gs.ctm[0], gs.ctm[1], gs.ctm[2], gs.ctm[3], 0, 0];
+    const charDev = multiply(m, lin); // user character space → device (linear)
+    let p = gs.cur ?? apply(gs.ctm, 0, 0);
+    const polys = [];
+    const brush = gs.brush.kind === 'null' ? null : gs.brush.color;
+    const paint = brush && !this.o.textOnly ? { ...this.#paintOf(brush), st: true } : null;
+    let table = null;
+    if (font.kind === 'resident') {
+      const ss = gs.font.symbolSet || 629;
+      table = ss === 590 ? null : unicodeTable(ss) ?? unicodeTable(629);
+    }
+    for (let i = 0; i < codes.length; i++) {
+      const code = codes[i];
+      let advance = null; // device vector
+      if (font.kind === 'bitmap') {
+        const c = this.#char(font.name, code, at);
+        if (!c || c.kind !== 'bitmap') this.report('xlAttribute', `UndefinedCharacter: code ${code} is not in font ${font.name.trim()}`, at);
+        else {
+          // one glyph dot = 1/resolution inch, oriented with the character matrix
+          const g = (this.dpi / font.header.resolution) / Math.max(1e-9, Math.sqrt(Math.abs(lin[0] * lin[3] - lin[1] * lin[2])));
+          const gm = multiply([g, 0, 0, g, c.left * g, -c.top * g], charDev);
+          if (paint && !toPath && c.width && c.height) {
+            this.#placePixels([gm[0], gm[1], gm[2], gm[3], gm[4] + p[0], gm[5] + p[1]],
+              { width: c.width, height: c.height, kind: 'bits', stride: c.stride, data: c.bits, palette: GLYPH_PALETTE }, paint, this.row);
+          }
+          advance = applyVector(gm, c.width + Math.max(0, c.left), 0);
+          this.#noteChar(font, code, p, gm, c.width, c.height);
+        }
+      } else {
+        let ttf;
+        let gid;
+        let adv = null;
+        if (font.kind === 'truetype') {
+          const c = this.#char(font.name, code, at);
+          if (!c || c.kind !== 'truetype') {
+            this.report('xlAttribute', `UndefinedCharacter: code ${code} is not in font ${font.name.trim()}`, at);
+            continue;
+          }
+          font.tt.add(c);
+          ttf = font.tt.ttf;
+          gid = c.gid;
+          adv = c.advance;
+        } else {
+          ttf = font.ttf;
+          const cp = table ? table[code] ?? code : code;
+          gid = ttf.glyphIndex(cp);
+        }
+        const k = (gs.font.size || 0) / (ttf.unitsPerEm || 2048);
+        const fm = multiply([k, 0, 0, -k, 0, 0], charDev); // font units (y up) → device
+        if (!this.o.textOnly) {
+          for (const poly of outlinePolygons(ttf.outline(gid), 1, 1)) {
+            const out = new Array(poly.length);
+            for (let j = 0; j < poly.length; j += 2) {
+              out[j] = fm[0] * poly[j] + fm[2] * poly[j + 1] + p[0];
+              out[j + 1] = fm[1] * poly[j] + fm[3] * poly[j + 1] + p[1];
+            }
+            polys.push(out);
+          }
+        }
+        advance = applyVector(fm, adv ?? ttf.advance(gid), 0);
+        this.#noteChar(font, code, p, fm, adv ?? ttf.advance(gid), ttf.ascender);
+      }
+      if (xs || ys) {
+        const v = applyVector(gs.ctm, xs?.[i] ?? 0, ys?.[i] ?? 0);
+        p = [p[0] + v[0], p[1] + v[1]];
+      } else if (advance) p = [p[0] + advance[0], p[1] + advance[1]];
+    }
+    gs.cur = p;
+    if (!polys.length) return;
+    if (toPath) {
+      for (const poly of polys) gs.path.push({ pts: poly, closed: true });
+    } else if (brush) this.#pathMark(polys, 'nonzero', brush, 1);
+  }
+
+  /**
+   * Records a printed character for text search (US6 maps codes to Unicode).
+   * @param {{name: string, kind: string}} font Font.
+   * @param {number} code Character code.
+   * @param {number[]} p Device origin.
+   * @param {number[]} m Glyph matrix (glyph units → device, linear).
+   * @param {number} w Width in glyph units.
+   * @param {number} h Height in glyph units (along the glyph's y axis).
+   * @returns {void}
+   */
+  #noteChar(font, code, p, m, w, h) {
+    const q = [[0, 0], [w, 0], [w, h], [0, h]].map(([u, v]) => [m[0] * u + m[2] * v + p[0], m[1] * u + m[3] * v + p[1]]);
+    const box = [Math.min(...q.map((x) => x[0])), Math.min(...q.map((x) => x[1])), Math.max(...q.map((x) => x[0])), Math.max(...q.map((x) => x[1]))];
+    this.chars.push({ font: font.name, kind: font.kind, code, box, row: this.row });
+  }
+
+  /**
+   * ExecStream (XL20 §5.11): runs a stored stream's operators in place. The marks drawn by the
+   * stream are traced to the ExecStream row.
+   * @param {string} name Stream name.
+   * @param {number} at Offset of ExecStream.
+   * @returns {void}
+   */
+  #execStream(name, at) {
+    const s = this.store.get('xlstream', name, at);
+    if (!s) {
+      this.report('xlAttribute', `StreamUndefined: ${name}`, at);
+      return;
+    }
+    if (this.depth >= MAX_STREAM_DEPTH) {
+      this.report('streamRecursion', `ExecStream nests deeper than ${MAX_STREAM_DEPTH} streams (${name})`, at);
+      return;
+    }
+    // the stored stream begins with its own header (XL21 §4): skip it if present
+    const events = scanAll(s.data, 0, { littleEndian: s.littleEndian, header: s.data[0] === 0x28 || s.data[0] === 0x29 || s.data[0] === 0x27 });
+    const keep = [this.callRow, this.row];
+    if (!this.depth) this.callRow = this.row;
+    this.depth++;
+    this.flush();
+    for (const e of events) {
+      this.row = this.callRow;
+      this.event(e);
+    }
+    this.flush();
+    this.depth--;
+    [this.callRow, this.row] = keep;
+  }
+}
+
+/**
+ * Average color of a stored raster pattern (patterns are drawn as their average color, as PCL 5
+ * patterns, research R7 of feature 001).
+ * @param {{begin: object[], color: {space: number, palette: Uint8Array|null}, blocks: {attrs: object[], data: Uint8Array|null}[]}} pat
+ *   Pattern definition from the index.
+ * @returns {number[]} RGB.
+ */
+export function patternColor(pat) {
+  let c = PATTERN_COLORS.get(pat);
+  if (c) return c;
+  const f = imageFormat(byName(pat.begin, 0xb3), pat.color);
+  const px = newPixels(f);
+  const st = {};
+  for (const b of pat.blocks) decodeBlock(f, byName(b.attrs, 0xb4), b.data ?? new Uint8Array(0), px, st);
+  c = averageColor(f, px);
+  PATTERN_COLORS.set(pat, c);
+  return c;
+}
+
+/**
+ * Palette entry as RGB.
+ * @param {{colorSpace: number, palette: Uint8Array}} gs Graphics state.
+ * @param {number} i Index.
+ * @returns {number[]} RGB.
+ */
+function paletteEntry(gs, i) {
+  const p = gs.palette;
+  if (gs.colorSpace === 2) {
+    const o = i * 3;
+    return o + 2 < p.length ? [p[o], p[o + 1], p[o + 2]] : [0, 0, 0];
+  }
+  const v = p[i] ?? 0;
+  return [v, v, v];
+}
+
+/**
+ * Clamps to a byte.
+ * @param {number} v Value.
+ * @returns {number} 0–255.
+ */
+function clamp(v) {
+  return Math.max(0, Math.min(255, Math.round(v)));
+}
+
+/**
+ * Intersects a box with the clip rectangle and the clip region's bounds.
+ * @param {number[]} b Box.
+ * @param {number[]} clip Clip rectangle.
+ * @param {ClipRegion|null} region Clip region.
+ * @returns {number[]|null} Intersection, or null if empty.
+ */
+function intersectBox(b, clip, region) {
+  let r = [Math.max(b[0], clip[0]), Math.max(b[1], clip[1]), Math.min(b[2], clip[2]), Math.min(b[3], clip[3])];
+  if (region) {
+    const rb = region.bounds();
+    r = [Math.max(r[0], rb[0]), Math.max(r[1], rb[1]), Math.min(r[2], rb[2]), Math.min(r[3], rb[3])];
+  }
+  return r[2] > r[0] && r[3] > r[1] ? r : null;
+}
+
+/**
+ * Interprets one PCL XL page.
+ * @param {Uint8Array} bytes The page's bytes (BeginPage … EndPage).
+ * @param {object} page Page entry.
+ * @param {{store: object, deviceDpi: number, firstRow: number, textOnly?: boolean, jpeg?: Map<number, object>}} o
+ *   Options.
+ * @returns {XlInterpreter} Interpreter after the page (marks, chars, diagnostics).
+ */
+export function interpretXlPage(bytes, page, o) {
+  const it = new XlInterpreter({ store: o.store, page, deviceDpi: o.deviceDpi, textOnly: o.textOnly, jpeg: o.jpeg });
+  it.run(scanAll(bytes, page.start, { littleEndian: page.xl?.littleEndian ?? true }), o.firstRow);
+  return it;
+}
+

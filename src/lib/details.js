@@ -7,6 +7,8 @@
 import { pageSize, U } from './pcl/state.js';
 import { HEADER_FORMATS, symbolSetName } from './fonts/soft-font.js';
 import { typefaceInfo } from './fonts/typefaces.js';
+import { enumValueName } from './pclxl/registry.js';
+import { parseFontHeader } from './pclxl/fonts.js';
 
 const ORIENTATIONS = ['portrait', 'landscape', 'reverse portrait', 'reverse landscape'];
 const DUPLEX = ['simplex', 'duplex long edge', 'duplex short edge'];
@@ -63,6 +65,35 @@ function fontFacts(id, version, pages) {
 }
 
 /**
+ * The fonts a PCL XL job downloads (XL20 §5.7, §5.8), in the shape of fontFacts(): keyed by
+ * name, format 'xl0', with the number of characters downloaded for each.
+ * @param {object} ix Job index.
+ * @returns {object[]} Font facts.
+ */
+export function xlSoftFonts(ix) {
+  const pages = pagesById(ix.pages, 'fonts');
+  const chars = new Map();
+  for (const { id, version } of ix.store.list('xlchar')) {
+    const name = String(id).split('\u0000')[0];
+    const c = chars.get(name) ?? { n: 0, bytes: 0 };
+    c.n++;
+    c.bytes += version.value?.data?.length ?? 0;
+    chars.set(name, c);
+  }
+  return ix.store.list('xlfont').map(({ id, version }) => {
+    const h = parseFontHeader(version.value.header);
+    const c = chars.get(id) ?? { n: 0, bytes: 0 };
+    return {
+      id, name: String(id).trim(), format: 'xl0', formatName: h.bitmap ? 'PCL XL bitmap' : 'PCL XL TrueType',
+      bitmap: h.bitmap, scalable: !h.bitmap, height: null, pitch: null, spacing: null,
+      symbolSet: symbolSetName(h.symbolSet), typeface: null, typefaceName: String(id).trim(),
+      resolution: h.bitmap ? h.resolution : null, characters: c.n, bytes: version.value.header.length + c.bytes,
+      definedAt: version.definedAt, permanent: version.permanent, pages: pages.get(id) ?? [],
+    };
+  });
+}
+
+/**
  * Job facts (FR-060).
  * @param {import('./job.js').Job} job Job.
  * @returns {object} Summary: name, size, state, language, page and sheet count, copies, PJL
@@ -74,7 +105,8 @@ export function jobSummary(job) {
   const fontPages = pagesById(ix.pages, 'fonts');
   const macroPages = pagesById(ix.pages, 'macros');
   const fonts = ix.store.list('font').filter(({ version }) => version.value?.header)
-    .map(({ id, version }) => fontFacts(id, version, fontPages.get(id) ?? []));
+    .map(({ id, version }) => fontFacts(id, version, fontPages.get(id) ?? []))
+    .concat(xlSoftFonts(ix));
   const macros = ix.store.list('macro').map(({ id, version }) => ({
     id,
     bytes: version.value.end - version.value.start,
@@ -97,7 +129,7 @@ export function jobSummary(job) {
     commandCount: ix.commands.length,
     fontCount: fonts.length,
     macroCount: macros.length,
-    printerFontCount: ix.fontRequests?.size ?? 0,
+    printerFontCount: (ix.fontRequests?.size ?? 0) + (ix.xlFontRequests?.size ?? 0),
     fonts,
     macros,
     counts: ix.diagnostics.counts(),
@@ -111,6 +143,7 @@ export function jobSummary(job) {
  * @returns {object} Page details.
  */
 export function pageFacts(job, p) {
+  if (p.language === 'pclxl') return xlPageFacts(job, p);
   const ix = job.ix;
   const n = p.number;
   const size = pageSize(p.pageSize);
@@ -142,6 +175,50 @@ export function pageFacts(job, p) {
     fonts,
     printerFonts,
     macros: [...p.macros],
+    start: p.start,
+    end: p.end,
+    diagnostics: ix.diagnostics.list({ page: n }).length,
+  };
+}
+
+/** Names of the PCL XL Measure values (XL20 App. G). */
+const MEASURES = ['inch', 'mm', '0.1 mm'];
+
+/**
+ * Facts about a PCL XL page (FR-005, contracts "pageDetails"): media from BeginPage, the stream's
+ * protocol class and binding, and the session's units.
+ * @param {import('./job.js').Job} job Job.
+ * @param {object} p Page entry (language 'pclxl').
+ * @returns {object} Page details (same fields as for PCL 5 pages plus `xl`).
+ */
+function xlPageFacts(job, p) {
+  const ix = job.ix;
+  const n = p.number;
+  const x = p.xl;
+  const sheet = job.sheets().find((s) => s.front === n || s.back === n);
+  const src = x.mediaSource ?? 0;
+  return {
+    number: n,
+    language: 'pclxl',
+    size: { code: p.pageSize, name: x.custom ? 'Custom' : x.mediaName, widthMm: Math.round((p.size.width / U) * 25.4), heightMm: Math.round((p.size.length / U) * 25.4) },
+    orientation: ORIENTATIONS[p.orientation & 3],
+    duplex: DUPLEX[p.duplex] ?? 'simplex',
+    sheet: sheet?.number ?? null,
+    side: sheet ? (sheet.back === n ? 'back' : 'front') : null,
+    copies: p.copies,
+    paperSource: src,
+    paperSourceName: enumValueName('MediaSource', src) ?? `MediaSource ${src}`,
+    resolution: { pjl: ix.pjl.settings.resolution, unitsPerInch: null, raster: null },
+    xl: {
+      protocol: `${x.protocolClass}.${x.revision}`,
+      binding: x.binding,
+      units: `${x.units[0]} × ${x.units[1]} / ${MEASURES[x.measure] ?? 'inch'}`,
+      mediaType: x.mediaType,
+      duplexBinding: x.duplexMode === null ? null : enumValueName('DuplexPageMode', x.duplexMode),
+    },
+    fonts: p.fonts.map((name) => ({ id: name.trim(), name: name.trim() })),
+    printerFonts: [],
+    macros: [],
     start: p.start,
     end: p.end,
     diagnostics: ix.diagnostics.list({ page: n }).length,

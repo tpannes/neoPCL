@@ -13,7 +13,7 @@ import { decodeCommand, rasterRange } from './pcl/command-detail.js';
 import { hitTest, pageOfRow, marksOfRow } from './render/hit-test.js';
 import { glyphImage, rasterImage, patternImage } from './render/previews.js';
 import { writePdf } from './export/pdf-writer.js';
-import { jobSummary, pageFacts } from './details.js';
+import { jobSummary, pageFacts, xlSoftFonts } from './details.js';
 import { TrueTypeFont } from './fonts/truetype.js';
 import { loadSubstitutes, substituteFile, substituteLabel } from './fonts/substitutes.js';
 import { typefaceInfo } from './fonts/typefaces.js';
@@ -22,6 +22,13 @@ import { unicodeTable } from './fonts/symbol-sets.js';
 import { detectCodePage, chooseEncodings, SAMPLE_BYTES } from './text/encoding.js';
 import { buildPageText } from './text/text-runs.js';
 import { queryWords, searchPage } from './text/search.js';
+import { KIND } from './pcl/command-index.js';
+import { isXlRow, xlCommandView, xlCommandDetail, streamOrderAt } from './pclxl/command-detail.js';
+import { interpretXlPage } from './pclxl/interpreter.js';
+import { residentFont } from './pclxl/fonts.js';
+import { scanAll } from './pclxl/scanner.js';
+import { OP } from './pclxl/registry.js';
+import { byName, num } from './pclxl/attrs.js';
 
 /** Device resolution of the display list. */
 export const DEVICE_DPI = 600;
@@ -35,8 +42,9 @@ export class Job {
   /**
    * @param {import('./io/byte-source.js').ByteSource} source The job's bytes.
    * @param {object} index Result of buildIndex (or a rejection).
-   * @param {{name?: string, state?: string, language?: string, userFonts?: object[]}} [info] Extra
-   *   facts and the parsed user fonts the index was built with.
+   * @param {{name?: string, state?: string, language?: string, userFonts?: object[],
+   *   decodeJpeg?: Function}} [info] Extra facts, the parsed user fonts the index was built with
+   *   and the JPEG decoder for PCL XL images.
    */
   constructor(source, index, info = {}) {
     this.source = source;
@@ -58,6 +66,10 @@ export class Job {
     this.detected = undefined;
     /** @type {Map<string, object>} Fonts seen in page texts, by name (textInfo). */
     this.textFonts = new Map();
+    /** JPEG decoder for PCL XL image blocks (bytes → RGBA), or undefined. */
+    this.decodeJpeg = info.decodeJpeg;
+    /** @type {Map<number, Map<number, object|null>>} Decoded JPEG blocks per page (2 pages kept). */
+    this.jpegCache = new Map();
   }
 
   /**
@@ -156,7 +168,7 @@ export class Job {
       return cached;
     }
     const interp = await this.#interpret(n, false);
-    const size = pageSize(page.pageSize) ?? pageSize(2);
+    const size = page.size ?? pageSize(page.pageSize) ?? pageSize(2);
     const k = DEVICE_DPI / U;
     const result = { marks: interp.marks, width: Math.round(size.width * k), height: Math.round(size.length * k) };
     this.markCache.set(n, result);
@@ -174,6 +186,12 @@ export class Job {
     const page = this.#page(n);
     const ix = this.ix;
     const bytes = await this.source.read(page.start, page.end - page.start);
+    if (page.language === 'pclxl') {
+      const jpeg = textOnly ? null : await this.#jpegBlocks(n, page, bytes);
+      const resident = page.fonts.filter((name) => !ix.store.get('xlfont', name, page.end));
+      if (resident.length) await loadSubstitutes(resident.map((name) => residentFont(name).file));
+      return interpretXlPage(bytes, page, { store: ix.store, deviceDpi: DEVICE_DPI, firstRow: Math.max(0, ix.commands.rowAt(page.start)), textOnly, jpeg });
+    }
     // substitutes are loaded before drawing; the interpreter itself is synchronous
     if (ix.fontRequests?.size) await loadSubstitutes([...ix.fontRequests.values()].map((r) => r.file));
     const interp = new Interpreter({
@@ -188,6 +206,38 @@ export class Job {
     tk.finish(page.end);
     interp.finish(page.end);
     return interp;
+  }
+
+  /**
+   * Decodes the JPEG image blocks of a PCL XL page before the (synchronous) interpretation
+   * (research X7); the results of the last two pages are kept.
+   * @param {number} n Page number.
+   * @param {object} page Page entry.
+   * @param {Uint8Array} bytes The page's bytes.
+   * @returns {Promise<Map<number, object|null>|null>} Decoded blocks by the offset of their data.
+   */
+  async #jpegBlocks(n, page, bytes) {
+    const cached = this.jpegCache.get(n);
+    if (cached) return cached;
+    const readImage = OP.get('ReadImage');
+    const events = scanAll(bytes, page.start, { littleEndian: page.xl?.littleEndian ?? true });
+    const out = new Map();
+    for (let i = 0; i + 1 < events.length; i++) {
+      const e = events[i];
+      if (e.kind !== 'xlop' || e.tag !== readImage || num(byName(e.attrs, e.tag).CompressMode, 0) !== 2) continue;
+      const d = events[i + 1];
+      if (d.kind !== 'xldata' || !d.data) continue;
+      let img = null;
+      try {
+        img = this.decodeJpeg ? await this.decodeJpeg(d.data) : null;
+      } catch {
+        img = null;
+      }
+      out.set(d.dataOffset ?? d.offset, img);
+    }
+    this.jpegCache.set(n, out);
+    while (this.jpegCache.size > 2) this.jpegCache.delete(this.jpegCache.keys().next().value);
+    return out;
   }
 
   // ---------------------------------------------------------------- text and search (US5)
@@ -367,6 +417,15 @@ export class Job {
         substitute: user ? { source: 'user', name: user.label, fileName: user.fileName } : { source: 'substitute', name: substituteLabel(r.file), fileName: r.file },
       };
     });
+    for (const f of xlSoftFonts(this.ix)) soft.push(f);
+    for (const r of this.ix.xlFontRequests?.values() ?? []) {
+      requested.push({
+        key: `xl${r.name}`, typeface: r.name, typefaceName: r.name, drawnAs: null, bold: r.bold, italic: r.italic,
+        spacing: r.cls === 'mono' ? 'fixed' : 'proportional', symbolSet: null, sizes: [], known: r.known,
+        pages: [...r.pages].sort((a, b) => a - b),
+        substitute: { source: 'substitute', name: substituteLabel(r.file), fileName: r.file },
+      });
+    }
     return { soft, requested };
   }
 
@@ -462,17 +521,19 @@ export class Job {
     }
     const to = Math.min(c.length, from + count);
     if (to <= from) return [];
+    // PCL XL operators are listed with their whole attribute list (up to 4 KB)
+    const want = (r) => Math.min(c.size[r], c.kind[r] === KIND.xlop ? 4096 : 64);
     const spanStart = c.offset[from];
-    const spanEnd = c.offset[to - 1] + Math.min(c.size[to - 1], 64);
+    const spanEnd = c.offset[to - 1] + want(to - 1);
     let span = null;
     if (spanEnd - spanStart <= 4 * 1024 * 1024) span = await this.source.read(spanStart, spanEnd - spanStart);
     const out = [];
     for (let r = from; r < to; r++) {
-      const len = Math.min(c.size[r], 64);
+      const len = want(r);
       let bytes;
       if (span) bytes = span.subarray(c.offset[r] - spanStart, c.offset[r] - spanStart + len);
       else bytes = await this.source.read(c.offset[r], len);
-      out.push(commandView(c, r, bytes));
+      out.push(isXlRow(c, r) ? xlCommandView(c, r, bytes, streamOrderAt(this.ix.xlStreams, c.offset[r])) : commandView(c, r, bytes));
     }
     return out;
   }
@@ -576,6 +637,7 @@ export class Job {
   async commandDetail(row) {
     const c = this.ix.commands;
     if (row < 0 || row >= c.length) throw new RangeError(`row ${row} does not exist`);
+    if (isXlRow(c, row)) return this.#xlCommandDetail(row);
     const bytes = await this.source.read(c.offset[row], Math.min(c.size[row], 4096));
     const view = commandView(c, row, bytes);
     const e = REGISTRY[c.registryId[row]];
@@ -601,6 +663,36 @@ export class Job {
     return {
       view, spec: e?.spec ?? null, fields: d.fields, dataBlock: d.dataBlock, links: d.links, preview, drawsOn, bytes,
     };
+  }
+
+  /**
+   * Inspector detail of a PCL XL row (contracts "commandDetail").
+   * @param {number} row Command row.
+   * @returns {Promise<object>} Detail as commandDetail.
+   */
+  async #xlCommandDetail(row) {
+    const c = this.ix.commands;
+    const le = streamOrderAt(this.ix.xlStreams, c.offset[row]);
+    const bytes = await this.source.read(c.offset[row], Math.min(c.size[row], 65536));
+    const view = xlCommandView(c, row, bytes, le);
+    const d = xlCommandDetail(c, row, bytes, le);
+    let drawsOn = 0;
+    if (view.kind === 'xlop' && ['paint', 'image', 'font', 'stream'].includes(view.group)) {
+      const res = await this.marksOf(row);
+      if (res?.bounds.length) drawsOn = res.page;
+    }
+    let preview = null;
+    const charRow = view.name === 'ReadChar' ? row : view.key === 'ReadChar' ? row - 1 : -1;
+    if (charRow >= 0) {
+      // the character a ReadChar (or its data) downloads, stored with the ReadChar row
+      const ch = this.ix.store.list('xlchar').find(({ version }) => version.value?.row === charRow);
+      if (ch) {
+        const [name, code] = String(ch.id).split('\u0000');
+        const img = glyphImage(this.ix.store, name, Number(code), ch.version.definedAt + 1);
+        if (img) preview = { kind: 'glyph', ...img };
+      }
+    }
+    return { view, spec: d.spec, fields: d.fields, dataBlock: d.dataBlock, links: d.links, preview, drawsOn, bytes: bytes.subarray(0, 4096) };
   }
 
   /**
@@ -652,10 +744,11 @@ export class Job {
  * @returns {object} Page info.
  */
 export function pageInfo(p) {
-  const size = pageSize(p.pageSize);
+  const size = p.size ?? pageSize(p.pageSize);
   return {
     number: p.number, start: p.start, end: p.end, duplex: p.duplex, side: p.side, copies: p.copies,
     pageSize: p.pageSize, orientation: p.orientation, fonts: [...p.fonts], macros: [...p.macros],
+    language: p.language ?? 'pcl5',
     widthDots: size ? Math.round(size.width * DEVICE_DPI / U) : 0,
     heightDots: size ? Math.round(size.length * DEVICE_DPI / U) : 0,
   };

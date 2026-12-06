@@ -30,3 +30,6 @@ specs/
 
 # Liberation font downloads (the TTFs used are in assets/fonts/)
 liberation-fonts/
+
+# PCL XL jobs generated locally with Ghostscript (tools/generate-pclxl-jobs.js)
+tests/local/pclxl-jobs/

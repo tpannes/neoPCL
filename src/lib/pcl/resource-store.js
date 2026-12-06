@@ -16,7 +16,9 @@
  */
 
 /** Resource kinds. */
-export const RESOURCE_KINDS = Object.freeze(['font', 'macro', 'pattern', 'symbolSet']);
+// PCL XL session resources (data-model.md of feature 002): xlfont and xlstream keyed by name,
+// xlchar by font name + character code, xlpattern by pattern ID
+export const RESOURCE_KINDS = Object.freeze(['font', 'macro', 'pattern', 'symbolSet', 'xlfont', 'xlchar', 'xlpattern', 'xlstream']);
 
 /**
  * Offset-versioned resources by kind and ID.
@@ -31,7 +33,7 @@ export class ResourceStore {
   /**
    * Defines a resource; an existing version with the same ID ends at this offset.
    * @param {string} kind Resource kind.
-   * @param {number} id Resource ID.
+   * @param {number|string} id Resource ID (names for PCL XL fonts and streams).
    * @param {*} value Resource.
    * @param {number} at Offset of the defining command.
    * @returns {Version} The new version.
@@ -50,7 +52,7 @@ export class ResourceStore {
   /**
    * Finds the version of a resource that exists at an offset.
    * @param {string} kind Resource kind.
-   * @param {number} id Resource ID.
+   * @param {number|string} id Resource ID (names for PCL XL fonts and streams).
    * @param {number} at Byte offset.
    * @returns {Version|null} The version, or null.
    */
@@ -72,7 +74,7 @@ export class ResourceStore {
   /**
    * The value of a resource at an offset.
    * @param {string} kind Resource kind.
-   * @param {number} id Resource ID.
+   * @param {number|string} id Resource ID (names for PCL XL fonts and streams).
    * @param {number} at Byte offset.
    * @returns {*} The value, or null.
    */
@@ -83,7 +85,7 @@ export class ResourceStore {
   /**
    * Removes one resource.
    * @param {string} kind Resource kind.
-   * @param {number} id Resource ID.
+   * @param {number|string} id Resource ID (names for PCL XL fonts and streams).
    * @param {number} at Offset of the removing command.
    * @returns {boolean} True if something was removed.
    */

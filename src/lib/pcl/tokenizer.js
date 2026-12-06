@@ -16,6 +16,10 @@
  * The syntax does not depend on the meaning of a command, so unknown commands are still
  * delimited correctly and never make the tokenizer lose its place.
  *
+ * PCL XL parts (a job starting with a stream header, or `@PJL ENTER LANGUAGE=PCLXL`) are read
+ * by the PCL XL scanner up to the UEL (research X3); its rows reach `onToken` as tokens of kind
+ * `xlheader`, `xlop`, `xldata` and `xlunknown`.
+ *
  * The tokenizer is resumable: feed() gets consecutive slices of the job and returns how many
  * bytes it used; the caller passes the rest again together with the next slice. Large data
  * blocks whose content is not needed (raster rows, binary configuration) may span slices: they
@@ -23,6 +27,7 @@
  */
 
 import { lookupParam, lookupTwoChar, CONTROL_KEYS, BY_KEY } from './registry/index.js';
+import { XlScanner } from '../pclxl/scanner.js';
 
 const ESC = 0x1b;
 
@@ -36,7 +41,8 @@ for (const b of [0, 7, 8, 9, 10, 11, 12, 13, 14, 15]) CONTROL[b] = 1;
 
 /**
  * @typedef {object} Token
- * @property {'pjl'|'uel'|'esc2'|'param'|'control'|'text'|'hpgl'|'hpgldata'|'foreign'|'unknown'} kind
+ * @property {'pjl'|'uel'|'esc2'|'param'|'control'|'text'|'hpgl'|'hpgldata'|'foreign'|'unknown'|
+ *   'xlheader'|'xlop'|'xldata'|'xlunknown'} kind Token kind (PCL XL kinds: see pclxl/scanner.js).
  * @property {number} offset Byte offset of the token in the job.
  * @property {number} length Length in bytes (including a data block).
  * @property {import('./registry/index.js').RegistryEntry|null} entry Registry entry.
@@ -66,15 +72,19 @@ export class Tokenizer {
   /**
    * @param {(token: Token) => void} onToken Called for each token. The token object is reused;
    *   copy what you keep.
-   * @param {{startMode?: 'pcl'|'hpgl', keepData?: boolean}} [options] Mode at the start (default
-   *   PCL); `keepData` keeps every data block whole (used when drawing a page, whose bytes are
-   *   all in memory).
+   * @param {{startMode?: 'pcl'|'hpgl', keepData?: boolean, xlNeedData?: (opTag: number,
+   *   length: number) => boolean}} [options] Mode at the start (default PCL); `keepData` keeps
+   *   every data block whole (used when drawing a page, whose bytes are all in memory);
+   *   `xlNeedData` decides which PCL XL data blocks are kept while indexing.
    */
   constructor(onToken, options = {}) {
     this.onToken = onToken;
     this.keepData = options.keepData === true;
-    /** @type {'pcl'|'pjl'|'hpgl'|'foreign'} */
+    /** @type {'pcl'|'pjl'|'hpgl'|'foreign'|'pclxl'} */
     this.mode = options.startMode ?? 'pcl';
+    this.xlNeedData = options.xlNeedData;
+    /** @type {XlScanner|null} Scanner of the current PCL XL part. */
+    this.xl = null;
     /** Bytes still to skip of a data block that started in an earlier slice. */
     this.skip = 0;
     /** Start offset of the current HP-GL/2 or foreign section. */
@@ -120,9 +130,10 @@ export class Tokenizer {
       if (n < 16 && !final) return 0;
       this.atStart = false;
       const head = latin1(buf, 0, Math.min(n, 16));
-      if (head.startsWith(') HP-PCL XL') || head.startsWith('%!PS') || head.startsWith('%PDF-')) {
+      if (/^[()'] HP-PCL XL/.test(head)) this.#enterXl();
+      else if (head.startsWith('%!PS') || head.startsWith('%PDF-')) {
         this.mode = 'foreign';
-        this.foreignLanguage = head.startsWith(')') ? 'PCLXL' : head.startsWith('%!') ? 'POSTSCRIPT' : 'PDF';
+        this.foreignLanguage = head.startsWith('%!') ? 'POSTSCRIPT' : 'PDF';
         this.sectionStart = base;
       }
     }
@@ -139,6 +150,24 @@ export class Tokenizer {
     }
     while (i < n) {
       const b = buf[i];
+      if (this.mode === 'pclxl') {
+        const r = this.xl.scan(buf, base, i, final);
+        if (r.pos === -1) return i;
+        if (r.skip) {
+          this.skip = r.skip;
+          return n;
+        }
+        if (r.exit === 'uel') this.mode = 'pcl';
+        else if (r.exit === 'foreign') {
+          // ASCII binding or unreadable header: the rest up to the UEL is not shown
+          this.mode = 'foreign';
+          this.foreignLanguage = 'PCLXL';
+          this.sectionStart = base + r.pos;
+        }
+        if (r.pos === i && !r.exit) return i;
+        i = r.pos;
+        continue;
+      }
       if (this.mode === 'foreign' || this.mode === 'hpgl') {
         const r = this.#section(buf, base, i, final);
         if (r < 0) return i; // need more
@@ -170,6 +199,15 @@ export class Tokenizer {
       i = j;
     }
     return n;
+  }
+
+  /**
+   * Starts a PCL XL part: the next bytes are its stream header.
+   * @returns {void}
+   */
+  #enterXl() {
+    this.mode = 'pclxl';
+    this.xl = new XlScanner((e) => this.onToken(e), { keepData: this.keepData, needData: this.xlNeedData });
   }
 
   /**
@@ -279,6 +317,8 @@ export class Tokenizer {
       const lang = m[1].toUpperCase();
       if (lang === 'PCL' || lang === 'PCL5' || lang === 'PCL5C' || lang === 'PCL5E') {
         this.mode = 'pcl';
+      } else if (lang === 'PCLXL') {
+        this.#enterXl();
       } else {
         this.mode = 'foreign';
         this.foreignLanguage = lang;

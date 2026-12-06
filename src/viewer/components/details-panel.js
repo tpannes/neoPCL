@@ -213,7 +213,13 @@ export class DetailsPanel {
         ['details.duplex', t(`duplex.${d.duplex}`)],
         ['details.sheetSide', d.sheet ? `${d.sheet} / ${t(`details.${d.side}`)}` : '—'],
         ['details.copies', d.copies],
-        ['details.resolution', t('details.resolutionValue', { pjl: r.pjl ? `${r.pjl} dpi` : '—', units: r.unitsPerInch, raster: r.raster })],
+        d.xl
+          ? ['details.xlUnits', d.xl.units]
+          : ['details.resolution', t('details.resolutionValue', { pjl: r.pjl ? `${r.pjl} dpi` : '—', units: r.unitsPerInch, raster: r.raster })],
+        ...(d.xl ? [
+          ['details.language', `PCL XL ${d.xl.protocol}`],
+          ['details.mediaType', d.xl.mediaType || '—'],
+        ] : []),
         ['details.bytes', `${d.start.toLocaleString()} – ${d.end.toLocaleString()}`],
         ['details.diagnostics', d.diagnostics],
       ]),

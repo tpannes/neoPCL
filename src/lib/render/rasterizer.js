@@ -14,7 +14,13 @@
  * pixel a run covers is accumulated, and the pixel becomes the covered share of the result color
  * plus the uncovered share of what was there (box filter). Patterns are drawn as their average
  * color (shading as an even mix, research R7).
+ *
+ * PCL XL additions (feature 002, research X6, X7): any mark may carry a clip `region`
+ * (ClipRegion) besides its clip rectangle; `image` marks are images under an arbitrary affine
+ * matrix, sampled once per output pixel.
  */
+
+import { clipDepositor } from './clip-region.js';
 
 /** Output pixels per accumulation band (limits memory for large marks). */
 const BAND_PIXELS = 1 << 22;
@@ -105,7 +111,7 @@ export function renderMarks(marks, page, o) {
  */
 export function markBounds(m) {
   if (m.t === 'rect') return [m.x, m.y, m.x + m.w, m.y + m.h];
-  if (m.t === 'path') return m.bounds;
+  if (m.t === 'path' || m.t === 'image') return m.bounds;
   let u0;
   let u1;
   let v0;
@@ -177,7 +183,8 @@ function drawBand(ctx, m, band) {
   const acc = new Float32Array(bw * bh * 4); // r, g, b, coverage
   const p = m.paint;
   const tex = textureOf(p);
-  const depositor = makeDepositor(ctx, band, acc, bw, p, tex);
+  let depositor = makeDepositor(ctx, band, acc, bw, p, tex);
+  if (m.region) depositor = clipDepositor(m.region, 1 / (4 * ctx.scale), depositor);
   if (m.t === 'rect') {
     depositor(m.x, m.y, m.x + m.w, m.y + m.h, 0, 0, 0);
   } else if (m.t === 'glyph') {
@@ -187,6 +194,8 @@ function drawBand(ctx, m, band) {
     drawRaster(m, depositor, ctx, band);
   } else if (m.t === 'path') {
     drawPath(m, depositor, ctx, band);
+  } else if (m.t === 'image') {
+    drawImage(m, depositor, ctx, band);
   }
   // composite
   const rgb = ctx.rgb;
@@ -527,6 +536,66 @@ function drawRaster(m, deposit, ctx, band) {
       }
       if (!(st && isWhite(c))) depositLocal(m, deposit, i * m.fx, va, k * m.fx, vb, c);
       i = k;
+    }
+  }
+}
+
+/**
+ * Color of one source pixel of an image mark.
+ * @param {object} m Image or raster mark (kind bits, index or rgb).
+ * @param {number} u Column.
+ * @param {number} v Row.
+ * @returns {number[]} RGB.
+ */
+function pixelOf(m, u, v) {
+  if (m.kind === 'bits') {
+    const bit = (m.data[v * m.stride + (u >> 3)] >> (7 - (u & 7))) & 1;
+    const pal = m.palette ?? [[255, 255, 255], [0, 0, 0]];
+    return pal[bit] ?? [0, 0, 0];
+  }
+  if (m.kind === 'index') {
+    const pal = m.palette;
+    return pal[m.data[v * m.stride + u] % pal.length];
+  }
+  const o = v * m.stride + u * 3;
+  return [m.data[o], m.data[o + 1], m.data[o + 2]];
+}
+
+/**
+ * Deposits an image under an arbitrary matrix (rotated, sheared or mirrored): every output pixel
+ * whose centre falls inside the image takes the color of the source pixel there.
+ * @param {object} m Image mark: `matrix` maps source pixel coordinates (column, row) to device dots.
+ * @param {Function} deposit Depositor.
+ * @param {object} ctx Render context.
+ * @param {object} band Band.
+ * @returns {void}
+ */
+function drawImage(m, deposit, ctx, band) {
+  const [a, b, c, d, e, f] = m.matrix;
+  const det = a * d - b * c;
+  if (!det) return;
+  // inverse matrix
+  const ia = d / det;
+  const ib = -b / det;
+  const ic = -c / det;
+  const id = a / det;
+  const s = ctx.scale;
+  const st = m.paint.st;
+  const px = 1 / s;
+  for (let y = band.y0; y < band.y1; y++) {
+    const dy = (y + 0.5 + ctx.oy) / s;
+    for (let x = band.x0; x < band.x1; x++) {
+      const dx = (x + 0.5 + ctx.ox) / s;
+      const rx = dx - e;
+      const ry = dy - f;
+      const u = Math.floor(ia * rx + ic * ry);
+      const v = Math.floor(ib * rx + id * ry);
+      if (u < 0 || v < 0 || u >= m.width || v >= m.height) continue;
+      const col = pixelOf(m, u, v);
+      if (st && isWhite(col)) continue;
+      const x0 = (x + ctx.ox) / s;
+      const y0 = (y + ctx.oy) / s;
+      deposit(x0, y0, x0 + px, y0 + px, col[0], col[1], col[2]);
     }
   }
 }

@@ -14,7 +14,9 @@ import { t } from '../i18n/i18n.js';
 import { HexView } from '../components/hex-view.js';
 
 const ROW = 24;
-const GROUPS = ['pjl', 'job', 'page', 'cursor', 'text', 'font', 'softfont', 'symbolset', 'macro', 'raster', 'area', 'printmodel', 'color', 'hpgl', 'control', 'status', 'misc', 'obsolete', 'unknown'];
+// PCL 5 groups, then the PCL XL operator groups (FR-053; `font` and `unknown` are shared)
+const GROUPS = ['pjl', 'job', 'page', 'cursor', 'text', 'font', 'softfont', 'symbolset', 'macro', 'raster', 'area', 'printmodel', 'color', 'hpgl', 'control', 'status', 'misc', 'obsolete',
+  'session', 'state', 'paint', 'image', 'stream', 'unknown'];
 /** Pixels a preview is scaled to at least (small glyphs are enlarged). */
 const PREVIEW_MIN = 96;
 /** Pixels a preview is scaled to at most. */
@@ -403,7 +405,8 @@ export class CommandInspector {
     }))) : null;
     const actions = d.drawsOn ? el('div', { className: 'links' },
       el('button', { className: 'btn', i18n: 'inspector.showOnPage', attrs: { type: 'button' }, on: { click: () => this.o.onShowOnPage(row) } })) : null;
-    this.detail.replaceChildren(
+    // replaceChildren() would write a missing part as the text "null"
+    this.detail.replaceChildren(...[
       el('h3', { text: `${v.text} — ${v.name}` }),
       el('div', { className: 'facts' }, facts, d.fields?.length ? fields : null),
       linkBar,
@@ -411,7 +414,7 @@ export class CommandInspector {
       d.preview ? this.#preview(d.preview) : null,
       el('h3', { i18n: d.dataBlock ? 'inspector.hexData' : 'inspector.hex' }),
       this.hexView.element,
-    );
+    ].filter(Boolean));
     // the whole command; bytes of the data block are marked
     this.hexView.show(this.jobId, v.offset, v.length, d.dataBlock ? d.dataBlock.offset : Infinity);
     this.detail.classList.add('open');

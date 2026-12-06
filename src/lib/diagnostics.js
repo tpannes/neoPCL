@@ -27,6 +27,15 @@ export const CODES = Object.freeze({
   unsupportedValue: 'info', // a value the viewer does not support (e.g. text parsing method 21)
   unsupportedCompression: 'warning', // raster compression method not defined
   pjlUnknown: 'info', // a PJL command the viewer does not know
+  // PCL XL (feature 002, data-model.md "Diagnostics"); App. K names go into the message
+  unknownXlTag: 'warning', // unknown data type, attribute or operator tag; vendor-unique operator
+  xlAttribute: 'error', // attribute not accepted or a required attribute missing
+  xlSequence: 'error', // operator not legal in the current state
+  malformedXlHeader: 'error', // stream header unreadable
+  unsupportedBinding: 'error', // ASCII binding
+  xlFeatureIgnored: 'info', // print-quality and status operators that are recorded only
+  jpegDecode: 'error', // a JPEG block could not be decoded
+  streamRecursion: 'error', // ExecStream nested deeper than 32 or recursive
 });
 
 /** Number of offsets kept per collapsed diagnostic. */

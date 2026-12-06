@@ -1,6 +1,7 @@
 /**
  * Command index: one row per token of the job (escape sequence part, control code, text run,
- * PJL line, data-only HP-GL/2 or foreign section, unknown bytes), stored in columns of typed
+ * PJL line, data-only HP-GL/2 or foreign section, unknown bytes; for PCL XL the stream header,
+ * each operator with its attribute list and each embedded data block), stored in columns of typed
  * arrays so that jobs with millions of commands stay small in memory (research R4).
  *
  * Every byte of the job belongs to exactly one row (SC-008); rows are in file order.
@@ -9,12 +10,16 @@
 /** Row kinds (column `kind`). */
 export const KIND = Object.freeze({
   escape2: 0, param: 1, control: 2, text: 3, pjl: 4, uel: 5, hpgl: 6, foreign: 7, unknown: 8,
+  // PCL XL (data-model.md "Command row"): registryId = operator tag, value = class × 10 +
+  // revision (xlheader), operator tag (xlop) or data length (xldata)
+  xlheader: 9, xlop: 10, xldata: 11,
 });
 /** Kind names by number. */
 export const KIND_NAMES = Object.freeze(Object.keys(KIND));
 
 /** Flag bits (column `flags`). */
-export const FLAG = Object.freeze({ inMacro: 1, truncated: 2, malformed: 4, combined: 8, signed: 16 });
+/** `inStream`: PCL XL row inside a user-defined stream definition (ReadStream data). */
+export const FLAG = Object.freeze({ inMacro: 1, truncated: 2, malformed: 4, combined: 8, signed: 16, inStream: 32 });
 
 /**
  * Growable columnar table of commands.

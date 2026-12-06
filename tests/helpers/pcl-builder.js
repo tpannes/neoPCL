@@ -199,7 +199,7 @@ export function writeFixture(name, data) {
  * @param {Uint8Array} b File bytes.
  * @returns {Map<string, Uint8Array>} Tables.
  */
-function sfntTables(b) {
+export function sfntTables(b) {
   const u16 = (i) => (b[i] << 8) | b[i + 1];
   const u32 = (i) => ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0;
   const t = new Map();
@@ -215,7 +215,7 @@ function sfntTables(b) {
  * @param {Map<string, Uint8Array>} tables Tables.
  * @returns {Uint8Array} Bytes.
  */
-function sfnt(tables) {
+export function sfnt(tables) {
   const tags = [...tables.keys()].sort();
   const head = 12 + 16 * tags.length;
   let size = head;
@@ -244,7 +244,7 @@ function sfnt(tables) {
  * @param {number} gid Glyph index.
  * @returns {Uint8Array} `glyf` data.
  */
-function glyfData(t, gid) {
+export function glyfData(t, gid) {
   const head = t.get('head');
   const loca = t.get('loca');
   const long = ((head[50] << 8) | head[51]) === 1;

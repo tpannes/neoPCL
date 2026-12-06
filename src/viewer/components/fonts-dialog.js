@@ -10,6 +10,17 @@ import { t } from '../i18n/i18n.js';
 import { putUserFont, removeUserFont, fontKey } from '../font-store.js';
 
 /**
+ * The kind of a downloaded font for the table.
+ * @param {object} f Downloaded font (Job.fonts()).
+ * @returns {string} Text.
+ */
+function fontKind(f) {
+  if (f.format === 'xl0') return f.bitmap ? t('fonts.xlBitmap', { resolution: f.resolution }) : t('fonts.xlTrueType');
+  if (f.bitmap) return t('fonts.bitmap', { height: round(f.height) });
+  return f.scalable ? t('fonts.scalable', { format: f.format }) : t('fonts.otherFormat', { format: f.format });
+}
+
+/**
  * The fonts dialog.
  */
 export class FontsDialog {
@@ -65,9 +76,9 @@ export class FontsDialog {
           el('th', { i18n: 'fonts.colId' }), el('th', { i18n: 'fonts.colName' }), el('th', { i18n: 'fonts.colKind' }),
           el('th', { i18n: 'fonts.colSymbolSet' }), el('th', { i18n: 'fonts.colChars' }), el('th', { i18n: 'fonts.colPages' }))),
         el('tbody', {}, ...fonts.soft.map((f) => el('tr', {},
-          el('td', { text: String(f.id) }),
+          el('td', { text: f.format === 'xl0' ? '—' : String(f.id) }),
           el('td', { text: f.name || '—' }),
-          el('td', { text: f.bitmap ? t('fonts.bitmap', { height: round(f.height) }) : f.scalable ? t('fonts.scalable', { format: f.format }) : t('fonts.otherFormat', { format: f.format }) }),
+          el('td', { text: fontKind(f) }),
           el('td', { text: f.symbolSet }),
           el('td', { text: String(f.characters) }),
           el('td', { text: pageList(f.pages) }))))));
@@ -82,16 +93,23 @@ export class FontsDialog {
    */
   #requestRow(r) {
     const style = [r.bold ? t('fonts.bold') : '', r.italic ? t('fonts.italic') : ''].filter(Boolean).join(', ');
-    const name = r.typefaceName ? `${r.typefaceName} (${r.typeface})` : t('fonts.typeface', { number: r.typeface });
+    const xl = typeof r.typeface === 'string'; // PCL XL fonts are requested by name
+    let name;
+    if (xl) name = r.typeface;
+    else name = r.typefaceName ? `${r.typefaceName} (${r.typeface})` : t('fonts.typeface', { number: r.typeface });
+    const facts = [r.spacing === 'fixed' ? t('fonts.fixed') : t('fonts.proportional'), r.sizes.join(', '), r.symbolSet];
+    if (xl && r.known === false) facts.push(t('fonts.styleHint'));
     const requested = el('td', {},
-      el('div', { text: style ? `${name}, ${style}` : name }),
-      el('div', { className: 'muted', text: `${r.spacing === 'fixed' ? t('fonts.fixed') : t('fonts.proportional')} · ${r.sizes.join(', ')} · ${r.symbolSet}` }));
+      el('div', { text: style && !xl ? `${name}, ${style}` : name }),
+      el('div', { className: 'muted', text: facts.filter(Boolean).join(' · ') }));
     const user = r.substitute.source === 'user';
     const drawn = el('td', {},
       el('span', { text: r.substitute.name }),
       el('span', { className: `badge${user ? ' user' : ''}`, i18n: user ? 'fonts.userFont' : 'fonts.substitute' }),
       user ? el('div', { className: 'muted', text: r.substitute.fileName }) : null);
     const actions = el('td', { className: 'actions-cell' });
+    // user fonts replace printer fonts chosen by typeface number (PCL 5 only)
+    if (xl) return el('tr', {}, requested, el('td', { text: pageList(r.pages) }), drawn, actions);
     const target = { typeface: r.drawnAs, bold: r.bold, italic: r.italic };
     actions.append(el('button', { className: 'btn', i18n: 'fonts.addFile', attrs: { type: 'button' }, on: { click: () => this.#addFile(target) } }));
     if (typeof globalThis.queryLocalFonts === 'function') {

@@ -6,6 +6,7 @@
 
 import { REGISTRY, BY_KEY } from './registry/index.js';
 import { KIND_NAMES, KIND, FLAG } from './command-index.js';
+import { OPERATORS, XL_ID_BASE } from '../pclxl/registry.js';
 
 /** Registry id of the UEL command (`Esc%-12345X`), listed with the PJL lines. */
 const UEL_ID = BY_KEY.get('%X').id;
@@ -63,12 +64,14 @@ const GROUP_OF = REGISTRY.map((e) => e.group);
 
 /**
  * @typedef {object} Section
- * @property {'pjl'|'setup'|'page'|'end'|'font'|'macro'|'raster'|'hpgl'} type Kind of block.
+ * @property {'pjl'|'setup'|'page'|'end'|'font'|'macro'|'raster'|'hpgl'|'xlstream'|'xlfont'|'image'|'xlstreamdef'} type
+ *   Kind of block (`xlstream`: a PCL XL part outside pages; `xlfont`, `image`, `xlstreamdef`: PCL
+ *   XL font downloads, images and raster patterns, user-defined streams).
  * @property {0|1} level 0 = PJL or page, 1 = block inside a page.
  * @property {number} first First row.
  * @property {number} last Last row (inclusive).
  * @property {number} page Page number of the rows.
- * @property {number|null} id Font or macro ID, if known.
+ * @property {number|string|null} id Font or macro ID (PCL XL: font or stream name), if known.
  * @property {number} count Characters (font), rows (raster) or commands (others).
  */
 
@@ -87,6 +90,10 @@ export function buildOutline(c, pageCount) {
   let sub = null;
   let fontId = null;
   let macroId = null;
+  /** Open PCL XL block: {type, end: operator name that closes it}. */
+  let xlBlock = null;
+  /** True between PCL XL BeginPage and EndPage. */
+  let xlInPage = false;
   const close = () => {
     // raster settings without transferred rows (e.g. resolution set early) are no image
     if (sub && !(sub.type === 'raster' && sub.count === 0)) out.push(sub);
@@ -96,7 +103,14 @@ export function buildOutline(c, pageCount) {
     const kind = c.kind[r];
     const page = c.page[r];
     const pjl = kind === KIND.pjl || kind === KIND.uel;
-    const type = pjl ? 'pjl' : page === 0 ? 'setup' : page > pageCount ? 'end' : 'page';
+    const xlRow = kind === KIND.xlheader || kind === KIND.xlop || kind === KIND.xldata;
+    const xlName = kind === KIND.xlop ? OPERATORS.get(c.registryId[r] - XL_ID_BASE)?.name : null;
+    // PCL XL rows outside pages (session, font downloads between pages) form an `xlstream` block
+    let type = pjl ? 'pjl' : page === 0 ? 'setup' : page > pageCount ? 'end' : 'page';
+    if (xlName === 'BeginPage') xlInPage = true;
+    if (pjl) xlInPage = false;
+    if (xlRow && !xlInPage) type = 'xlstream';
+    if (xlName === 'EndPage') xlInPage = false;
     if (!top || top.type !== type || (type === 'page' && top.page !== page)) {
       close();
       top = { type, level: 0, first: r, last: r, page, id: null, count: 0 };
@@ -109,7 +123,11 @@ export function buildOutline(c, pageCount) {
     if (reg === ID['*cD']) fontId = value;
     if (reg === ID['&fY']) macroId = value;
     let block = null;
-    if (pjl) block = null;
+    if (xlRow) {
+      if (xlName && XL_BLOCK_START[xlName]) xlBlock = { ...XL_BLOCK_START[xlName], id: null };
+      block = xlBlock?.type ?? null;
+      if (xlBlock && xlName === xlBlock.end) xlBlock = { ...xlBlock, closing: true };
+    } else if (pjl) block = null;
     else if ((c.flags[r] & FLAG.inMacro) !== 0 || (reg === ID['&fX'] && value === 0)) block = 'macro';
     else if (reg === ID['&fY'] && r + 1 < c.length && c.registryId[r + 1] === ID['&fX'] && c.value[r + 1] === 0) block = 'macro';
     else if (kind === KIND.hpgl || reg === ID['%B']) block = 'hpgl';
@@ -120,9 +138,12 @@ export function buildOutline(c, pageCount) {
       close();
       if (block) sub = { type: block, level: 1, first: r, last: r, page, id: null, count: 0 };
     }
+    if (xlBlock?.closing) xlBlock = null;
     if (!sub) continue;
     sub.last = r;
-    if (block === 'font') {
+    if (xlRow) {
+      if (xlName === 'ReadChar' || xlName === 'ReadImage' || xlName === 'ReadRastPattern' || xlName === 'ReadStream') sub.count++;
+    } else if (block === 'font') {
       sub.id = fontId;
       const key = REGISTRY[reg]?.key;
       if (key === '(sW') sub.count++;
@@ -137,6 +158,15 @@ export function buildOutline(c, pageCount) {
   close();
   return out;
 }
+
+/** PCL XL operators that open an outline block, with the block type and the closing operator. */
+const XL_BLOCK_START = {
+  BeginFontHeader: { type: 'xlfont', end: 'EndFontHeader' },
+  BeginChar: { type: 'xlfont', end: 'EndChar' },
+  BeginImage: { type: 'image', end: 'EndImage' },
+  BeginRastPattern: { type: 'image', end: 'EndRastPattern' },
+  BeginStream: { type: 'xlstreamdef', end: 'EndStream' },
+};
 
 /**
  * Makes bytes readable: Esc as "Esc", other control bytes as <hex>.
@@ -176,7 +206,15 @@ export function findRows(c, f, pjlText = new Map()) {
     && (!needle || e.name.toLowerCase().includes(needle) || e.key.toLowerCase().includes(needle) || e.sequence.toLowerCase().includes(needle))).map((e) => e.id)) : null;
   const out = [];
   for (let r = 0; r < c.length; r++) {
-    if (ids && !ids.has(c.registryId[r])) {
+    const reg = c.registryId[r];
+    if (reg >= XL_ID_BASE && reg !== 0xffff) {
+      // PCL XL rows: matched by operator name and the XL groups (FR-053)
+      const op = OPERATORS.get(reg - XL_ID_BASE);
+      const group = c.kind[r] === KIND.xlheader ? 'session' : op?.group ?? 'unknown';
+      const name = c.kind[r] === KIND.xlheader ? 'stream header' : op?.name ?? 'unknown operator';
+      if (f.group && f.group !== group) continue;
+      if (needle && !name.toLowerCase().includes(needle)) continue;
+    } else if (ids && !ids.has(c.registryId[r])) {
       const kind = c.kind[r];
       if (kind === KIND.pjl) {
         // a PJL line: in no group but its own (and "all groups"), matched by its text
