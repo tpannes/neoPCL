@@ -1691,6 +1691,120 @@ dialog .actions {
   margin-top: 16px;
 }
 
+/* About dialog (status bar info button), as in neoAFP. */
+.statusbar .about-button {
+  width: 22px;
+  height: 22px;
+  padding: 2px;
+  color: var(--text-muted);
+}
+
+.statusbar .about-button:hover {
+  color: var(--accent);
+}
+
+.about-button .ico {
+  width: 16px;
+  height: 16px;
+}
+
+dialog.about-dialog {
+  width: min(92vw, 520px);
+  max-width: none;
+  padding: 22px 26px 24px;
+  border-radius: 16px;
+}
+
+dialog.about-dialog::backdrop {
+  background: rgba(10, 6, 16, 0.55);
+  backdrop-filter: blur(2px);
+}
+
+.about-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.about-logo img {
+  display: block;
+  height: 46px;
+  width: auto;
+}
+
+.about-title {
+  margin: 14px 0 2px;
+  font-size: 1.15em;
+}
+
+dialog .about-title {
+  margin: 14px 0 2px;
+}
+
+.about-version {
+  margin: 0 0 14px;
+  color: var(--text-muted);
+}
+
+.about-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 14px;
+  margin: 0 0 6px;
+}
+
+.about-facts dt {
+  color: var(--text-muted);
+}
+
+.about-facts dd {
+  margin: 0;
+}
+
+.about-dialog section {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.about-dialog h3 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.about-dialog p {
+  margin: 0 0 8px;
+  line-height: 1.5;
+}
+
+.about-dialog a {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.about-dialog .about-ai {
+  padding: 12px 14px 4px;
+  border-top: none;
+  border-radius: 10px;
+  background: var(--accent-soft);
+}
+
+/* A button that looks like a link (reveals the contact address). */
+.link-button {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .drop-overlay {
   position: fixed;
   inset: 8px;

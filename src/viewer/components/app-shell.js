@@ -2,7 +2,7 @@
  * <neopcl-app>: the viewer's frame. Top bar (logo, Open, open jobs, page navigation, zoom,
  * sheets, trace, commands, export, theme, language), the main area (thumbnails,
  * page view or command inspector, Details panel), the Log Viewer and the status bar with
- * indexing progress, problem counts and the version.
+ * indexing progress, problem counts, the version and the info button that opens About neoPCL.
  *
  * Several jobs can be open; the job menu switches between them (FR-002). Files can be dropped
  * anywhere (FR-001).
@@ -24,24 +24,14 @@ import { loadPrefs, savePrefs } from '../prefs.js';
 import { storedTheme, nextTheme, setTheme } from '../theme.js';
 import { VERSION } from '../../version.js';
 import './language-menu.js';
-import { icon, toolButton } from '../icons.js';
+import { icon, toolButton, logo } from '../icons.js';
+import { AboutDialog } from './about-dialog.js';
 
 /**
  * The main features on the start page, each with a short title (`welcome.feature.<key>`) and a
  * sentence (`.text`). Two columns filled row by row: the second entry stands at the top right.
  */
 const WELCOME_FEATURES = ['view', 'performance', 'languages', 'large', 'inspect', 'structure', 'fonts', 'problems', 'search', 'sheets', 'grid', 'export', 'international', 'app'];
-
-/**
- * The written-out neoPCL logo: one image per theme; CSS shows the one that fits the theme in effect.
- * @returns {HTMLImageElement[]} Light and dark logo.
- */
-function logo() {
-  return [
-    el('img', { className: 'logo-light', attrs: { src: 'src/viewer/assets/logos/neopcl-logo.svg', alt: 'neoPCL' } }),
-    el('img', { className: 'logo-dark', attrs: { src: 'src/viewer/assets/logos/neopcl-logo-dark.svg', alt: 'neoPCL' } }),
-  ];
-}
 
 /**
  * The application frame.
@@ -198,11 +188,15 @@ export class AppShell extends HTMLElement {
     this.progress = el('div', { className: 'progress', attrs: { hidden: '' } }, this.progressBar);
     this.logBtn = el('button', { attrs: { type: 'button' }, on: { click: () => this.log.toggle() } });
     const version = el('span', { i18n: 'status.version', params: { version: VERSION } });
-    const status = el('footer', { className: 'statusbar' }, this.statusText, this.progress, this.logBtn, version);
+    // info button at the right end: About neoPCL (author, AI development, license), as in neoAFP
+    this.about = new AboutDialog();
+    const aboutBtn = toolButton('info', 'about.open', () => this.about.open());
+    aboutBtn.classList.add('about-button');
+    const status = el('footer', { className: 'statusbar' }, this.statusText, this.progress, this.logBtn, version, aboutBtn);
 
     // before a job is open the start page takes the place of the pages (as in neoAFP)
     this.pageView.element.hidden = true;
-    this.replaceChildren(bar, this.banner, this.main, this.log.element, status, this.exportDialog.element, this.fontsDialog.element);
+    this.replaceChildren(bar, this.banner, this.main, this.log.element, status, this.exportDialog.element, this.fontsDialog.element, this.about.element);
     this.#updatePanels();
     this.#showZoom();
     this.#setJobControls(false);
