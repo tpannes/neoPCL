@@ -17,6 +17,9 @@ test('PCL 5 with and without PJL', () => {
 test('PCL XL', () => {
   assert.equal(lang(UEL, pjl('ENTER LANGUAGE=PCLXL')), 'pclxl');
   assert.equal(lang(') HP-PCL XL;3;0;\r\n'), 'pclxl');
+  // big-endian and ASCII binding (XL20 §2.2): the ASCII one is reported by the PCL XL index
+  assert.equal(lang('( HP-PCL XL;2;0;\r\n'), 'pclxl');
+  assert.equal(lang("' HP-PCL XL;2;0;\r\n"), 'pclxl');
 });
 
 test('PostScript and PDF', () => {

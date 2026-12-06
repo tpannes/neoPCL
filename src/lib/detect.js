@@ -17,7 +17,8 @@ export function detectLanguage(head) {
   const text = latin1(head, 0, Math.min(head.length, 4096));
   if (text.startsWith('%PDF-')) return { language: 'pdf', reason: 'PDF header' };
   if (text.startsWith('%!PS')) return { language: 'postscript', reason: 'PostScript header' };
-  if (text.startsWith(') HP-PCL XL')) return { language: 'pclxl', reason: 'PCL XL stream header' };
+  // binding character: ( high byte first, ) low byte first, ' ASCII (XL20 §2.2)
+  if (/^[()'] HP-PCL XL/.test(text)) return { language: 'pclxl', reason: 'PCL XL stream header' };
   // PJL: look at the first ENTER LANGUAGE
   const enter = /@PJL\s+ENTER\s+LANGUAGE\s*=\s*([A-Za-z0-9]+)/i.exec(text);
   if (enter) {

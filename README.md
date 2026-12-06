@@ -1,7 +1,7 @@
 # neoPCL
 
-A modern, web-based viewer for PCL print jobs (PCL 5e and PCL 5c with PJL). Everything runs in
-the browser; files never leave your device — there is no server component, no upload and no
+A modern, web-based viewer for PCL print jobs (PCL 5e and PCL 5c, PCL XL (PCL 6) up to class 3.0,
+with PJL). Everything runs in the browser; files never leave your device — there is no server component, no upload and no
 request to other sites.
 
 neoPCL is a sister project of [neoAFP](https://github.com/tpannes/neoAFP) and follows the same
@@ -22,18 +22,36 @@ from the published HP PCL and PJL references, not from what the code happens to 
 - **See the pages as the printer prints them**: downloaded bitmap and TrueType soft fonts, raster
   images with every compression method, rectangles, patterns, macros and overlays, PCL 5c color,
   transparency and raster operations.
+- **PCL XL (PCL 6)** jobs from current Windows and macOS drivers: paths, clipping, raster
+  operations, images and raster patterns (uncompressed, RLE, JPEG, delta row), downloaded bitmap
+  and TrueType fonts, printer fonts selected by name, user-defined streams and PCL 5 passthrough.
+  Jobs that switch between PCL 5 and PCL XL show all pages in job order, each page in its own
+  language.
 - **Missing fonts are named**: when a job selects a font it does not download, neoPCL tells you
   which font was requested and which substitute it uses; you can add your own font files.
 - **Measure on the page**: a millimetre grid (graph paper with 1, 5 and 10 mm lines and
   centimetre numbers) can be laid over the pages, and the pointer position is shown in
   millimetres from the corner of the sheet.
-- **Inspect the commands**: every PJL command and PCL escape sequence with its byte offset,
-  decoded values and the hex of its data, and the way from a mark on the page to its command and
-  back.
+- **Inspect the commands**: every PJL command, PCL escape sequence and PCL XL operator with its
+  byte offset, decoded values and the hex of its data, previews of glyphs, images and patterns,
+  and the way from a mark on the page to its command and back.
+- **Problems are reported**, never hidden: unknown or damaged commands appear in the log with
+  their byte offset (for PCL XL with the error names of the reference), and the rest of the page
+  is drawn.
 - **Search the text**, also in EBCDIC jobs; the code page is chosen per job and can be changed per
-  font.
+  font. In PCL XL jobs, text in fonts that carry only glyph numbers cannot be searched; these
+  fonts are named.
 - **Eight interface languages**: English, German, French, Spanish, Italian, Dutch, Chinese
   (simplified) and Japanese.
+
+## Supported formats
+
+| Format | Shown | Not shown |
+|---|---|---|
+| PCL 5e, PCL 5c | Text, soft fonts, raster, rectangles and patterns, macros, color, HP-GL/2 | — |
+| PCL XL (PCL 6), classes 1.1–3.0, binary binding | Pages, fonts, images, streams, PCL 5 passthrough | ASCII binding (reported), dither matrices and other print-quality settings (reported) |
+| PJL | Job settings (copies, duplex, paper), language switches | Status readback |
+| PostScript, PDF and other languages | — | Recognised and named |
 
 ## Install as an app
 

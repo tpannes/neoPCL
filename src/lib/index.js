@@ -16,12 +16,6 @@ export { VERSION } from '../version.js';
 export { setFontLoader } from './fonts/substitutes.js';
 
 /**
- * Feature switch of PCL XL pages (feature 002, tasks T011/T034): while false, jobs that start
- * in PCL XL are rejected as before; the index still lists their operators.
- */
-export const XL_PAGES = true;
-
-/**
  * Opens a job: detects its language and builds its index.
  * @param {import('./io/byte-source.js').ByteSource} source The job's bytes.
  * @param {{name?: string, onProgress?: (p: object) => void, onPage?: (page: object) => void,
@@ -35,8 +29,7 @@ export const XL_PAGES = true;
 export async function openJob(source, options = {}) {
   const head = await source.read(0, 4096);
   const det = detectLanguage(head);
-  const xlOk = det.language === 'pclxl' && XL_PAGES;
-  if (det.language !== 'pcl5' && !xlOk) {
+  if (det.language !== 'pcl5' && det.language !== 'pclxl') {
     const diagnostics = new DiagnosticList();
     if (det.language === 'unknown') diagnostics.add('notPcl', 'The file does not contain PCL', { offset: 0, params: { reason: det.reason } });
     else diagnostics.add('unsupportedLanguage', `The job is in ${det.language.toUpperCase()}, which neoPCL cannot show`, { offset: 0, params: { language: det.language } });

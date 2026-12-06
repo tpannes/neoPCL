@@ -79,7 +79,9 @@ export function meanScale(m) {
 
 /**
  * The default page matrix (SetPageDefaultCTM, XL20 §6.12): session units to device dots, the
- * origin at the upper left corner of the page in its orientation.
+ * origin at the upper left corner of the physical page in its orientation. No device offset for
+ * the unprintable margin applies (source: 'oracle', research X5): the ink edges of the generated
+ * jobs match Ghostscript's rendering of their PostScript within one or two dots at 300 dpi.
  * @param {{measure: number, units: number[]}} session Session units.
  * @param {number} orientation 0 portrait, 1 landscape, 2 reverse portrait, 3 reverse landscape.
  * @param {number} width Physical page width in device dots (portrait).
