@@ -169,6 +169,8 @@ export class Interpreter {
         this.hpgl.endBlock();
         break;
       case 'foreign':
+        // a PCL XL part that cannot be read: the PCL XL index has reported why
+        if (t.language === 'PCLXL') break;
         this.report('unsupportedLanguage', `This part of the job is in ${t.language || 'another printer language'}, which neoPCL cannot show`, t.offset, { params: { language: t.language }, key: t.language });
         break;
       case 'unknown':

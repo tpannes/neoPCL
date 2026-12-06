@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openJob, fromBytes } from '../../src/lib/index.js';
 import { loadFixtures } from './fixtures.js';
+import { cases as xlDefects } from '../fixtures/defects/pclxl-errors.fixture.js';
 
 /**
  * Small deterministic random generator (mulberry32).
@@ -28,9 +29,10 @@ function rng(seed) {
  * Opens a damaged job, draws every page and checks that the command rows cover all bytes.
  * @param {Uint8Array} data Bytes.
  * @param {string} label Label for messages.
+ * @param {boolean} [deep] Also read page text, hit-test a point and open the inspector.
  * @returns {Promise<void>} Done.
  */
-async function check(data, label) {
+async function check(data, label, deep = false) {
   const job = await openJob(fromBytes(data));
   if (job.summary().state === 'rejected') return;
   const c = job.ix.commands;
@@ -40,7 +42,16 @@ async function check(data, label) {
     pos += c.size[r];
   }
   assert.equal(pos, data.length, `${label}: rows end at ${pos} of ${data.length}`);
-  for (let n = 1; n <= job.pages().length; n++) await job.renderPage(n, { scale: 1 / 16 });
+  for (let n = 1; n <= job.pages().length; n++) {
+    await job.renderPage(n, { scale: 1 / 16 });
+    if (deep) {
+      await job.pageText(n);
+      await job.hitTest(n, 100, 100);
+    }
+  }
+  // the inspector reads every row (sampled for long jobs)
+  if (deep) for (let r = 0; r < c.length; r += Math.max(1, Math.floor(c.length / 200))) await job.commandDetail(r);
+  await job.close();
 }
 
 const fixtures = await loadFixtures();
@@ -62,6 +73,20 @@ test('jobs with flipped bytes', async () => {
       const d = fx.bytes.slice();
       for (let f = 0; f < 4; f++) d[Math.floor(rand() * d.length)] = Math.floor(rand() * 256);
       await check(d, `${fx.name} flipped #${k}`);
+    }
+  }
+});
+
+test('PCL XL jobs: truncation and byte flips, with the inspector and page text', async () => {
+  const rand = rng(3);
+  const jobs = [...fixtures.filter((f) => f.name.includes('pclxl')), ...xlDefects];
+  for (const fx of jobs) {
+    for (let k = 0; k < 40; k++) {
+      const cut = 1 + Math.floor(rand() * (fx.bytes.length - 1));
+      await check(fx.bytes.slice(0, cut), `${fx.name} cut at ${cut}`, true).catch((err) => assert.fail(`${fx.name} cut at ${cut}: ${err.stack}`));
+      const d = fx.bytes.slice();
+      for (let f = 0; f < 3; f++) d[Math.floor(rand() * d.length)] = Math.floor(rand() * 256);
+      await check(d, `${fx.name} flipped #${k}`, true).catch((err) => assert.fail(`${fx.name} flipped #${k}: ${err.stack}`));
     }
   }
 });

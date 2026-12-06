@@ -109,7 +109,7 @@ export function rasterImage(m) {
   const w = Math.max(1, Math.round(m.width * k));
   const h = Math.max(1, Math.round(m.height * k));
   const pixels = new Uint8ClampedArray(w * h * 4);
-  const pal = m.palette ?? [[255, 255, 255], [0, 0, 0]];
+  const pal = m.palette?.length ? m.palette : [[255, 255, 255], [0, 0, 0]];
   for (let y = 0; y < h; y++) {
     const j = Math.min(m.height - 1, Math.floor(y / k));
     for (let x = 0; x < w; x++) {
@@ -124,6 +124,7 @@ export function rasterImage(m) {
         const o = j * m.stride + i * 3;
         c = [m.data[o], m.data[o + 1], m.data[o + 2]];
       }
+      c ??= [255, 255, 255]; // an index beyond a damaged palette
       const p = (y * w + x) * 4;
       pixels[p] = c[0];
       pixels[p + 1] = c[1];

@@ -31,6 +31,9 @@ export function buildPageText(chars, fonts, choiceOf) {
   let run = null;
   let prev = null;
   for (const c of chars) {
+    // characters without a font of the page's font list are not text (PCL XL pages until their
+    // text is mapped)
+    if (!fonts[c.f]) continue;
     let sep = '';
     if (prev) {
       const h = Math.max(prev.h, c.h, 1);

@@ -132,6 +132,9 @@ export class XlInterpreter {
       row++;
     }
     this.flush();
+    // an image still open when the page's rows end (the job ends early) is drawn as far as its
+    // data goes
+    if (!this.depth && this.image) this.#endImage();
   }
 
   /**

@@ -6,7 +6,7 @@
  */
 
 import { KIND, FLAG } from '../pcl/command-index.js';
-import { OPERATORS, OP, XL_ERRORS, XL_ID_BASE } from './registry.js';
+import { OPERATORS, OP, XL_ERRORS, XL_ID_BASE, enumValueName } from './registry.js';
 import { byName, str, num, checkAttributes } from './attrs.js';
 import { mediaSize, customSize, duplexOf } from './media.js';
 import { pageSize } from '../pcl/state.js';
@@ -15,6 +15,13 @@ import { substituteLabel } from '../fonts/substitutes.js';
 import { XlScanner } from './scanner.js';
 
 /** Operators whose embedded data the index keeps (fonts, characters, patterns, streams, passthrough). */
+/** Operators that draw or need the page's coordinate system: legal only inside a page (XL20 §3.3, App. K IllegalOperatorSequence). */
+const PAGE_ONLY = new Set(['ArcPath', 'BezierPath', 'BezierRelPath', 'Chord', 'ChordPath', 'CloseSubPath', 'Ellipse', 'EllipsePath',
+  'LinePath', 'LineRelPath', 'NewPath', 'PaintPath', 'Pie', 'PiePath', 'Rectangle', 'RectanglePath', 'RoundRectangle',
+  'RoundRectanglePath', 'Text', 'TextPath', 'BeginImage', 'ReadImage', 'EndImage', 'BeginScan', 'ScanLineRel', 'EndScan',
+  'SetPageOrigin', 'SetPageRotation', 'SetPageScale', 'SetPageDefaultCTM', 'SetCursor', 'SetCursorRel']);
+/** Attribute that announces the length of an operator's data block. */
+const DATA_LENGTH_ATTR = { ReadFontHeader: 'FontHeaderLength', ReadChar: 'CharDataSize', ReadStream: 'StreamDataLength' };
 const NEED_DATA = new Set([OP.get('ReadFontHeader'), OP.get('ReadChar'), OP.get('ReadRastPattern'), OP.get('ReadStream'), OP.get('PassThrough')]);
 /** Resource kinds owned by a PCL XL session. */
 export const XL_RESOURCES = Object.freeze(['xlfont', 'xlchar', 'xlpattern', 'xlstream']);
@@ -88,6 +95,8 @@ export class XlIndexer {
     this.gs = [{ space: 2, palette: null, depth: 2 }];
     this.reported = new Set();
     this.lastOpRow = -1;
+    /** Data length announced by the last operator (FontHeaderLength, CharDataSize, StreamDataLength). */
+    this.declared = null;
     /** @type {Map<string, object>} Printer-resident fonts selected by name (research X10). */
     this.fontRequests = new Map();
   }
@@ -129,7 +138,7 @@ export class XlIndexer {
         this.#endStream(e.offset);
         this.stream = { headerRow: row, binding: e.binding ?? null, protocolClass: e.protocolClass ?? 0, revision: e.revision ?? 0, start: e.offset, end: e.offset + e.length, sessions: 0, littleEndian: e.binding === 'binary-low' };
         this.streams.push(this.stream);
-        if (!e.binding) this.#report('malformedXlHeader', `${XL_ERRORS.IllegalStreamHeader}: "${e.text.slice(0, 40)}"`, e.offset, { key: 'header' });
+        if (!e.binding) this.#report('malformedXlHeader', `IllegalStreamHeader: ${XL_ERRORS.IllegalStreamHeader.toLowerCase()}: "${e.text.slice(0, 40)}"`, e.offset, { key: 'header' });
         else if (e.binding === 'ascii') this.#report('unsupportedBinding', 'UnsupportedBinding: the PCL XL stream uses the ASCII binding, which neoPCL does not show', e.offset, { key: 'ascii' });
         return row;
       }
@@ -196,10 +205,19 @@ export class XlIndexer {
     const a = byName(e.attrs, e.tag);
     const at = e.offset;
     const store = this.o.store;
+    this.#sequence(op.name, at, row);
+    const lenAttr = DATA_LENGTH_ATTR[op.name];
+    this.declared = lenAttr && typeof a[lenAttr] === 'number' ? { op: op.name, attr: lenAttr, n: a[lenAttr] } : null;
     switch (op.name) {
       case 'BeginSession':
         if (this.stream) this.stream.sessions++;
         this.session = { start: at, measure: num(a.Measure, 0), units: Array.isArray(a.UnitsPerMeasure) ? [...a.UnitsPerMeasure] : [600, 600], dataOrg: null };
+        // error reports to the host or on an error page (XL20 App. E, F): a viewer has no
+        // printer to answer them (FR-081)
+        if (num(a.ErrorReport, 0) !== 0 && !this.reported.has('ErrorReport')) {
+          this.reported.add('ErrorReport');
+          this.#report('xlFeatureIgnored', `ErrorReport ${enumValueName('ErrorReport', num(a.ErrorReport, 0))} asks for error reports from the printer; the viewer shows them in the log instead`, at, { key: 'ErrorReport', commandRow: row });
+        }
         break;
       case 'EndSession':
         this.#endSession(at);
@@ -250,7 +268,7 @@ export class XlIndexer {
         break;
       case 'RemoveFont': {
         const name = str(a.FontName);
-        if (!store.remove('xlfont', name, at)) this.#report('xlAttribute', `${XL_ERRORS.UndefinedFontNotRemoved}: ${name.trim()}`, at, { severity: 'warning', commandRow: row });
+        if (!store.remove('xlfont', name, at)) this.#report('xlAttribute', `UndefinedFontNotRemoved: ${XL_ERRORS.UndefinedFontNotRemoved.toLowerCase()}: ${name.trim()}`, at, { severity: 'warning', commandRow: row });
         for (const key of store.kinds.xlchar.keys()) if (key.startsWith(`${name}\u0000`)) store.remove('xlchar', key, at);
         break;
       }
@@ -295,7 +313,7 @@ export class XlIndexer {
         break;
       case 'RemoveStream': {
         const name = str(a.StreamName);
-        if (!store.remove('xlstream', name, at)) this.#report('xlAttribute', `${XL_ERRORS.UndefinedStreamNotRemoved}: ${name}`, at, { severity: 'warning', commandRow: row });
+        if (!store.remove('xlstream', name, at)) this.#report('xlAttribute', `UndefinedStreamNotRemoved: ${XL_ERRORS.UndefinedStreamNotRemoved.toLowerCase()}: ${name}`, at, { severity: 'warning', commandRow: row });
         break;
       }
       case 'PushGS':
@@ -428,12 +446,36 @@ export class XlIndexer {
   }
 
   /**
+   * Checks the order of operators (XL20 §3.3): a session starts with BeginSession, and drawing
+   * operators belong inside a page. Reports App. K IllegalOperatorSequence once per operator.
+   * @param {string} name Operator name.
+   * @param {number} at Offset.
+   * @param {number} row Command row.
+   * @returns {void}
+   */
+  #sequence(name, at, row) {
+    let where = null;
+    if (!this.session && name !== 'BeginSession' && name !== 'Comment' && name !== 'PassThrough') where = 'outside a session';
+    else if (!this.page && PAGE_ONLY.has(name)) where = 'outside a page';
+    if (!where) return;
+    this.#report('xlSequence', `IllegalOperatorSequence: ${name} ${where}`, at, { key: `seq${name}${where}`, commandRow: row });
+  }
+
+  /**
    * Keeps embedded data that belongs to a resource.
    * @param {import('./scanner.js').XlEvent} e Data row.
    * @returns {void}
    */
   #data(e) {
+    const d = this.declared;
+    this.declared = null;
     if (!e.data) return;
+    if (d && !e.truncated && e.data.length !== d.n) {
+      const msg = e.data.length < d.n
+        ? `MissingData: ${d.op} announces ${d.n} bytes (${d.attr}), its data block has ${e.data.length}`
+        : `IllegalAttributeValue: ${d.op} announces ${d.n} bytes (${d.attr}), its data block has ${e.data.length}`;
+      this.#report('xlAttribute', msg, e.offset, { commandRow: this.lastOpRow });
+    }
     const store = this.o.store;
     switch (e.tag) {
       case OP.get('ReadFontHeader'):
