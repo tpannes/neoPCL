@@ -296,14 +296,14 @@ export class Job {
    */
   async #detect() {
     if (this.detected !== undefined) return this.detected;
-    if (this.state === 'rejected' || !this.#encodingFonts().some((f) => !f.unicode)) {
+    if (this.state === 'rejected' || !this.#encodingFonts().some((f) => !f.unicode && !f.unmappable)) {
       if (this.state !== 'indexing') this.detected = null;
       return null;
     }
     const sample = [];
     for (let n = 1; n <= this.ix.pages.length && sample.length < SAMPLE_BYTES; n++) {
       const { chars, fonts } = await this.#pageChars(n);
-      for (const c of chars) if (!fonts[c.f].unicode && sample.length < SAMPLE_BYTES) sample.push(c.code);
+      for (const c of chars) if (fonts[c.f] && !fonts[c.f].unicode && !fonts[c.f].unmappable && sample.length < SAMPLE_BYTES) sample.push(c.code);
     }
     const detected = sample.length ? detectCodePage(sample) : null;
     // while indexing, fonts and pages are still coming: decide again later

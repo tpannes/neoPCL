@@ -32,6 +32,7 @@ import { substituteFont } from '../fonts/substitutes.js';
 import { substituteLabel } from '../fonts/substitutes.js';
 import { outlinePolygons } from '../fonts/truetype.js';
 import { unicodeTable } from '../fonts/symbol-sets.js';
+import { UNICODE_SET } from '../text/encoding.js';
 import { Passthrough } from './passthrough.js';
 
 /** Deepest ExecStream nesting (XL20 §5.11 leaves it to the device; neoPCL stops here). */
@@ -78,7 +79,12 @@ export class XlInterpreter {
     this.marks = [];
     /** @type {object[]} Printed characters (text search; filled by the text operators). */
     this.chars = [];
+    /** @type {object[]} Fonts of the printed characters (text info, index = `f` of a char). */
     this.textFonts = [];
+    /** @type {Map<string, number>} Index in textFonts by font key. */
+    this.textFontIndex = new Map();
+    /** Characters of the passthrough interpreter already taken into the page text. */
+    this.passCharCount = 0;
     /** @type {{code: string, message: string, offset: number}[]} Problems found while drawing. */
     this.diagnostics = [];
     this.reported = new Set();
@@ -855,7 +861,7 @@ export class XlInterpreter {
               { width: c.width, height: c.height, kind: 'bits', stride: c.stride, data: c.bits, palette: GLYPH_PALETTE }, paint, this.row);
           }
           advance = applyVector(gm, c.width + Math.max(0, c.left), 0);
-          this.#noteChar(font, code, p, gm, c.width, c.height);
+          this.#noteChar(font, code, p, advance, gm, c.width, c.height, null);
         }
       } else {
         let ttf;
@@ -889,7 +895,7 @@ export class XlInterpreter {
           }
         }
         advance = applyVector(fm, adv ?? ttf.advance(gid), 0);
-        this.#noteChar(font, code, p, fm, adv ?? ttf.advance(gid), ttf.ascender);
+        this.#noteChar(font, code, p, advance, fm, adv ?? ttf.advance(gid), ttf.ascender, ttf, gid);
       }
       if (xs || ys) {
         const v = applyVector(gs.ctm, xs?.[i] ?? 0, ys?.[i] ?? 0);
@@ -917,7 +923,7 @@ export class XlInterpreter {
   #pclText(codes, a, at, toPath) {
     const gs = this.gs;
     if (toPath) this.report('xlFeatureIgnored', 'TextPath with a PCL 5 font draws the text instead of adding it to the path', at);
-    if (gs.brush.kind === 'null' || this.o.textOnly) return;
+    if (gs.brush.kind === 'null') return;
     const xs = a.XSpacingData ? Array.from(a.XSpacingData) : null;
     const ys = a.YSpacingData ? Array.from(a.YSpacingData) : null;
     this.passthrough ??= new Passthrough({ store: this.store, page: this.page, deviceDpi: this.dpi, textOnly: this.o.textOnly });
@@ -931,22 +937,92 @@ export class XlInterpreter {
       this.marks.push(m);
     }
     gs.cur = r.cursor;
+    this.#passChars();
   }
 
   /**
-   * Records a printed character for text search (US6 maps codes to Unicode).
+   * Takes the characters the passthrough interpreter printed since the last call into the page
+   * text (text-only mode), in drawing order. Their layout values become device dots like those
+   * of PCL XL characters.
+   * @returns {void}
+   */
+  #passChars() {
+    const pt = this.passthrough;
+    if (!pt || !this.o.textOnly) return;
+    const chars = pt.chars;
+    const fonts = pt.interp.textFonts;
+    for (let i = this.passCharCount; i < chars.length; i++) {
+      const c = chars[i];
+      const info = fonts[c.f];
+      const key = `pcl\u0000${info.name}`;
+      let f = this.textFontIndex.get(key);
+      if (f === undefined) {
+        f = this.textFonts.length;
+        this.textFonts.push(info);
+        this.textFontIndex.set(key, f);
+      }
+      const [x0, y0, x1, y1] = c.box;
+      this.chars.push({ f, code: c.code, lx: x0, ly: y1, adv: x1 - x0, h: Math.max(1, y1 - y0), box: c.box, row: this.row });
+    }
+    this.passCharCount = chars.length;
+  }
+
+  /**
+   * Records a printed character for text search (research X11). The font's text info says how
+   * its codes map to Unicode: through the symbol set (the font header's for downloaded fonts,
+   * SetFont's for printer fonts), through the cmap of a TrueType font's GT segment (code →
+   * glyph → Unicode), or not at all (glyph IDs only: the font is named as not searchable).
    * @param {{name: string, kind: string}} font Font.
    * @param {number} code Character code.
    * @param {number[]} p Device origin.
+   * @param {number[]} advance Advance vector (device).
    * @param {number[]} m Glyph matrix (glyph units → device, linear).
    * @param {number} w Width in glyph units.
    * @param {number} h Height in glyph units (along the glyph's y axis).
+   * @param {object|null} ttf TrueType font of the glyph (cmap lookup).
+   * @param {number} [gid] Glyph index.
    * @returns {void}
    */
-  #noteChar(font, code, p, m, w, h) {
+  #noteChar(font, code, p, advance, m, w, h, ttf, gid) {
     const q = [[0, 0], [w, 0], [w, h], [0, h]].map(([u, v]) => [m[0] * u + m[2] * v + p[0], m[1] * u + m[3] * v + p[1]]);
     const box = [Math.min(...q.map((x) => x[0])), Math.min(...q.map((x) => x[1])), Math.max(...q.map((x) => x[0])), Math.max(...q.map((x) => x[1]))];
-    this.chars.push({ font: font.name, kind: font.kind, code, box, row: this.row });
+    const f = this.#textFont(font);
+    const info = this.textFonts[f];
+    if (info.cmap && ttf && code < info.unicode.length && info.unicode[code] === 0xffff) info.unicode[code] = ttf.unicodeOfGlyph(gid) ?? 0xffff;
+    // layout along the baseline in device dots: the text-run builder only compares positions
+    const adv = Math.hypot(advance[0], advance[1]);
+    const em = Math.hypot(m[2], m[3]) * h;
+    this.chars.push({ f, code, lx: p[0], ly: p[1], adv, h: Math.max(1, em), box, font: font.name, kind: font.kind, row: this.row });
+  }
+
+  /**
+   * The text info of the current font (index into textFonts), made on first use.
+   * @param {{name: string, kind: string, header?: object, tt?: object}} font Font.
+   * @returns {number} Index.
+   */
+  #textFont(font) {
+    const name = font.name.trim() || 'PCL XL font';
+    const ss = font.kind === 'resident' ? this.gs.font.symbolSet || 629 : font.header?.symbolSet ?? 0;
+    const key = `${name}\u0000${ss}`;
+    let f = this.textFontIndex.get(key);
+    if (f !== undefined) return f;
+    let unicode = ss === UNICODE_SET ? null : unicodeTable(ss);
+    let cmap = false;
+    if (ss === UNICODE_SET) {
+      unicode = new Uint16Array(0x10000);
+      for (let c = 0; c < unicode.length; c++) unicode[c] = c;
+    } else if (!unicode && font.kind === 'resident') unicode = unicodeTable(629);
+    else if (!unicode && font.kind === 'truetype' && font.tt.ttf.hasTextCmap) {
+      unicode = new Uint16Array(0x10000).fill(0xffff);
+      cmap = true;
+    }
+    // the same name with another symbol set is another text font
+    const taken = this.textFonts.some((x) => x.name === name);
+    const info = { name: taken ? `${name} (${ss})` : name, symbolSet: unicode && !cmap ? ss : null, unicode, cmap, unmappable: !unicode };
+    f = this.textFonts.length;
+    this.textFonts.push(info);
+    this.textFontIndex.set(key, f);
+    return f;
   }
 
   /**
@@ -963,6 +1039,7 @@ export class XlInterpreter {
       if (this.depth) m.callRow = this.callRow;
       this.marks.push(m);
     }
+    this.#passChars();
   }
 
   /**

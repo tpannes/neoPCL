@@ -381,11 +381,12 @@ export const brSegment = (dpi = 300) => ({ id: 'BR', data: Uint8Array.of(dpi >> 
 /**
  * A TrueType `GT` segment with the head, hhea, hmtx and maxp tables of a font file (FDL §3.4).
  * @param {Uint8Array} ttf TrueType file.
+ * @param {string[]} [extra] More tables to include, e.g. ['cmap'].
  * @returns {{id: string, data: Uint8Array}} Segment.
  */
-export function gtSegment(ttf) {
+export function gtSegment(ttf, extra = []) {
   const t = sfntTables(ttf);
-  return { id: 'GT', data: sfnt(new Map(['head', 'hhea', 'hmtx', 'maxp'].map((k) => [k, t.get(k)]))) };
+  return { id: 'GT', data: sfnt(new Map(['head', 'hhea', 'hmtx', 'maxp', ...extra].map((k) => [k, t.get(k)]))) };
 }
 
 /**

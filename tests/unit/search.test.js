@@ -80,3 +80,53 @@ test('searchPage merges overlapping occurrences of several query words', () => {
   assert.deepEqual(hits.map((h) => [h.start, h.end]), [[0, 3], [3, 6]]);
   assert.deepEqual(hits[0].bounds, [0, 0, 30, 10]);
 });
+
+test('PCL XL text: symbol set and cmap fonts are searched, glyph-ID fonts are named', async () => {
+  const { xlSession, fontHeader, gtSegment, trueTypeChar } = await import('../helpers/pxl-builder.js');
+  const { assetFont } = await import('../helpers/pcl-builder.js');
+  const { TrueTypeFont } = await import('../../src/lib/fonts/truetype.js');
+  const ttf = assetFont('LiberationSans-Regular.ttf');
+  const lib = TrueTypeFont.fromFile(ttf);
+  const gid = (ch) => lib.glyphIndex(ch.charCodeAt(0));
+  // 19U (629, Windows Latin 1): codes are characters; the GT segment has no cmap
+  const LATIN = 'XL Latin        ';
+  // unbound (56) with a cmap: codes 1…4 are the glyphs of "Word", found back through the cmap
+  const CMAP = 'XL Cmap         ';
+  // unbound without cmap: codes 1…3 are glyph IDs only
+  const GLYPHS = 'XL Glyphs       ';
+  const latinChars = [...'Helo'].map((ch) => ({ code: ch.charCodeAt(0), data: trueTypeChar(ttf, gid(ch)) }));
+  const cmapChars = [...'Word'].map((ch, i) => ({ code: i + 1, data: trueTypeChar(ttf, gid(ch)) }));
+  const glyphChars = [...'Xyz'].map((ch, i) => ({ code: i + 1, data: trueTypeChar(ttf, gid(ch)) }));
+  const page = (w) => {
+    w.beginPage({ size: 'eLetterPaper' });
+    w.source('brush', 0).source('pen', null);
+    for (const [font, y, text] of [[LATIN, 600, 'Hello'], [CMAP, 1200, [1, 2, 3, 4]], [GLYPHS, 1800, [1, 2, 3]]]) {
+      w.attr('FontName', 'ubyte_array', font).attr('CharSize', 'uint16', 200).attr('SymbolSet', 'uint16', font === LATIN ? 629 : 56).op('SetFont');
+      w.attr('Point', 'sint16_xy', [300, y]).op('SetCursor');
+      w.attr('TextData', 'ubyte_array', text).op('Text');
+    }
+    w.endPage();
+  };
+  const bytes = xlSession((w) => {
+    w.font(LATIN, fontHeader({ scaling: 'truetype', symbolSet: 629, chars: 4, segments: [gtSegment(ttf)] }));
+    w.chars(LATIN, latinChars);
+    w.font(CMAP, fontHeader({ scaling: 'truetype', symbolSet: 56, chars: 4, segments: [gtSegment(ttf, ['cmap'])] }));
+    w.chars(CMAP, cmapChars);
+    w.font(GLYPHS, fontHeader({ scaling: 'truetype', symbolSet: 56, chars: 3, segments: [gtSegment(ttf)] }));
+    w.chars(GLYPHS, glyphChars);
+    page(w);
+    page(w);
+  });
+  const j = await openJob(fromBytes(bytes, 'xl-text.pxl'));
+  const text = (await j.pageText(1)).text;
+  assert.ok(text.includes('Hello'), `page text ${JSON.stringify(text)}`);
+  assert.ok(text.includes('Word'), `page text ${JSON.stringify(text)}`);
+  const hello = await j.search('hello');
+  assert.deepEqual(hello.hits.map((h) => h.page), [1, 2]);
+  assert.deepEqual((await j.search('word')).hits.map((h) => h.page), [1, 2]);
+  // the hit box covers the drawn word: five characters at CharSize 200 from x = 300
+  const [x, , w] = hello.hits[0].bounds;
+  assert.ok(Math.abs(x - 300) < 30 && w > 300 && w < 600, `bounds ${hello.hits[0].bounds}`);
+  assert.deepEqual(hello.unsearchableFonts, ['XL Glyphs']);
+  await j.close();
+});

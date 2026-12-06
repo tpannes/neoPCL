@@ -87,6 +87,35 @@ export class TrueTypeFont {
   }
 
   /**
+   * The Unicode code point a glyph stands for, from the font's text cmaps (not the symbol cmap,
+   * whose codes are U+F0xx): the lowest code point that maps to the glyph. The reverse table is
+   * built on first use.
+   * @param {number} gid Glyph index.
+   * @returns {number|null} Code point, or null if no text cmap maps to the glyph.
+   */
+  unicodeOfGlyph(gid) {
+    if (!this.reverse) {
+      this.reverse = new Map();
+      for (const m of this.cmaps) {
+        if (m.symbol) continue;
+        for (let cp = 0xffff; cp >= 0x20; cp--) {
+          const g = m.lookup(cp);
+          if (g) this.reverse.set(g, cp);
+        }
+      }
+    }
+    return this.reverse.get(gid) ?? null;
+  }
+
+  /**
+   * Whether the font has a cmap that maps Unicode text (not only a symbol cmap).
+   * @returns {boolean} Result.
+   */
+  get hasTextCmap() {
+    return this.cmaps.some((m) => !m.symbol);
+  }
+
+  /**
    * Advance width of a glyph.
    * @param {number} gid Glyph index.
    * @returns {number} Advance in font units.

@@ -168,7 +168,7 @@ export class DetailsPanel {
         el('option', { attrs: { value: '' }, text: t('encoding.auto', { choice: autoText }) }),
         ...ENCODING_CHOICES.map((id) => el('option', { attrs: { value: id }, text: labels.get(id) ?? id })));
       select.value = c.reason === 'user' ? c.codePage : '';
-      const reason = c.symbolFont && c.reason !== 'user' ? t('encoding.symbolFont') : t(`encoding.reason.${c.reason}`, { symbolSet: c.symbolSet ?? '' });
+      const reason = c.symbolFont && c.reason !== 'user' && c.reason !== 'glyphs' ? t('encoding.symbolFont') : t(`encoding.reason.${c.reason}`, { symbolSet: c.symbolSet ?? '' });
       dl.append(el('dt', { text: c.font }), el('dd', {}, select, el('div', { className: 'muted small', text: reason })));
     }
     return [el('h3', { i18n: 'encoding.title' }), el('p', { className: 'muted small', i18n: 'encoding.hint' }), dl];

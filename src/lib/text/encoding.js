@@ -75,21 +75,26 @@ export function detectCodePage(codes) {
   return { codePage: top[0], reason: 'detected', scores };
 }
 
+/** Symbol set 18N (Unicode): character codes are Unicode code points. */
+export const UNICODE_SET = 590;
+
 /**
  * @typedef {object} EncodingChoice
  * @property {string} font Font name.
  * @property {string|null} codePage Code page id, or null when the font's symbol set is used.
  * @property {string|null} symbolSet Symbol set (e.g. "8U") when it decodes the text.
- * @property {'symbolSet'|'detected'|'default'|'user'} reason How the encoding was chosen.
- * @property {boolean} symbolFont True for Symbol and Wingdings fonts (not searchable).
+ * @property {'symbolSet'|'detected'|'default'|'user'|'glyphs'} reason How the encoding was chosen;
+ *   'glyphs': the font's codes are glyph IDs that map to no character (PCL XL downloads).
+ * @property {boolean} symbolFont True for fonts whose text cannot be searched: Symbol and
+ *   Wingdings fonts and fonts with glyph IDs only.
  * @property {Record<string, number>|null} scores Detection scores (detected / default).
  * @property {EncodingChoice|null} automatic With a user choice: what would apply without it.
  */
 
 /**
  * The encoding of every font of a job.
- * @param {{name: string, symbolSet: number|null, unicode: Uint16Array|null}[]} fonts Fonts (one
- *   per name).
+ * @param {{name: string, symbolSet: number|null, unicode: Uint16Array|null, unmappable?: boolean}[]}
+ *   fonts Fonts (one per name); `unmappable`: codes are glyph IDs only.
  * @param {{codePage: string, reason: string, scores: object}|null} detected Detection result for
  *   fonts with unknown symbol sets (null when there are none).
  * @param {Map<string, string>} overrides Font name → code page chosen by the user.
@@ -101,7 +106,8 @@ export function chooseEncodings(fonts, detected, overrides) {
     const symbolSet = f.symbolSet !== null && f.symbolSet !== undefined ? symbolSetName(f.symbolSet) : null;
     const symbolFont = f.symbolSet !== null && isSymbolSet(f.symbolSet);
     let auto;
-    if (f.unicode) auto = { font: f.name, codePage: null, symbolSet, reason: 'symbolSet', symbolFont, scores: null };
+    if (f.unmappable) auto = { font: f.name, codePage: null, symbolSet: null, reason: 'glyphs', symbolFont: true, scores: null };
+    else if (f.unicode) auto = { font: f.name, codePage: null, symbolSet, reason: 'symbolSet', symbolFont, scores: null };
     else {
       const d = detected ?? { codePage: DEFAULT_CODE_PAGE, reason: 'default', scores: null };
       auto = { font: f.name, codePage: d.codePage, symbolSet: null, reason: d.reason, symbolFont, scores: d.scores };
