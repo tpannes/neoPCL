@@ -72,6 +72,20 @@ preferences (language, theme, view settings, fonts you add) are kept in your bro
 
 ## License
 
-neoPCL is free software under the GNU Affero General Public License v3.0 or later
-(`AGPL-3.0-or-later`); see [LICENSE](LICENSE). Code page tables are derived from ICU data
-(Unicode License V3) and the Unicode mapping tables. GhostPCL is not part of neoPCL in any form.
+Copyright (C) 2026 Timo Pannes
+
+neoPCL is free software: you can redistribute it and/or modify it under the terms of the GNU
+Affero General Public License as published by the Free Software Foundation, either version 3
+of the License, or (at your option) any later version (`AGPL-3.0-or-later`). It is distributed
+in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty
+of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the full text.
+
+Third-party components keep their own licenses; see
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md):
+
+- Liberation Sans, Serif and Mono fonts (substitutes for printer fonts): SIL Open Font
+  License 1.1
+- EBCDIC code page tables from ICU data: Unicode License V3
+- Other code page and symbol set tables from the Unicode mapping tables (via Python's codecs)
+
+GhostPCL is not part of neoPCL in any form.
