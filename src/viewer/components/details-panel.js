@@ -1,6 +1,7 @@
 /**
  * Details panel: facts about the job (PJL settings, pages, fonts, macros, problems) and about the
- * current page (size, orientation, sheet and side, fonts and macros used) (FR-060).
+ * current page (size, orientation, sheet and side, fonts and macros used) (FR-060). Before a job
+ * is open it says what it will show and lists the facts to come with empty values.
  */
 
 import { el, formatBytes } from '../dom.js';
@@ -8,9 +9,16 @@ import { t } from '../i18n/i18n.js';
 import { pageList } from './fonts-dialog.js';
 import { codePages } from '../../lib/codepages/index.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
+import { icon } from '../icons.js';
 
 /** Code pages offered for the text of a font (FR-071, FR-072). */
 const ENCODING_CHOICES = ['ebcdic-1141', 'ebcdic-500', 'windows-1252', 'ibm-850', 'iso-8859-15'];
+
+/** The facts listed, with empty values, before a job is open (locale keys `details.<key>`). */
+const PREVIEW_FACTS = {
+  job: ['file', 'size', 'language', 'pages', 'sheets', 'copies', 'duplex', 'resolution', 'paper', 'fonts', 'macros', 'diagnostics'],
+  page: ['pageSize', 'orientation', 'sheetSide', 'source', 'resolution', 'fonts', 'macros'],
+};
 
 /**
  * The panel on the right of the page view.
@@ -83,11 +91,29 @@ export class DetailsPanel {
   async #draw() {
     const body = this.body;
     if (!this.summary) {
-      body.replaceChildren();
+      body.replaceChildren(this.#empty());
       return;
     }
     if (this.tab === 'job') await this.#drawJob(body);
     else await this.#drawPage(body);
+  }
+
+  /**
+   * What the panel shows before a job is open: a short note and the facts of the active tab with
+   * placeholder bars where their values will stand.
+   * @returns {HTMLElement} Content.
+   */
+  #empty() {
+    const rows = PREVIEW_FACTS[this.tab].flatMap((key, i) => [
+      el('dt', { text: t(`details.${key}`) }),
+      el('dd', {}, el('span', { className: 'placeholder-bar', attrs: { style: `--w: ${[70, 45, 60, 35, 55, 40][i % 6]}%` } })),
+    ]);
+    return el('div', { className: 'details-empty' },
+      el('div', { className: 'details-empty-note' },
+        el('span', { className: 'details-empty-badge', attrs: { 'aria-hidden': 'true' } }, icon('details')),
+        el('strong', { text: t('details.noJob') }),
+        el('span', { text: t(this.tab === 'job' ? 'details.noJobHint' : 'details.noPageHint') })),
+      el('dl', { attrs: { 'aria-hidden': 'true' } }, ...rows));
   }
 
   /**

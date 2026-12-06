@@ -183,7 +183,7 @@ export class AppShell extends HTMLElement {
     const hideDetails = toolButton('collapseRight', 'panel.hideDetails', () => this.#showPanel('details', false));
     hideDetails.classList.add('panel-collapse');
     this.details.element.querySelector('.tabs').append(hideDetails);
-    this.main = el('main', { className: 'main' }, this.thumbs.element, this.thumbsRail, this.pageBar, this.pageView.element, this.rejected, this.details.element, this.detailsRail, this.inspector.element);
+    this.main = el('main', { className: 'main' }, this.thumbs.element, this.thumbsRail, this.pageBar, this.pageView.element, this.welcome, this.rejected, this.details.element, this.detailsRail, this.inspector.element);
     this.log = new LogViewer((offset) => this.#openAtOffset(offset), (n) => this.goTo(n, true));
     this.exportDialog = new ExportDialog(this.client);
     this.fontsDialog = new FontsDialog(this.client, () => this.#applyUserFonts());
@@ -200,7 +200,9 @@ export class AppShell extends HTMLElement {
     const version = el('span', { i18n: 'status.version', params: { version: VERSION } });
     const status = el('footer', { className: 'statusbar' }, this.statusText, this.progress, this.logBtn, version);
 
-    this.replaceChildren(bar, this.banner, this.welcome, this.log.element, status, this.exportDialog.element, this.fontsDialog.element);
+    // before a job is open the start page takes the place of the pages (as in neoAFP)
+    this.pageView.element.hidden = true;
+    this.replaceChildren(bar, this.banner, this.main, this.log.element, status, this.exportDialog.element, this.fontsDialog.element);
     this.#updatePanels();
     this.#showZoom();
     this.#setJobControls(false);
@@ -209,21 +211,27 @@ export class AppShell extends HTMLElement {
   }
 
   /**
-   * Builds the welcome panel shown before a job is open (FR-004): the drop box, then the main
-   * features (title and one sentence each, as on the neoAFP start page).
-   * @returns {HTMLElement} Panel.
+   * Builds the start page shown in place of the pages before a job is open (FR-004), drawn like
+   * the start page of neoAFP: a printed sheet with the page shadow on the viewer's background,
+   * holding the large logo, the title and summary, the drop area with the Open button, the main
+   * features (title and one sentence each) and the privacy note. The thumbnails beside it show
+   * sample pages and the Details panel waits for a job, so the whole viewer is visible at once.
+   * @returns {HTMLElement} Start page.
    */
   #buildWelcome() {
     const drop = el('div', { className: 'drop' },
-      el('span', { className: 'welcome-logo' }, ...logo()),
-      el('h1', { i18n: 'welcome.title' }),
+      el('span', { className: 'drop-badge', attrs: { 'aria-hidden': 'true' } }, icon('open')),
       el('p', { i18n: 'welcome.text' }),
-      el('button', { className: 'btn primary', i18n: 'welcome.open', attrs: { type: 'button' }, on: { click: () => pickFiles((f) => this.openFiles(f)) } }),
-      el('p', { className: 'privacy', i18n: 'welcome.privacy' }));
+      el('button', { className: 'btn primary', i18n: 'welcome.open', attrs: { type: 'button' }, on: { click: () => pickFiles((f) => this.openFiles(f)) } }));
     const features = el('ul', { className: 'welcome-features', attrs: { 'aria-label': t('welcome.featuresLabel'), 'data-i18n-attr': 'aria-label:welcome.featuresLabel' } },
       ...WELCOME_FEATURES.map((key) => el('li', {}, icon('check'),
         el('span', { className: 'welcome-feature' }, el('strong', { i18n: `welcome.feature.${key}` }), el('span', { i18n: `welcome.feature.${key}.text` })))));
-    return el('section', { className: 'welcome' }, el('div', { className: 'welcome-inner' }, drop, features));
+    const sheet = el('article', { className: 'welcome-sheet', attrs: { 'aria-labelledby': 'welcome-title' } },
+      el('span', { className: 'welcome-logo' }, ...logo()),
+      el('h1', { i18n: 'welcome.title', attrs: { id: 'welcome-title' } }),
+      drop, features,
+      el('p', { className: 'privacy' }, icon('lock'), el('span', { i18n: 'welcome.privacy' })));
+    return el('section', { className: 'welcome' }, sheet);
   }
 
   /**
@@ -401,7 +409,7 @@ export class AppShell extends HTMLElement {
     if (!job) return;
     this.jobId = jobId;
     this.jobSelect.value = String(jobId);
-    if (this.welcome.isConnected) this.welcome.replaceWith(this.main);
+    this.welcome.hidden = true;
     this.toggleInspector(false);
     this.#setJobControls(true);
     this.thumbs.setJob(jobId, job.pages);

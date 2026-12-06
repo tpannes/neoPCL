@@ -11,6 +11,10 @@
  * Unlike neoAFP there are no zoom buttons: the grip at the panel's right edge changes the panel
  * width steplessly and the thumbnails follow it; once the drag ends they are drawn again at the
  * new size. The width is remembered (preference `thumbWidth`).
+ *
+ * Before a job is open the panel shows four sample pages (a letter, an invoice, a report with a
+ * chart and a form with a bar code), drawn in the theme's colors, fading in one after
+ * the other and floating very slightly, as a hint of what will appear here (as in neoAFP).
  */
 
 import { el } from '../dom.js';
@@ -24,6 +28,50 @@ export const THUMB_WIDTH = Object.freeze({ min: 96, max: 480, initial: 168 });
 const CHROME = 32;
 /** Gap between front and back in a sheet thumbnail. */
 const SIDE_GAP = 4;
+
+/**
+ * Draws text lines of a sample page (120 × 160 units).
+ * @param {number} x Left edge.
+ * @param {number} y Top of the first line.
+ * @param {number[]} widths Width of each line.
+ * @param {number} [step] Distance between lines.
+ * @returns {string} SVG markup.
+ */
+const lines = (x, y, widths, step = 6) => widths.map((w, i) => `<rect class="sk-ink" x="${x}" y="${y + i * step}" width="${w}" height="2.4" rx="1.2"/>`).join('');
+
+/** Sample pages shown before a job is open (inner SVG, viewBox 0 0 120 160). */
+const SAMPLE_PAGES = [
+  // Letter: logo, sender line, address, date, body text, signature.
+  `<circle class="sk-accent" cx="18" cy="18" r="6"/><rect class="sk-accent" x="27" y="15" width="26" height="3.4" rx="1.7"/>
+   <rect class="sk-ink" x="27" y="20.5" width="18" height="2" rx="1"/>
+   ${lines(12, 38, [40, 34, 30])}<rect class="sk-ink" x="84" y="38" width="24" height="2.4" rx="1.2"/>
+   <rect class="sk-dark" x="12" y="62" width="48" height="3.2" rx="1.6"/>
+   ${lines(12, 72, [96, 92, 96, 70])}${lines(12, 100, [96, 88, 60])}
+   <path class="sk-stroke" d="M14 134c4-6 7-6 9 0s5 6 8-1 6-5 9 1"/><rect class="sk-ink" x="12" y="140" width="34" height="2" rx="1"/>`,
+  // Invoice: header band, address, table with rows, total.
+  `<rect class="sk-accent" x="0" y="0" width="120" height="22"/><rect class="sk-paper" x="12" y="8" width="30" height="4" rx="2"/>
+   <rect class="sk-paper" x="84" y="9" width="24" height="3" rx="1.5" opacity=".7"/>
+   ${lines(12, 32, [36, 30, 26])}
+   <rect class="sk-soft" x="12" y="56" width="96" height="8" rx="1.5"/>
+   ${[0, 1, 2, 3, 4].map((i) => `<rect class="sk-ink" x="15" y="${70 + i * 9}" width="${[46, 38, 50, 32, 42][i]}" height="2.4" rx="1.2"/><rect class="sk-ink" x="90" y="${70 + i * 9}" width="15" height="2.4" rx="1.2"/>`).join('')}
+   <rect class="sk-rule" x="12" y="116" width="96" height="0.8"/>
+   <rect class="sk-dark" x="66" y="122" width="16" height="3.2" rx="1.6"/><rect class="sk-accent" x="86" y="121" width="22" height="5" rx="2.5"/>
+   ${lines(12, 142, [70, 54], 5)}`,
+  // Report: title, text, bar chart, more text.
+  `<rect class="sk-dark" x="12" y="14" width="58" height="4.4" rx="2.2"/><rect class="sk-ink" x="12" y="22" width="40" height="2.4" rx="1.2"/>
+   ${lines(12, 34, [96, 90, 94])}
+   <rect class="sk-soft" x="12" y="54" width="96" height="52" rx="3"/>
+   ${[[20, 30], [34, 20], [48, 38], [62, 26], [76, 44], [90, 34]].map(([x, h], i) => `<rect class="${i % 2 ? 'sk-accent2' : 'sk-accent'}" x="${x}" y="${100 - h}" width="9" height="${h}" rx="1.5"/>`).join('')}
+   <rect class="sk-rule" x="16" y="100" width="88" height="0.8"/>
+   ${lines(12, 116, [96, 92, 96, 66])}`,
+  // Form: title, labelled fields, check boxes, bar code.
+  `<rect class="sk-dark" x="12" y="14" width="50" height="4.4" rx="2.2"/>
+   ${[30, 48, 66].map((y) => `<rect class="sk-ink" x="12" y="${y}" width="22" height="2" rx="1"/><rect class="sk-field" x="12" y="${y + 4}" width="96" height="8" rx="1.5"/>`).join('')}
+   ${[0, 1, 2].map((i) => `<rect class="sk-field" x="${12 + i * 34}" y="90" width="6" height="6" rx="1"/><rect class="sk-ink" x="${21 + i * 34}" y="92" width="18" height="2" rx="1"/>`).join('')}
+   <path class="sk-check" d="M13.5 93l1.6 1.6 3-3.4"/>
+   <g class="sk-bars">${[0, 3, 5, 9, 11, 12, 16, 18, 21, 24, 25, 29, 31, 34, 36, 37, 41, 44].map((x, i) => `<rect x="${12 + x * 1.3}" y="118" width="${i % 3 ? 0.9 : 1.8}" height="22"/>`).join('')}</g>
+   ${lines(76, 120, [32, 24, 28], 6)}`,
+];
 
 /**
  * The thumbnail column.
@@ -51,7 +99,15 @@ export class ThumbnailStrip {
       title: 'thumbs.resize',
       attrs: { role: 'separator', 'aria-orientation': 'vertical', tabindex: '0', 'aria-valuemin': String(THUMB_WIDTH.min), 'aria-valuemax': String(THUMB_WIDTH.max) },
     });
-    this.element = el('aside', { className: 'thumbs-panel' }, header, this.list, this.grip);
+    // before a job is open: sample pages that hint at what will appear here
+    this.hint = el('div', { className: 'thumb-samples', attrs: { 'aria-hidden': 'true' } });
+    SAMPLE_PAGES.forEach((svg, i) => {
+      const page = el('div', { className: 'thumb-sample' });
+      page.style.setProperty('--i', String(i));
+      page.innerHTML = `<svg viewBox="0 0 120 160">${svg}</svg>`;
+      this.hint.append(page);
+    });
+    this.element = el('aside', { className: 'thumbs-panel' }, header, this.list, this.hint, this.grip);
     /** @type {Map<number, {canvas: HTMLCanvasElement, page: object, scale: number, drawn: boolean, item: HTMLElement}>} */
     this.cells = new Map();
     /** @type {HTMLElement[]} */
@@ -80,6 +136,7 @@ export class ThumbnailStrip {
    */
   setJob(jobId, pages) {
     this.jobId = jobId;
+    this.hint.hidden = true;
     this.pages = [...pages];
     this.sheets = null;
     this.current = 1;
