@@ -225,6 +225,7 @@
     "details.fontSizes": "Tamaños",
     "details.rejected": "Este archivo está en {language}. neoPCL solo muestra trabajos PCL 5 y PCL XL, por eso aquí no tiene páginas.",
     "details.unknownLanguage": "un formato desconocido (no PCL)",
+    "details.mixedLanguage": "PCL 5 y PCL XL",
     "log.allHidden": "Todos los problemas están ocultos por el filtro.",
     "log.openCommand": "Abrir el comando en el inspector",
     "log.more": "{count} más no se muestran.",

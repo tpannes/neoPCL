@@ -225,6 +225,7 @@
     "details.fontSizes": "Größen",
     "details.rejected": "Diese Datei ist in {language}. neoPCL zeigt nur PCL-5- und PCL-XL-Jobs, daher hat sie hier keine Seiten.",
     "details.unknownLanguage": "einem unbekannten Format (nicht PCL)",
+    "details.mixedLanguage": "PCL 5 und PCL XL",
     "log.allHidden": "Alle Probleme sind durch den Filter ausgeblendet.",
     "log.openCommand": "Den Befehl im Inspektor öffnen",
     "log.more": "{count} weitere nicht angezeigt.",

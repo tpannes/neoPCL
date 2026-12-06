@@ -225,6 +225,7 @@
     "details.fontSizes": "大小",
     "details.rejected": "此文件为 {language} 格式。neoPCL 仅显示 PCL 5 和 PCL XL 作业，因此此处没有页面。",
     "details.unknownLanguage": "未知格式（非 PCL）",
+    "details.mixedLanguage": "PCL 5 和 PCL XL",
     "log.allHidden": "所有问题都被筛选器隐藏。",
     "log.openCommand": "在检查器中打开该命令",
     "log.more": "还有 {count} 条未显示。",

@@ -16,12 +16,6 @@ import { loadFixtures } from './fixtures.js';
  * Operators not yet covered by a fixture, with the reason. Emptied in the Polish phase (T067).
  */
 const SKIP = new Map([
-  ['BeginStream', 'fixture follows with user-defined streams story'],
-  ['ReadStream', 'fixture follows with user-defined streams story'],
-  ['EndStream', 'fixture follows with user-defined streams story'],
-  ['ExecStream', 'fixture follows with user-defined streams story'],
-  ['RemoveStream', 'fixture follows with user-defined streams story'],
-  ['PassThrough', 'fixture follows with PCL passthrough story'],
 ]);
 
 test('every operator, attribute and data type has a spec reference', () => {

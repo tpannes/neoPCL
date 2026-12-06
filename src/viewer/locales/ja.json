@@ -225,6 +225,7 @@
     "details.fontSizes": "サイズ",
     "details.rejected": "このファイルは {language} 形式です。neoPCL は PCL 5 と PCL XL のジョブのみ表示するため、ここにはページがありません。",
     "details.unknownLanguage": "不明な形式（PCL ではない）",
+    "details.mixedLanguage": "PCL 5 と PCL XL",
     "log.allHidden": "すべての問題がフィルターで非表示になっています。",
     "log.openCommand": "インスペクターでコマンドを開く",
     "log.more": "ほかに {count} 件は表示されていません。",

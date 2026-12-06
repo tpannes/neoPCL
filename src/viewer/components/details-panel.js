@@ -113,7 +113,7 @@ export class DetailsPanel {
     }
     const nodes = [
       list([
-        ['details.file', s.name], ['details.size', formatBytes(s.size)], ['details.pages', s.pageCount],
+        ['details.file', s.name], ['details.size', formatBytes(s.size)], ['details.language', languageName(s.language)], ['details.pages', s.pageCount],
         ['details.sheets', s.sheetCount], ['details.copies', Array.isArray(s.copies) ? s.copies.join(', ') : s.copies],
         ['details.commands', s.commandCount?.toLocaleString()],
       ]),
@@ -216,10 +216,8 @@ export class DetailsPanel {
         d.xl
           ? ['details.xlUnits', d.xl.units]
           : ['details.resolution', t('details.resolutionValue', { pjl: r.pjl ? `${r.pjl} dpi` : '—', units: r.unitsPerInch, raster: r.raster })],
-        ...(d.xl ? [
-          ['details.language', `PCL XL ${d.xl.protocol}`],
-          ['details.mediaType', d.xl.mediaType || '—'],
-        ] : []),
+        ['details.language', d.xl ? `PCL XL ${d.xl.protocol}` : 'PCL 5'],
+        ...(d.xl ? [['details.mediaType', d.xl.mediaType || '—']] : []),
         ['details.bytes', `${d.start.toLocaleString()} – ${d.end.toLocaleString()}`],
         ['details.diagnostics', d.diagnostics],
       ]),
@@ -259,7 +257,7 @@ function fontKind(f) {
  * @returns {string} Name.
  */
 function languageName(lang) {
-  return { pcl5: 'PCL 5', pclxl: 'PCL XL', postscript: 'PostScript', pdf: 'PDF', unknown: t('details.unknownLanguage') }[lang] ?? lang;
+  return { pcl5: 'PCL 5', pclxl: 'PCL XL', mixed: t('details.mixedLanguage'), postscript: 'PostScript', pdf: 'PDF', unknown: t('details.unknownLanguage') }[lang] ?? lang;
 }
 
 /**

@@ -70,6 +70,8 @@ export class Job {
     this.decodeJpeg = info.decodeJpeg;
     /** @type {Map<number, Map<number, object|null>>} Decoded JPEG blocks per page (2 pages kept). */
     this.jpegCache = new Map();
+    /** @type {Set<number>} PCL XL pages whose drawing diagnostics are in the log. */
+    this.xlDrawn = new Set();
   }
 
   /**
@@ -190,7 +192,15 @@ export class Job {
       const jpeg = textOnly ? null : await this.#jpegBlocks(n, page, bytes);
       const resident = page.fonts.filter((name) => !ix.store.get('xlfont', name, page.end));
       if (resident.length) await loadSubstitutes(resident.map((name) => residentFont(name).file));
-      return interpretXlPage(bytes, page, { store: ix.store, deviceDpi: DEVICE_DPI, firstRow: Math.max(0, ix.commands.rowAt(page.start)), textOnly, jpeg });
+      // PCL 5 text in passthrough data may use any of the substitutes
+      if (page.passthrough) await loadSubstitutes(['sans', 'serif', 'mono'].flatMap((c) => [false, true].flatMap((b) => [false, true].map((i) => substituteFile(c, b, i)))));
+      const it = interpretXlPage(bytes, page, { store: ix.store, deviceDpi: DEVICE_DPI, firstRow: Math.max(0, ix.commands.rowAt(page.start)), rowAt: (at) => ix.commands.rowAt(at), textOnly, jpeg });
+      // problems only drawing finds (undefined streams and characters…) go to the log once per page
+      if (!this.xlDrawn.has(n)) {
+        this.xlDrawn.add(n);
+        for (const d of it.diagnostics) ix.diagnostics.add(d.code, d.message, { offset: d.offset, page: n, commandRow: ix.commands.rowAt(d.offset) });
+      }
+      return it;
     }
     // substitutes are loaded before drawing; the interpreter itself is synchronous
     if (ix.fontRequests?.size) await loadSubstitutes([...ix.fontRequests.values()].map((r) => r.file));

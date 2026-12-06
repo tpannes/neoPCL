@@ -159,6 +159,7 @@ export function pageFacts(job, p) {
   const snap = p.snapshot;
   return {
     number: n,
+    language: 'pcl5',
     size: size ? { code: size.code, name: size.name, widthMm: Math.round((size.width / U) * 25.4), heightMm: Math.round((size.length / U) * 25.4) } : null,
     orientation: ORIENTATIONS[p.orientation & 3],
     duplex: DUPLEX[p.duplex] ?? 'simplex',

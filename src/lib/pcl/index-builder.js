@@ -103,6 +103,7 @@ export async function buildIndex(source, o = {}) {
     },
   };
 
+  let afterXl = false;
   // PCL XL parts: rows, pages and session resources (research X3)
   const xl = new XlIndexer({
     commands, store, diagnostics, pages,
@@ -111,8 +112,10 @@ export async function buildIndex(source, o = {}) {
     pageDone: (page) => {
       pages.push(page);
       o.onPage?.(page);
-      // the next PCL 5 page (if any) starts after the PCL XL page
+      // the next PCL 5 page (if any) starts after the PCL XL page, at the first byte that is
+      // not PCL XL (the rest of the XL session would be read as PCL 5 text when drawing)
       startPage(page.end);
+      afterXl = true;
     },
   });
   result.xlStreams = xl.streams;
@@ -122,6 +125,10 @@ export async function buildIndex(source, o = {}) {
     if (t.kind === 'xlheader' || t.kind === 'xlop' || t.kind === 'xldata' || t.kind === 'xlunknown') {
       xl.token(t);
       return;
+    }
+    if (afterXl) {
+      afterXl = false;
+      current.start = t.offset;
     }
     if (t.kind === 'uel') xl.uel(t.offset);
     // HP-GL/2 data belongs to the block command that follows it

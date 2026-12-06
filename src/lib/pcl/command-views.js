@@ -103,8 +103,10 @@ export function buildOutline(c, pageCount) {
     const kind = c.kind[r];
     const page = c.page[r];
     const pjl = kind === KIND.pjl || kind === KIND.uel;
-    const xlRow = kind === KIND.xlheader || kind === KIND.xlop || kind === KIND.xldata;
-    const xlName = kind === KIND.xlop ? OPERATORS.get(c.registryId[r] - XL_ID_BASE)?.name : null;
+    // rows inside a stream definition belong to it; its operators open no blocks of their own
+    const inStream = (c.flags[r] & FLAG.inStream) !== 0;
+    const xlRow = kind === KIND.xlheader || kind === KIND.xlop || kind === KIND.xldata || inStream;
+    const xlName = kind === KIND.xlop && !inStream ? OPERATORS.get(c.registryId[r] - XL_ID_BASE)?.name : null;
     // PCL XL rows outside pages (session, font downloads between pages) form an `xlstream` block
     let type = pjl ? 'pjl' : page === 0 ? 'setup' : page > pageCount ? 'end' : 'page';
     if (xlName === 'BeginPage') xlInPage = true;
@@ -134,7 +136,10 @@ export function buildOutline(c, pageCount) {
     else if (reg === ID['%A'] && sub?.type === 'hpgl') block = 'hpgl';
     else if (reg !== 0xffff && GROUP_OF[reg] === 'softfont') block = 'font';
     else if (reg !== 0xffff && GROUP_OF[reg] === 'raster') block = 'raster';
-    if (block !== sub?.type || (block === 'font' && reg === ID['*cD'] && sub && sub.id !== value && sub.count > 0)) {
+    // each definition is a block of its own, even right after one of the same type (a font's
+    // characters stay with its header)
+    const starts = xlName && XL_BLOCK_START[xlName] && xlName !== 'BeginChar';
+    if (block !== sub?.type || starts || (block === 'font' && reg === ID['*cD'] && sub && sub.id !== value && sub.count > 0)) {
       close();
       if (block) sub = { type: block, level: 1, first: r, last: r, page, id: null, count: 0 };
     }

@@ -12,6 +12,7 @@ import { mediaSize, customSize, duplexOf } from './media.js';
 import { pageSize } from '../pcl/state.js';
 import { residentFont, parseFontHeader } from './fonts.js';
 import { substituteLabel } from '../fonts/substitutes.js';
+import { XlScanner } from './scanner.js';
 
 /** Operators whose embedded data the index keeps (fonts, characters, patterns, streams, passthrough). */
 const NEED_DATA = new Set([OP.get('ReadFontHeader'), OP.get('ReadChar'), OP.get('ReadRastPattern'), OP.get('ReadStream'), OP.get('PassThrough')]);
@@ -118,7 +119,7 @@ export class XlIndexer {
     const c = this.o.commands;
     const pg = this.#pageNumber();
     let flags = e.truncated ? FLAG.truncated : 0;
-    if (this.streamDef?.reading) flags |= FLAG.inStream;
+    if (this.streamDef?.reading && e.kind === 'xldata') flags |= FLAG.inStream;
     switch (e.kind) {
       case 'xlheader': {
         const v = e.binding ? e.protocolClass * 10 + e.revision : NaN;
@@ -131,9 +132,14 @@ export class XlIndexer {
         return row;
       }
       case 'xldata': {
-        const row = c.append(KIND.xldata, e.offset, e.length, XL_ID_BASE + e.tag, e.dataLength, pg, flags);
+        // the operators of a stream definition get rows of their own; the data row keeps the
+        // data length prefix only
+        const inner = e.tag === OP.get('ReadStream') && this.streamDef && e.data && e.dataOffset !== undefined;
+        const length = inner ? e.dataOffset - e.offset : e.length;
+        const row = c.append(KIND.xldata, e.offset, length, XL_ID_BASE + e.tag, e.dataLength, pg, flags);
         if (e.truncated) this.#report('truncated', `MissingData: the data after ${OPERATORS.get(e.tag)?.name ?? 'an operator'} ends early`, e.offset);
         this.#data(e);
+        if (inner) this.#streamRows(e.data, e.dataOffset, pg, false);
         this.#touch(e);
         return row;
       }
@@ -210,7 +216,9 @@ export class XlIndexer {
         }
         break;
       case 'SetFont':
-        if (a.FontName) {
+        // a PCL 5 font (XL30 §2.3) is drawn by the page's passthrough interpreter
+        if (a.PCLSelectFont && this.page) this.page.passthrough = true;
+        if (a.FontName && !a.PCLSelectFont) {
           const name = str(a.FontName);
           if (this.page) this.page.fontNames.add(name);
           if (!store.get('xlfont', name, at)) this.#resident(name, at, row);
@@ -245,16 +253,32 @@ export class XlIndexer {
         break;
       }
       case 'BeginStream':
-        this.streamDef = { name: str(a.StreamName), parts: [], at, row, reading: false };
+        this.streamDef = { name: str(a.StreamName), parts: [], at, row, reading: false, size: 0, blocks: [], rows: new Map(), fonts: new Set(), scanner: null, rest: null };
         break;
+      case 'ExecStream': {
+        // fonts selected inside the stream are used on this page
+        const def = store.get('xlstream', str(a.StreamName), at);
+        for (const name of def?.fonts ?? []) {
+          if (this.page) this.page.fontNames.add(name);
+          if (!store.get('xlfont', name, at)) this.#resident(name, at, row);
+        }
+        break;
+      }
       case 'ReadStream':
         if (this.streamDef) this.streamDef.reading = true;
         break;
       case 'EndStream':
         if (this.streamDef) {
-          store.define('xlstream', this.streamDef.name, { name: this.streamDef.name, data: concat(this.streamDef.parts), row: this.streamDef.row, littleEndian: this.stream?.littleEndian ?? true }, at);
+          const sd = this.streamDef;
+          if (sd.rest?.length) this.#streamRows(new Uint8Array(0), at, this.#pageNumber(), true);
+          store.define('xlstream', sd.name, {
+            name: sd.name, data: concat(sd.parts), row: sd.row, littleEndian: this.stream?.littleEndian ?? true, rows: sd.rows, fonts: [...sd.fonts],
+          }, at);
           this.streamDef = null;
         }
+        break;
+      case 'PassThrough':
+        if (this.page) this.page.passthrough = true;
         break;
       case 'RemoveStream': {
         const name = str(a.StreamName);
@@ -292,6 +316,80 @@ export class XlIndexer {
         break;
     }
     if (op.name !== 'ReadStream' && this.streamDef && op.name !== 'BeginStream') this.streamDef.reading = false;
+  }
+
+  /**
+   * Gives the operators inside a stream definition rows of their own (research X12; flagged
+   * `inStream`). Blocks of one stream are scanned as one byte sequence; a row's job offset is
+   * taken from the block it starts in. The rows are kept by their offset inside the stream so
+   * that ExecStream can trace its marks to them.
+   * @param {Uint8Array} data Block data.
+   * @param {number} fileOffset Job offset of the block data.
+   * @param {number} pg Page number for the rows.
+   * @param {boolean} final No more blocks follow.
+   * @returns {void}
+   */
+  #streamRows(data, fileOffset, pg, final) {
+    const sd = this.streamDef;
+    const c = this.o.commands;
+    if (data.length) sd.blocks.push({ rel: sd.size, file: fileOffset });
+    const start = sd.rest ? sd.size - sd.rest.length : sd.size;
+    sd.size += data.length;
+    const buf = sd.rest ? concat([sd.rest, data]) : data;
+    /**
+     * Job offset of a position in the stream.
+     * @param {number} rel Position.
+     * @returns {number} Offset.
+     */
+    const fileAt = (rel) => {
+      let b = sd.blocks[0];
+      for (const x of sd.blocks) if (x.rel <= rel) b = x;
+      return b ? b.file + rel - b.rel : fileOffset;
+    };
+    if (!sd.scanner) {
+      // a stored stream may begin with its own stream header (XL21 §4)
+      const header = data[0] === 0x28 || data[0] === 0x29 || data[0] === 0x27;
+      sd.scanner = new XlScanner((ev) => {
+        // rows found only at EndStream (a cut-off end) keep the row of their bytes
+        if (sd.final) {
+          sd.rows.set(ev.offset, sd.restRow ?? sd.row);
+          return;
+        }
+        // an operator split between two blocks starts where its last part does (rows stay in
+        // offset order)
+        const last = c.length - 1;
+        const at = Math.max(fileAt(ev.offset), last >= 0 ? c.offset[last] + c.size[last] : 0);
+        const length = Math.max(0, fileAt(ev.offset + ev.length - 1) + 1 - at);
+        const flags = FLAG.inStream | (ev.truncated ? FLAG.truncated : 0);
+        let row;
+        if (ev.kind === 'xlheader') row = c.append(KIND.xlheader, at, length, XL_ID_BASE, ev.binding ? ev.protocolClass * 10 + ev.revision : NaN, pg, flags);
+        else if (ev.kind === 'xldata') row = c.append(KIND.xldata, at, length, XL_ID_BASE + ev.tag, ev.dataLength, pg, flags);
+        else if (ev.kind === 'xlunknown') row = c.append(KIND.unknown, at, length, 0xffff, ev.reason === 'space' ? NaN : (ev.tag ?? NaN), pg, ev.reason === 'space' ? flags : flags | FLAG.malformed);
+        else {
+          row = c.append(KIND.xlop, at, length, XL_ID_BASE + ev.tag, ev.tag, pg, flags);
+          if (ev.tag === OP.get('SetFont')) {
+            const a = byName(ev.attrs, ev.tag);
+            if (a.FontName) sd.fonts.add(str(a.FontName));
+          }
+        }
+        sd.rows.set(ev.offset, row);
+      }, { header, littleEndian: this.stream?.littleEndian ?? true, keepData: true });
+    }
+    sd.final = final;
+    let i = 0;
+    while (i < buf.length) {
+      const r = sd.scanner.scan(buf, start, i, final);
+      if (r.exit || r.pos < 0 || r.pos <= i) break;
+      i = r.pos;
+    }
+    sd.rest = i < buf.length && !final ? buf.slice(i) : null;
+    if (sd.rest && data.length) {
+      // the bytes of an operator that goes on in the next block get a row in this block, so
+      // that the rows cover the job without gaps
+      const from = Math.max(fileAt(start + i), c.offset[c.length - 1] + c.size[c.length - 1]);
+      const to = fileOffset + data.length;
+      if (to > from) sd.restRow = c.append(KIND.unknown, from, to - from, 0xffff, NaN, pg, FLAG.inStream | FLAG.combined);
+    }
   }
 
   /**

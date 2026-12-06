@@ -32,9 +32,10 @@ import { substituteFont } from '../fonts/substitutes.js';
 import { substituteLabel } from '../fonts/substitutes.js';
 import { outlinePolygons } from '../fonts/truetype.js';
 import { unicodeTable } from '../fonts/symbol-sets.js';
+import { Passthrough } from './passthrough.js';
 
 /** Deepest ExecStream nesting (XL20 §5.11 leaves it to the device; neoPCL stops here). */
-const MAX_STREAM_DEPTH = 16;
+const MAX_STREAM_DEPTH = 32;
 /** Parsed downloaded fonts, per stored font definition. */
 const FONTS = new WeakMap();
 /** Parsed downloaded characters, per stored character definition. */
@@ -46,7 +47,7 @@ const PATTERN_COLORS = new WeakMap();
 /** Operators that read point data from the data source when their points are not attributes. */
 const POINT_DATA = new Set(['LinePath', 'LineRelPath', 'BezierPath', 'BezierRelPath']);
 /** Operators whose embedded data block is read by this pass. */
-const READS_DATA = new Set([...POINT_DATA, 'ReadImage', 'ScanLineRel']);
+const READS_DATA = new Set([...POINT_DATA, 'ReadImage', 'ScanLineRel', 'PassThrough']);
 
 /**
  * True if an attribute value was sent as real32 (colors are then 0–1 instead of 0–255).
@@ -83,6 +84,8 @@ export class XlInterpreter {
     this.reported = new Set();
     this.row = 0;
     this.callRow = -1;
+    /** @type {string[]} Names of the streams being executed (recursion check). */
+    this.streams = [];
     this.depth = 0;
     this.pending = null;
     this.image = null;
@@ -116,11 +119,14 @@ export class XlInterpreter {
    * Runs the rows of the page.
    * @param {import('./scanner.js').XlEvent[]} events Scanner rows of the page.
    * @param {number} firstRow Command row of the first event.
+   * @param {(offset: number) => number} [rowAt] Command row at an offset; needed when the page
+   *   defines a stream, whose operators have rows of their own between the page's rows.
    * @returns {void}
    */
-  run(events, firstRow) {
+  run(events, firstRow, rowAt) {
     let row = firstRow;
     for (const e of events) {
+      if (rowAt) row = rowAt(e.offset);
       this.row = this.depth ? this.callRow : row;
       this.event(e);
       row++;
@@ -176,6 +182,7 @@ export class XlInterpreter {
     switch (p.op) {
       case 'ReadImage': this.#readImage(p.a, data, e); break;
       case 'ScanLineRel': this.#scanLines(p.a, data); break;
+      case 'PassThrough': this.#passThrough(data, e?.dataOffset ?? p.at); break;
       default: this.#pointData(p.op, p.a, data); break;
     }
     this.row = keep;
@@ -384,6 +391,8 @@ export class XlInterpreter {
           name: a.FontName ? str(a.FontName) : gs.font?.name ?? '',
           size: num(a.CharSize, gs.font?.size ?? 0),
           symbolSet: a.SymbolSet !== undefined ? num(a.SymbolSet, 0) : gs.font?.symbolSet ?? 0,
+          // a PCL 5 font selection (XL30 §2.3) replaces the name
+          pcl: a.PCLSelectFont ? Uint8Array.from(a.PCLSelectFont) : null,
         };
         break;
       case 'SetCharAngle':
@@ -805,6 +814,10 @@ export class XlInterpreter {
       this.report('xlSequence', 'NoCurrentFont: Text without SetFont', at);
       return;
     }
+    if (gs.font.pcl) {
+      this.#pclText(codes, a, at, toPath);
+      return;
+    }
     const font = this.#font(gs.font.name, at);
     if (!font) return;
     const xs = a.XSpacingData ? Array.from(a.XSpacingData) : null;
@@ -888,6 +901,36 @@ export class XlInterpreter {
   }
 
   /**
+   * Text in a PCL 5 font selected with PCLSelectFont (XL30 §2.3): the PCL 5 interpreter of the
+   * page's passthrough draws each character at the PCL XL cursor, so the font is shared with
+   * later PassThrough data. Characters advance by XSpacingData/YSpacingData when given, else as
+   * PCL 5 moves its cursor. TextPath cannot take PCL 5 glyphs into the path; the text is drawn.
+   * @param {number[]} codes Character codes.
+   * @param {Record<string, *>} a Attributes.
+   * @param {number} at Offset.
+   * @param {boolean} toPath TextPath.
+   * @returns {void}
+   */
+  #pclText(codes, a, at, toPath) {
+    const gs = this.gs;
+    if (toPath) this.report('xlFeatureIgnored', 'TextPath with a PCL 5 font draws the text instead of adding it to the path', at);
+    if (gs.brush.kind === 'null' || this.o.textOnly) return;
+    const xs = a.XSpacingData ? Array.from(a.XSpacingData) : null;
+    const ys = a.YSpacingData ? Array.from(a.YSpacingData) : null;
+    this.passthrough ??= new Passthrough({ store: this.store, page: this.page, deviceDpi: this.dpi, textOnly: this.o.textOnly });
+    const r = this.passthrough.text(gs.font.pcl, codes, gs.cur ?? null, (i, p, pcl) => {
+      if (!xs && !ys) return pcl;
+      const v = applyVector(gs.ctm, xs?.[i] ?? 0, ys?.[i] ?? 0);
+      return [p[0] + v[0], p[1] + v[1]];
+    }, at, this.row);
+    for (const m of r.marks) {
+      if (this.depth) m.callRow = this.callRow;
+      this.marks.push(m);
+    }
+    gs.cur = r.cursor;
+  }
+
+  /**
    * Records a printed character for text search (US6 maps codes to Unicode).
    * @param {{name: string, kind: string}} font Font.
    * @param {number} code Character code.
@@ -904,6 +947,22 @@ export class XlInterpreter {
   }
 
   /**
+   * PassThrough (XL30 §2.2): draws the PCL 5 data on this page (research X12). The PCL 5 marks
+   * are traced to the PassThrough operator.
+   * @param {Uint8Array} data PCL 5 bytes.
+   * @param {number} offset Job offset of the bytes.
+   * @returns {void}
+   */
+  #passThrough(data, offset) {
+    if (!data.length) return;
+    this.passthrough ??= new Passthrough({ store: this.store, page: this.page, deviceDpi: this.dpi, textOnly: this.o.textOnly });
+    for (const m of this.passthrough.run(data, offset, this.row, this.gs.cur ?? null)) {
+      if (this.depth) m.callRow = this.callRow;
+      this.marks.push(m);
+    }
+  }
+
+  /**
    * ExecStream (XL20 §5.11): runs a stored stream's operators in place. The marks drawn by the
    * stream are traced to the ExecStream row.
    * @param {string} name Stream name.
@@ -916,6 +975,10 @@ export class XlInterpreter {
       this.report('xlAttribute', `StreamUndefined: ${name}`, at);
       return;
     }
+    if (this.streams.includes(name)) {
+      this.report('streamRecursion', `StreamNestingFull: stream ${name} executes itself`, at);
+      return;
+    }
     if (this.depth >= MAX_STREAM_DEPTH) {
       this.report('streamRecursion', `ExecStream nests deeper than ${MAX_STREAM_DEPTH} streams (${name})`, at);
       return;
@@ -925,12 +988,16 @@ export class XlInterpreter {
     const keep = [this.callRow, this.row];
     if (!this.depth) this.callRow = this.row;
     this.depth++;
+    this.streams.push(name);
     this.flush();
     for (const e of events) {
-      this.row = this.callRow;
-      this.event(e);
+      // marks point to the operator inside the stream (its row from the index) and to the call;
+      // resources are looked up as they are when the stream is executed
+      this.row = s.rows?.get(e.offset) ?? this.callRow;
+      this.event({ ...e, offset: at });
     }
     this.flush();
+    this.streams.pop();
     this.depth--;
     [this.callRow, this.row] = keep;
   }
@@ -1000,13 +1067,13 @@ function intersectBox(b, clip, region) {
  * Interprets one PCL XL page.
  * @param {Uint8Array} bytes The page's bytes (BeginPage … EndPage).
  * @param {object} page Page entry.
- * @param {{store: object, deviceDpi: number, firstRow: number, textOnly?: boolean, jpeg?: Map<number, object>}} o
+ * @param {{store: object, deviceDpi: number, firstRow: number, rowAt?: (offset: number) => number, textOnly?: boolean, jpeg?: Map<number, object>}} o
  *   Options.
  * @returns {XlInterpreter} Interpreter after the page (marks, chars, diagnostics).
  */
 export function interpretXlPage(bytes, page, o) {
   const it = new XlInterpreter({ store: o.store, page, deviceDpi: o.deviceDpi, textOnly: o.textOnly, jpeg: o.jpeg });
-  it.run(scanAll(bytes, page.start, { littleEndian: page.xl?.littleEndian ?? true }), o.firstRow);
+  it.run(scanAll(bytes, page.start, { littleEndian: page.xl?.littleEndian ?? true }), o.firstRow, o.rowAt);
   return it;
 }
 

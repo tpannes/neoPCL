@@ -225,6 +225,7 @@
     "details.fontSizes": "Grootten",
     "details.rejected": "Dit bestand is in {language}. neoPCL toont alleen PCL 5- en PCL XL-taken, dus het heeft hier geen pagina’s.",
     "details.unknownLanguage": "een onbekende indeling (geen PCL)",
+    "details.mixedLanguage": "PCL 5 en PCL XL",
     "log.allHidden": "Alle problemen zijn door het filter verborgen.",
     "log.openCommand": "De opdracht in de inspector openen",
     "log.more": "Nog {count} niet getoond.",
