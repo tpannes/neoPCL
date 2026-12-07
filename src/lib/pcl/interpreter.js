@@ -31,6 +31,7 @@ import { substituteFile, substituteFont, substituteLabel, isBold, isItalic } fro
 import { decodeCid, componentsToRGB, paletteColor } from '../color/color.js';
 import { shadingPercent, crossHatch, decodeUserPattern, density } from '../color/patterns.js';
 import { decodeRow, decodeAdaptive } from '../raster/decoders.js';
+import { decodeCrd, crdAtResolution, crdStripRows, crdPlaneBytes } from '../raster/crd.js';
 
 /** Deepest macro nesting the reference allows (IG 18.7 rule 2: two levels, three active macros). */
 const MAX_MACRO_DEPTH = 2;
@@ -244,6 +245,9 @@ export class Interpreter {
       Object.assign(this.defaults, user, { user });
     } else if (c.command === 'ENTER' && !this.marked) {
       this.#reset(t.offset, false);
+    }
+    if (c.command === 'ENTER' && t.language === 'PCL3GUI') {
+      this.report('pclDialect', 'PCL3GUI is read as PCL 5; inkjet-only commands may be ignored', t.offset, { key: 'PCL3GUI', params: { language: t.language } });
     }
   }
 
@@ -643,7 +647,12 @@ export class Interpreter {
       case '&fY': s.macroId = iv; break;
       case '&fX': this.#macroControl(iv, t); break;
       // ---- raster (IG 13)
-      case '*tR': if (v > 0) s.rasterRes = v; break;
+      case '*tR':
+        if (v > 0) {
+          s.rasterRes = v;
+          if (s.crd) s.crd = crdAtResolution(s.crd, v);
+        }
+        break;
       case '*rS': s.rasterSrcW = Math.max(0, iv); break;
       case '*rT': s.rasterSrcH = Math.max(0, iv); break;
       case '*rF': s.rasterPresentation = iv === 3 ? 3 : 0; break;
@@ -678,10 +687,14 @@ export class Interpreter {
       case '*cQ': this.#patternControl(iv, t.offset); break;
       // ---- color (IG 14)
       case '*rU':
-        if (iv === 1 || iv === 3 || iv === -3) resetPalette(s, iv);
+        if (iv === 1 || iv === 3 || iv === -3 || iv === -4) {
+          resetPalette(s, iv);
+          s.crd = null; // Simple Color overrides a CRD configuration (IG 15-2)
+        }
         else this.report('unsupportedValue', `Simple color mode ${iv} is not defined`, t.offset, { key: `rU${iv}` });
         break;
       case '*vW': this.#configureImageData(t); break;
+      case '*gW': this.#configureRasterData(t); break;
       case '*vA': s.colorComponents[0] = v; break;
       case '*vB': s.colorComponents[1] = v; break;
       case '*vC': s.colorComponents[2] = v; break;
@@ -1320,6 +1333,37 @@ export class Interpreter {
     }
     this.s.palette = palette;
     this.s.fgRGB = [0, 0, 0];
+    this.s.crd = null; // CID overrides a CRD configuration (IG 15-2)
+  }
+
+  /**
+   * Configure Raster Data (IG 15, `Esc*g#W`). Format 2 (direct planar) is drawn; other formats
+   * are reported and ignored. `Esc*g0W` ends a CRD configuration (75 ppi monochrome).
+   * @param {import('./tokenizer.js').Token} t Token with CRD data.
+   * @returns {void}
+   */
+  #configureRasterData(t) {
+    const s = this.s;
+    if (t.value === 0) {
+      s.crd = null;
+      s.rasterRes = 75;
+      return;
+    }
+    if (!t.data) {
+      this.report('truncated', 'Configure Raster Data is cut off', t.offset);
+      return;
+    }
+    const { crd, error, format } = decodeCrd(t.data);
+    if (format !== undefined) {
+      this.report('unsupportedValue', `Configure Raster Data format ${format} is not supported`, t.offset, { key: `crd${format}`, params: { value: format } });
+      return;
+    }
+    if (!crd) {
+      this.report('invalidData', `Invalid Configure Raster Data: ${error}`, t.offset, { key: `crd:${error}` });
+      return;
+    }
+    s.crd = crd;
+    s.rasterRes = crd.minH;
   }
 
   // ---------------------------------------------------------------- raster graphics
@@ -1370,12 +1414,39 @@ export class Interpreter {
         kind = 'rgb';
       }
     }
+    if (s.crd) {
+      this.#openCrdRaster(scaled, at, width);
+      return;
+    }
     const rowBytes = encodingRowBytes(p.encoding, width, bits);
     this.raster = {
       x: s.rasterLeft, y: s.y, dot, width, rows: 0, maxRows: s.rasterSrcH || Infinity,
       planes, bits, kind, rowBytes, plane: 0, method: s.rasterCompression,
       seeds: Array.from({ length: planes }, () => new Uint8Array(rowBytes)),
       data: [], palette: p.colors.map((c) => c.slice()), encoding: p.encoding, pal: p,
+      q: s.rasterPresentation === 3 ? 0 : this.#quarterTurns(), scaled, start: at, row: this.row,
+      destW: scaled ? s.rasterDestW : 0, destH: scaled ? s.rasterDestH : 0,
+    };
+  }
+
+  /**
+   * Opens a raster image for a CRD format 2 configuration: RGB rows at the highest resolution,
+   * one seed row per plane slot of a strip (raster/crd.js).
+   * @param {boolean} scaled Raster scaling requested.
+   * @param {number} at Offset.
+   * @param {number} width Width in pixels of the lowest horizontal resolution.
+   * @returns {void}
+   */
+  #openCrdRaster(scaled, at, width) {
+    const s = this.s;
+    const c = s.crd;
+    const strip = c.maxV / c.minV;
+    this.raster = {
+      x: s.rasterLeft, y: s.y, dot: U / c.maxV, dotX: U / c.maxH, width: (width * c.maxH) / c.minH, rows: 0,
+      maxRows: s.rasterSrcH ? s.rasterSrcH * strip : Infinity, strip, crd: c, srcWidth: width,
+      planes: c.slots.length, bits: 1, kind: 'rgb', plane: 0, method: s.rasterCompression,
+      seeds: c.slots.map((sl) => new Uint8Array(crdPlaneBytes(c, sl.comp, width))),
+      data: [], palette: s.palette.colors.map((x) => x.slice()), encoding: 3, pal: s.palette,
       q: s.rasterPresentation === 3 ? 0 : this.#quarterTurns(), scaled, start: at, row: this.row,
       destW: scaled ? s.rasterDestW : 0, destH: scaled ? s.rasterDestH : 0,
     };
@@ -1410,8 +1481,8 @@ export class Interpreter {
       o += stride;
     }
     const [ax, ay] = this.toDevice(r.x, r.y);
-    let fx = (r.dot * this.k);
-    let fy = fx;
+    let fx = ((r.dotX ?? r.dot) * this.k);
+    let fy = r.dot * this.k;
     if (r.scaled && (r.destW || r.destH)) {
       fx = r.destW ? (r.destW * this.k) / r.width : r.destH ? (r.destH * this.k) / r.rows : fx;
       fy = r.destH ? (r.destH * this.k) / r.rows : fx;
@@ -1433,11 +1504,14 @@ export class Interpreter {
     const r = this.raster;
     for (const seed of r.seeds) seed.fill(0);
     if (n <= 0) return;
-    for (let i = 0; i < n && r.rows < r.maxRows; i++) {
+    // with CRD the offset counts strips (rows of the lowest vertical resolution)
+    const rows = n * (r.strip ?? 1);
+    r.plane = 0;
+    for (let i = 0; i < rows && r.rows < r.maxRows; i++) {
       if (!this.indexing) r.data.push(null);
       r.rows++;
     }
-    this.s.y += n * r.dot;
+    this.s.y += rows * r.dot;
   }
 
   /**
@@ -1456,6 +1530,10 @@ export class Interpreter {
       this.report('unsupportedCompression', `Raster compression method ${method} is not defined`, t.offset, { key: `m${method}`, params: { method } });
     }
     this.marked = true;
+    if (r.crd) {
+      this.#crdData(r, t, lastPlane);
+      return;
+    }
     if (this.indexing || this.textOnly) {
       if (lastPlane && method !== 5) {
         r.rows++;
@@ -1478,6 +1556,30 @@ export class Interpreter {
     }
     this.#emitRow(r, r.seeds);
     r.plane = 0;
+  }
+
+  /**
+   * One plane row of CRD raster data: decoded into the next slot of the strip; `Esc*b#W` ends
+   * the strip, whose slots not sent are zero-filled (IG 15-2).
+   * @param {object} r Raster image.
+   * @param {import('./tokenizer.js').Token} t Token.
+   * @param {boolean} lastPlane True for `W`.
+   * @returns {void}
+   */
+  #crdData(r, t, lastPlane) {
+    const draw = !this.indexing && !this.textOnly;
+    if (draw && r.plane < r.planes) decodeRow(r.method, t.data ?? new Uint8Array(0), r.seeds[r.plane]);
+    r.plane++;
+    if (!lastPlane) return;
+    if (draw) for (let i = r.plane; i < r.planes; i++) r.seeds[i].fill(0);
+    r.plane = 0;
+    const rows = draw ? crdStripRows(r.crd, r.seeds, r.width) : null;
+    for (let j = 0; j < r.strip; j++) {
+      this.s.y += r.dot;
+      if (r.rows >= r.maxRows) continue;
+      r.rows++;
+      if (draw) r.data.push(rows[j]);
+    }
   }
 
   /**

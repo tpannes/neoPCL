@@ -318,6 +318,7 @@
     "diag.unsupportedValue": "Waarde niet ondersteund",
     "diag.unsupportedCompression": "Compressie niet ondersteund",
     "diag.pjlUnknown": "Onbekende PJL-opdracht",
+    "diag.pclDialect": "PCL-dialect gelezen als PCL 5",
     "diag.pjlVariable": "PJL-variabele niet geldig met deze modifier",
     "diag.unknownXlTag": "Onbekende PCL XL-tag",
     "diag.xlAttribute": "PCL XL-kenmerkfout",

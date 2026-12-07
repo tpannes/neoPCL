@@ -28,11 +28,12 @@
 
 import { lookupParam, lookupTwoChar, CONTROL_KEYS, BY_KEY } from './registry/index.js';
 import { XlScanner } from '../pclxl/scanner.js';
+import { PCL5_LANGUAGES } from '../detect.js';
 
 const ESC = 0x1b;
 
 /** Data kinds whose bytes the library reads; these blocks are kept whole in one buffer. */
-const NEEDED_DATA = new Set(['fontHeader', 'charDescriptor', 'symbolSet', 'cid', 'pattern', 'text', 'eet']);
+const NEEDED_DATA = new Set(['fontHeader', 'charDescriptor', 'symbolSet', 'cid', 'crd', 'pattern', 'text', 'eet']);
 /** Largest needed data block that is collected across slices (bigger ones are skipped). */
 const MAX_NEEDED = 1 << 20;
 /** Control bytes that always act as control codes (never printed as text). */
@@ -318,7 +319,7 @@ export class Tokenizer {
     this.#emit({ kind: 'pjl', offset: base + i, length: end - i, text, entry: null, language: m ? m[1].toUpperCase() : undefined });
     if (m) {
       const lang = m[1].toUpperCase();
-      if (lang === 'PCL' || lang === 'PCL5' || lang === 'PCL5C' || lang === 'PCL5E') {
+      if (PCL5_LANGUAGES.has(lang)) {
         this.mode = 'pcl';
       } else if (lang === 'PCLXL') {
         this.#enterXl();

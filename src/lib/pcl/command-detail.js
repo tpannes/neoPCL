@@ -11,6 +11,7 @@ import { FLAG } from './command-index.js';
 import { decodeFontHeader, HEADER_FORMATS, symbolSetName } from '../fonts/soft-font.js';
 import { readSegments, readTrueTypeChar } from '../fonts/truetype.js';
 import { decodeCid, COLOR_SPACES, ENCODINGS } from '../color/color.js';
+import { decodeCrd } from '../raster/crd.js';
 import { decodeUserPattern } from '../color/patterns.js';
 
 const ID = Object.fromEntries(['*cD', '*cE', '&fY', '&fX', '*bM', '*rA', '*rC', '*rB', '*bW', '*bV', '*vA', '*vB', '*vC', '*rS', '*cG']
@@ -244,6 +245,14 @@ function decodeData(kind, data, c, row, store, out, f, link) {
       f('White reference', palette.white.join(', '));
       f('Black reference', palette.black.join(', '));
     }
+  } else if (kind === 'crd') {
+    // Configure Raster Data (IG 15): format 2 is decoded; other formats are named only
+    if (data.length < 1) return;
+    const { crd, error, format } = decodeCrd(data);
+    f('Format', `${data[0]}${format !== undefined ? ' (not supported: ignored)' : ''}`);
+    if (error) f('Problem', error);
+    if (!crd) return;
+    for (const k of crd.comps) f(`Component ${k.name}`, `${k.h} × ${k.v} ppi, ${k.levels} levels`);
   } else if (kind === 'pattern') {
     const pr = findBack(c, row, ID['*cG']);
     if (pr >= 0) {

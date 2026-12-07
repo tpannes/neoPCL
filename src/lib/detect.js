@@ -9,6 +9,13 @@
 const ESC = 0x1b;
 
 /**
+ * `ENTER LANGUAGE` names read by the PCL 5 interpreter. PCL3GUI (the PCL 3 dialect of HP inkjet
+ * drivers, e.g. CUPS rastertopclx) is a PCL 5 subset with raster extensions; it is read as PCL 5
+ * and reported with `pclDialect`.
+ */
+export const PCL5_LANGUAGES = new Set(['PCL', 'PCL5', 'PCL5C', 'PCL5E', 'PCL3GUI']);
+
+/**
  * Looks at the start of a file.
  * @param {Uint8Array} head The first bytes (4 KB are enough).
  * @returns {{language: string, reason: string, viaPjl?: boolean}} Result: 'pcl5', 'pclxl',
@@ -25,7 +32,7 @@ export function detectLanguage(head) {
   // PJL: the first ENTER LANGUAGE of the PJL header (PJL Technical Reference, chapter 4)
   const enter = pjlEnterLanguage(text);
   if (enter) {
-    if (enter === 'PCL' || enter === 'PCL5' || enter === 'PCL5C' || enter === 'PCL5E') {
+    if (PCL5_LANGUAGES.has(enter)) {
       return { language: 'pcl5', reason: `@PJL ENTER LANGUAGE=${enter}` };
     }
     if (enter === 'PCLXL') return { language: 'pclxl', reason: '@PJL ENTER LANGUAGE=PCLXL' };

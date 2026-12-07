@@ -176,7 +176,7 @@ const TABLE = [
   ['*bX', 'Raster X Offset', 'obsolete', 'IG 20-14'],
 
   // Color (IG chapters 14 and 15)
-  ['*rU', 'Simple Color', 'color', 'IG 14-13', { values: { '-3': 'CMY palette', 1: 'Black and white', 3: 'RGB palette' } }],
+  ['*rU', 'Simple Color', 'color', 'IG 14-13', { values: { '-4': 'KCMY palette', '-3': 'CMY palette', 1: 'Black and white', 3: 'RGB palette' } }],
   ['*vW', 'Configure Image Data (CID)', 'color', 'IG 14-15', { dataKind: 'cid' }],
   ['*vA', 'Color Component 1', 'color', 'IG 14-36'],
   ['*vB', 'Color Component 2', 'color', 'IG 14-36'],
@@ -197,7 +197,7 @@ const TABLE = [
   ['&bM', 'Monochrome Print Mode', 'color', 'C5TRM 4-18', { values: { 0: 'Print in mixed render algorithm mode', 1: 'Print using gray-scale equivalent' } }],
   ['&bF', 'Finish Mode', 'job', 'CG 2-117', { values: { 0: 'Matte finish', 1: 'Glossy finish' } }],
   ['*dW', 'Palette Configuration', 'color', 'PCLParaphernalia (PCLComplexSeqs.cs)', { dataKind: 'binary', source: 'external' }],
-  ['*gW', 'Configure Raster Data', 'color', 'IG 15-2', { dataKind: 'binary' }],
+  ['*gW', 'Configure Raster Data', 'color', 'IG 15-2', { dataKind: 'crd' }],
 
   // Print model and area fill (IG chapter 16)
   ['*lO', 'Logical Operation (ROP3)', 'printmodel', 'IG 16-5'],

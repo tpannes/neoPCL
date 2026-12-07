@@ -318,6 +318,7 @@
     "diag.unsupportedValue": "不支持的值",
     "diag.unsupportedCompression": "不支持的压缩",
     "diag.pjlUnknown": "未知的 PJL 命令",
+    "diag.pclDialect": "PCL 方言按 PCL 5 读取",
     "diag.pjlVariable": "此修饰符下无效的 PJL 变量",
     "diag.unknownXlTag": "未知的 PCL XL 标记",
     "diag.xlAttribute": "PCL XL 属性错误",

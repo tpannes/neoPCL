@@ -133,6 +133,7 @@ export function createState(defaults = {}) {
     rasterRes: 75,
     rasterPresentation: 0,
     rasterSrcW: 0, rasterSrcH: 0,
+    crd: null, // Configure Raster Data format 2 (IG 15), see raster/crd.js
     rasterCompression: 0,
     rasterDestW: 0, rasterDestH: 0, rasterScaling: false,
     rasterLeft: 0, // graphics left margin (U), set at start raster
@@ -271,22 +272,27 @@ export function homeCursor(s) {
  * Sets the palette for a simple color space (IG 14-8, `Esc*r#U`) or the default black and white
  * palette.
  * @param {object} s State.
- * @param {number} mode 1 = black and white (K), 3 = RGB (8 colors), −3 = CMY (8 colors).
+ * @param {number} mode 1 = black and white (K), 3 = RGB (8 colors), −3 = CMY (8 colors), −4 = KCMY
+ *   (16 colors: plane 1 is the black pen, planes 2 to 4 the CMY pens, IG 14-14).
  * @returns {void}
  */
 export function resetPalette(s, mode) {
   let colors;
+  const cmy = [[255, 255, 255], [0, 255, 255], [255, 0, 255], [0, 0, 255], [255, 255, 0], [0, 255, 0], [255, 0, 0], [0, 0, 0]];
   if (mode === 3) {
     colors = [[0, 0, 0], [255, 0, 0], [0, 255, 0], [255, 255, 0], [0, 0, 255], [255, 0, 255], [0, 255, 255], [255, 255, 255]];
   } else if (mode === -3) {
-    colors = [[255, 255, 255], [0, 255, 255], [255, 0, 255], [0, 0, 255], [255, 255, 0], [0, 255, 0], [255, 0, 0], [0, 0, 0]];
+    colors = cmy;
+  } else if (mode === -4) {
+    // index bit 0 is the black pen, bits 1 to 3 the CMY index; black covers any color pen
+    colors = Array.from({ length: 16 }, (_, i) => (i & 1 ? [0, 0, 0] : cmy[i >> 1].slice()));
   } else {
     colors = [[255, 255, 255], [0, 0, 0]];
   }
   s.palette = {
     mode,
-    space: mode === 1 ? 'K' : mode === 3 ? 'RGB' : mode === -3 ? 'CMY' : 'RGB',
-    bitsPerIndex: mode === 1 ? 1 : 3,
+    space: mode === 1 ? 'K' : mode === 3 ? 'RGB' : mode < 0 ? 'CMY' : 'RGB',
+    bitsPerIndex: mode === 1 ? 1 : mode === -4 ? 4 : 3,
     encoding: 0, // 0 indexed by plane, 1 indexed by pixel, 2 direct by plane, 3 direct by pixel
     bitsPerPrimary: [8, 8, 8],
     white: [255, 255, 255], black: [0, 0, 0],
@@ -295,7 +301,7 @@ export function resetPalette(s, mode) {
   };
   s.fg = 0;
   s.fgRGB = mode === 1 ? [0, 0, 0] : colors[0].slice();
-  if (mode === -3 || mode === 1) s.fgRGB = [0, 0, 0];
+  if (mode < 0 || mode === 1) s.fgRGB = [0, 0, 0];
 }
 
 /**
