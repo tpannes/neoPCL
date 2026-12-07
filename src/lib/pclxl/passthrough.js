@@ -47,6 +47,10 @@ export class Passthrough {
     this.endOffset = 0;
     /** @type {{from: number, to: number}[]} Where the bytes fed jump to a later block. */
     this.gaps = [];
+    /** Current token: its start and end as the tokenizer counts them, and its job offset. */
+    this.tokenAt = 0;
+    this.tokenEnd = 0;
+    this.tokenJob = 0;
     /** @type {{at: number, to: number}[]} Block boundaries inside `rest`. */
     this.restGaps = [];
     this.row = -1;
@@ -63,8 +67,8 @@ export class Passthrough {
         this.interp.page++; // the data that follows is on the next page (diagnostics)
       },
       // macro definitions in the PCL data (IG 18-2): the index stores their bodies
-      onMacroStart: (offset) => { this.capture = { from: this.#bufferOffset(offset), parts: [] }; },
-      onMacroEnd: (offset) => this.#endCapture(this.#bufferOffset(offset)),
+      onMacroStart: (offset) => { this.capture = { from: this.#tokenOffset(offset), parts: [] }; },
+      onMacroEnd: (offset) => this.#endCapture(this.#tokenOffset(offset)),
     } : {};
     this.interp = new Interpreter({
       mode: o.index ? 'index' : 'render', store: o.store, diagnostics: o.diagnostics, deviceDpi: o.deviceDpi, textOnly: o.textOnly, hooks,
@@ -230,8 +234,12 @@ export class Passthrough {
     // snippet leaves them out (XL30 §2.2.1.2)
     const onToken = (t) => {
       if (t.kind === 'uel' || t.kind === 'pjl') return;
-      // offsets in the joined bytes of two blocks become job offsets
+      // offsets in the joined bytes of two blocks become job offsets; the token's own offsets
+      // are kept to find positions in the bytes (a macro body starts after its header)
+      this.tokenAt = t.offset;
+      this.tokenEnd = t.offset + t.length;
       t.offset = this.#jobOffset(t.offset);
+      this.tokenJob = t.offset;
       if (t.dataOffset !== undefined) t.dataOffset = this.#jobOffset(t.dataOffset);
       if (this.wholeJob) {
         it.token(t, this.row);
@@ -320,6 +328,18 @@ export class Passthrough {
     let r = at;
     for (const g of this.gaps) if (at >= g.to) r = at - g.to + g.from;
     return r;
+  }
+
+  /**
+   * Offset as the tokenizer counts it of an offset the interpreter gives for the current token:
+   * its start, or its start plus its length (which may cross a block boundary).
+   * @param {number} at Offset from the interpreter.
+   * @returns {number} Offset in the bytes being fed, counted from `base`.
+   */
+  #tokenOffset(at) {
+    if (at === this.tokenJob) return this.tokenAt;
+    if (at === this.tokenJob + (this.tokenEnd - this.tokenAt)) return this.tokenEnd;
+    return this.#bufferOffset(at);
   }
 
   /**

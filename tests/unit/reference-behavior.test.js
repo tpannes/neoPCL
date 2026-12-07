@@ -525,6 +525,65 @@ test('marksOf finds marks beyond the first 64 pages a command may draw on', asyn
   assert.equal((await j.commandDetail(hit.commandRow)).drawsOn, 65);
 });
 
+test('PCL data split anywhere over PassThrough blocks gives the same page (XL30 §2.2)', async () => {
+  const motifs = [
+    `${E}&p3Xabc`, `${R}${E}*p+100X${R}`, def(1, R), def(1, `${E}&p2Xhi`), def(1, `${R}\f${R}`),
+    `${E}*r8S${E}*r1T${E}*r1A${E}*b1W\xff`,
+  ];
+  const view = async (parts, before) => {
+    const j = await open(xlSession((w) => {
+      w.beginPage({ size: 'eLetterPaper' });
+      if (before) w.source('brush', 0).source('pen', null).rect([50, 50, 100, 100]);
+      w.attr('Point', 'sint16_xy', [400, 400]).op('SetCursor');
+      for (const p of parts) w.op('PassThrough').data(p);
+      w.endPage();
+    }));
+    const out = [j.pages().map((p) => p.pageSize), j.diagnostics().map((d) => d.code)];
+    for (const p of j.pages()) out.push(await marks(j).then((m) => m[p.number - 1]), (await j.pageText(p.number)).text);
+    return JSON.stringify(out);
+  };
+  for (const m of motifs) {
+    for (const before of [false, true]) {
+      const whole = await view([m], before);
+      for (let cut = 1; cut < m.length; cut++) assert.equal(await view([m.slice(0, cut), m.slice(cut)], before), whole, `${JSON.stringify(m)} cut ${cut}`);
+      assert.equal(await view([...m], before), whole, `${JSON.stringify(m)} byte by byte`);
+    }
+  }
+});
+
+test('SetDefaultGS leaves no current path (XL30 "Default Graphics State")', async () => {
+  const j = await open(xlSession((w) => {
+    w.beginPage({ size: 'eLetterPaper' });
+    w.op('NewPath').attr('BoundingBox', 'uint16_box', [500, 500, 700, 700]).op('RectanglePath');
+    w.op('SetDefaultGS').op('PaintPath');
+    w.endPage();
+  }));
+  assert.deepEqual(await marks(j), [[]]);
+});
+
+test('PaintPath on an empty path does not end whole-job passthrough (XL20 §7.2)', async () => {
+  const j = await open(xlSession((w) => {
+    w.beginPage({ size: 'eLetterPaper' });
+    w.op('NewPath').op('PaintPath');
+    w.op('PassThrough').data(`${E}&l26A${R}`);
+    w.endPage();
+  }));
+  assert.deepEqual(j.pages().map((p) => p.pageSize), [26]);
+});
+
+test('details of a PCL XL state operator do not search the pages for marks', async () => {
+  const j = await open(xlSession((w) => {
+    w.beginPage({ size: 'eLetterPaper' });
+    w.attr('Point', 'sint16_xy', [400, 400]).op('SetCursor');
+    w.op('PassThrough').data('\f'.repeat(300) + R);
+    w.endPage();
+  }));
+  const row = j.findCommands({ name: 'SetCursor' }).rows[0];
+  const t = performance.now();
+  assert.equal((await j.commandDetail(row)).drawsOn, 0);
+  assert.ok(performance.now() - t < 50, `${Math.round(performance.now() - t)} ms`);
+});
+
 test('summary and pages describe the PCL XL parts', async () => {
   const j = await open(boldJob(0));
   const s = j.summary();

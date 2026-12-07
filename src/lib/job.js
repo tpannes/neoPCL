@@ -29,11 +29,15 @@ import { residentFont } from './pclxl/fonts.js';
 import { scanAll } from './pclxl/scanner.js';
 import { byName, num, str } from './pclxl/attrs.js';
 import { OP, OPERATORS, XL_ID_BASE } from './pclxl/registry.js';
+import { MARKING } from './pclxl/xl-index.js';
 
 /** Device resolution of the display list. */
 export const DEVICE_DPI = 600;
 /** Number of page display lists kept for redrawing at another zoom. */
 const MARK_CACHE = 4;
+
+/** PCL XL operators besides the marking ones whose rows trace to marks (images, PCL data). */
+const XL_DRAWING = new Set(['PassThrough', 'BeginImage', 'EndImage', 'BeginScan', 'EndScan']);
 
 /** Pages marksOf() checks for marks once it has found some (see marksOf). */
 const MARKS_PAGES = 64;
@@ -764,7 +768,10 @@ export class Job {
     const view = xlCommandView(c, row, bytes, le);
     const d = xlCommandDetail(c, row, bytes, le);
     let drawsOn = 0;
-    if (view.kind === 'xlop' || view.kind === 'xldata') {
+    // only operators that can leave marks are looked for on the pages (a state operator would
+    // make the search draw every page it could be on)
+    const op = view.kind === 'xlop' ? view.name : view.kind === 'xldata' ? view.key : null;
+    if (op && (MARKING.has(op) || XL_DRAWING.has(op))) {
       const res = await this.marksOf(row, undefined, true);
       if (res?.bounds.length) drawsOn = res.page;
     }

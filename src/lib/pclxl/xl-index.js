@@ -31,18 +31,28 @@ const PATH_PAINT = new Set(['PaintPath', 'Rectangle', 'RoundRectangle', 'Ellipse
 
 /**
  * True if an operator marks the page: drawing with a null pen and a null brush (text: a null
- * brush) leaves no mark, so whole-job passthrough may still follow (XL30 §2.2.1.2.1).
+ * brush) or painting an empty path leaves no mark, so whole-job passthrough may still follow (XL30 §2.2.1.2.1).
  * @param {string} name Operator name.
  * @param {boolean} nullPen The pen is null.
  * @param {boolean} nullBrush The brush is null.
+ * @param {boolean} [hasPath] There is a current path (for PaintPath).
  * @returns {boolean} Marks the page.
  */
-export function marksPage(name, nullPen, nullBrush) {
+export function marksPage(name, nullPen, nullBrush, hasPath = true) {
   if (!MARKING.has(name)) return false;
   if (name === 'Text') return !nullBrush;
+  // PaintPath with no current path paints nothing (XL20 §7.2)
+  if (name === 'PaintPath' && !hasPath) return false;
   if (PATH_PAINT.has(name)) return !nullPen || !nullBrush;
   return true;
 }
+
+/** Operators that add to the current path. */
+const PATH_ADD = new Set(['LinePath', 'LineRelPath', 'BezierPath', 'BezierRelPath', 'ArcPath', 'ChordPath', 'PiePath', 'EllipsePath',
+  'RectanglePath', 'RoundRectanglePath', 'SetPathToClip', 'TextPath']);
+/** Operators that leave the current path empty. */
+const PATH_CLEAR = new Set(['NewPath', 'SetClipToPage', 'SetClipRectangle', 'SetClipReplace', 'SetClipIntersect', 'EndScan',
+  'Rectangle', 'RoundRectangle', 'Ellipse', 'Chord', 'Pie', 'SetDefaultGS']);
 const NEED_DATA = new Set([OP.get('ReadFontHeader'), OP.get('ReadChar'), OP.get('ReadRastPattern'), OP.get('ReadStream'), OP.get('PassThrough')]);
 /** Resource kinds owned by a PCL XL session. */
 export const XL_RESOURCES = Object.freeze(['xlfont', 'xlchar', 'xlpattern', 'xlstream']);
@@ -115,7 +125,7 @@ export class XlIndexer {
     /** Patterns with page persistence (removed at EndPage). */
     this.pagePatterns = [];
     /** Color space stack for raster patterns (the pattern keeps its palette). */
-    this.gs = [{ space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false }];
+    this.gs = [{ space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false, hasPath: false }];
     this.reported = new Set();
     this.lastOpRow = -1;
     /** Data length announced by the last operator (FontHeaderLength, CharDataSize, StreamDataLength). */
@@ -232,7 +242,9 @@ export class XlIndexer {
     // consecutive PassThrough blocks are one PCL 5 stream (XL30 §2.2); any other operator ends it
     if (op.name !== 'PassThrough') this.pass?.close();
     const g = this.gs.at(-1);
-    if (this.page && marksPage(op.name, g.nullPen, g.nullBrush)) this.page.marked = true;
+    if (this.page && marksPage(op.name, g.nullPen, g.nullBrush, g.hasPath)) this.page.marked = true;
+    if (PATH_ADD.has(op.name)) g.hasPath = true;
+    else if (PATH_CLEAR.has(op.name)) g.hasPath = false;
     const lenAttr = DATA_LENGTH_ATTR[op.name];
     this.declared = lenAttr && typeof a[lenAttr] === 'number' ? { op: op.name, attr: lenAttr, n: a[lenAttr] } : null;
     switch (op.name) {
@@ -580,7 +592,7 @@ export class XlIndexer {
     this.lastOrientation = orientation;
     const { duplex, side } = duplexOf({ duplexMode: a.DuplexPageMode, duplexSide: a.DuplexPageSide, simplex: a.SimplexPageMode !== undefined });
     const ses = this.session ?? { start: e.offset, measure: 0, units: [600, 600], dataOrg: null };
-    this.gs = [{ space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false }];
+    this.gs = [{ space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false, hasPath: false }];
     this.page = {
       number: this.o.nextPageNumber(), start: e.offset, end: e.offset + e.length, language: 'pclxl', snapshot: null, defaults: { ...d },
       duplex, side, copies: d.copies ?? 1, pageSize: media.code, orientation, size: { width: media.width, length: media.length },

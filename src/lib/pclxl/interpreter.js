@@ -169,7 +169,7 @@ export class XlInterpreter {
     // it, also one that has no effect on the view (as in the index)
     if (op.name !== 'PassThrough') this.closePass();
     if (op.ignored) return;
-    if (!this.marked && marksPage(op.name, this.gs.pen.kind === 'null', this.gs.brush.kind === 'null')) this.endWholeJob();
+    if (!this.marked && marksPage(op.name, this.gs.pen.kind === 'null', this.gs.brush.kind === 'null', this.gs.path.length > 0)) this.endWholeJob();
     const a = byName(e.attrs, e.tag);
     if (READS_DATA.has(op.name) && !(POINT_DATA.has(op.name) && a.NumberOfPoints === undefined)) {
       this.pending = { op: op.name, a, raw: e.attrs, at: e.offset, row: this.row };
@@ -228,8 +228,9 @@ export class XlInterpreter {
         if (this.stack.length) this.gs = this.stack.pop();
         break;
       case 'SetDefaultGS': {
+        // the default graphics state has no current path (XL30 "Default Graphics State", p. 5)
         const fresh = defaultState(gs.defaultCtm, gs.pageClip);
-        this.gs = { ...fresh, ctm: gs.ctm, path: gs.path, cur: gs.cur };
+        this.gs = { ...fresh, ctm: gs.ctm, cur: gs.cur };
         break;
       }
       case 'SetPageDefaultCTM':
