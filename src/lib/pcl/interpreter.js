@@ -52,6 +52,8 @@ const WHITE = [255, 255, 255];
  *   onMacroStart(offset), onMacroEnd(offset) → {bytes, start, end}, onPjl(token).
  * @property {boolean} [textOnly] Render mode for the page text (FR-070): collects the printed
  *   characters in `chars` and skips raster decoding and glyph images.
+ * @property {boolean} [inlineMacroRows] Macro bodies have no command rows of their own: their
+ *   marks trace to the row of the call (PCL data inside PCL XL).
  * @property {number} [skipEjects] Render mode: page ejects to pass over before the page begins
  *   (a page that starts inside a multi-page macro is drawn by running the macro again from its
  *   call and dropping what the earlier ejects printed; IG 18.7 rule 1).
@@ -98,6 +100,8 @@ export class Interpreter {
     this.activeMacros = [];
     /** Page ejects to pass over (render mode, see InterpreterOptions). */
     this.skipEjects = o.skipEjects ?? 0;
+    /** Macro bodies have no command rows of their own (PCL data inside PCL XL). */
+    this.inlineMacroRows = !!o.inlineMacroRows;
     /** True while the overlay macro runs (it is not invoked again by its own ejects). */
     this.inOverlay = false;
     this.callRow = -1;
@@ -1587,7 +1591,7 @@ export class Interpreter {
     if (!this.indexing) return;
     const body = this.hooks.onMacroEnd?.(t.offset);
     if (!body) return;
-    this.store.define('macro', d.id, { id: d.id, bytes: body, start: d.start, end: t.offset, firstRow: d.firstRow }, d.start);
+    this.store.define('macro', d.id, { id: d.id, bytes: body, start: d.start, end: t.offset, firstRow: this.inlineMacroRows ? -1 : d.firstRow }, d.start);
   }
 
   /**
@@ -1632,7 +1636,8 @@ export class Interpreter {
     else this.activeMacros.push([id, m.start]);
     this.depth++;
     let k = 0;
-    const tk = new Tokenizer((t) => this.token(t, m.firstRow + (t.kind === 'hpgldata' ? k : k++)), { keepData: true });
+    // macros of PCL data inside PCL XL have no rows of their own: they trace to the call's row
+    const tk = new Tokenizer((t) => this.token(t, m.firstRow < 0 ? row : m.firstRow + (t.kind === 'hpgldata' ? k : k++)), { keepData: true });
     tk.feed(m.bytes, m.start, true);
     tk.finish(m.end);
     this.#endRaster(m.end);

@@ -216,6 +216,7 @@ function xlPageFacts(job, p) {
   const x = p.xl;
   const sheet = job.sheets().find((s) => s.front === n || s.back === n);
   const src = x.mediaSource ?? 0;
+  const pclSource = p.passBase && p.paperSource !== p.passBase.paperSource ? p.paperSource : null;
   return {
     number: n,
     language: 'pclxl',
@@ -225,8 +226,10 @@ function xlPageFacts(job, p) {
     sheet: sheet?.number ?? null,
     side: sheet ? (sheet.back === n ? 'back' : 'front') : null,
     copies: p.copies,
-    paperSource: src,
-    paperSourceName: enumValueName('MediaSource', src) ?? `MediaSource ${src}`,
+    // whole-job passthrough may select a PCL paper source (`Esc&l#H`, XL30 §2.2.1.2.1)
+    ...(pclSource !== null
+      ? { paperSource: pclSource, paperSourceName: SOURCES[pclSource] ?? `Tray ${pclSource}` }
+      : { paperSource: src, paperSourceName: enumValueName('MediaSource', src) ?? `MediaSource ${src}` }),
     resolution: { pjl: ix.pjl.settings.resolution, unitsPerInch: null, raster: null },
     xl: {
       protocol: `${x.protocolClass}.${x.revision}`,

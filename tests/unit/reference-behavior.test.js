@@ -397,6 +397,7 @@ test('marksOf goes to a page where the command left marks', async () => {
   const hit = await xl.hitTest(2, 155, 180);
   const res = await xl.marksOf(hit.commandRow);
   assert.equal(res.page, 2);
+  assert.deepEqual(res.pages, [2]);
   assert.equal(res.bounds.length, 1);
   assert.equal((await xl.commandDetail(hit.commandRow)).drawsOn, 2);
   // a redefined macro: the rows of the first definition draw on page 1 only
@@ -404,6 +405,61 @@ test('marksOf goes to a page where the command left marks', async () => {
   const first = await pcl.hitTest(1, 147, 380);
   const m = await pcl.marksOf(first.commandRow, 2);
   assert.deepEqual([m.page, m.pages, m.bounds.length], [1, [1], 1]);
+});
+
+test('a macro defined in passthrough data runs and may eject a page (IG 18-2, XL30 §2.2.1)', async () => {
+  const run = (body) => open(xlSession((w) => {
+    w.beginPage({ size: 'eLetterPaper' });
+    w.attr('Point', 'sint16_xy', [400, 400]).op('SetCursor');
+    w.op('PassThrough').data(`${def(1, body)}${E}&f2X`);
+    w.endPage();
+  }));
+  const one = await run(R);
+  assert.deepEqual(await marks(one), [['rect@400,400']]);
+  assert.equal(one.diagnostics().length, 0);
+  const two = await run(`${R}\f${R}`);
+  assert.equal(two.pages().length, 2);
+  assert.ok((await marks(two)).every((m) => m.length === 1));
+});
+
+test('an operator without effect on the view also ends a run of PassThrough blocks', async () => {
+  const j = await open(xlSession((w) => {
+    w.beginPage({ size: 'eLetterPaper' });
+    w.attr('Point', 'sint16_xy', [400, 400]).op('SetCursor');
+    w.op('PassThrough').data(`${R}${E}*p+100X`);
+    w.attr('ColorTreatment', 'ubyte', 'eNoTreatment').op('SetColorTreatment');
+    w.op('PassThrough').data(R);
+    w.endPage();
+  }));
+  assert.deepEqual(await marks(j), [['rect@400,400', 'rect@400,400']]);
+});
+
+test('drawing with a null pen and brush leaves whole-job passthrough possible (XL30 §2.2.1.2.1)', async () => {
+  const j = await open(xlSession((w) => {
+    w.beginPage({ size: 'eLetterPaper' });
+    w.source('brush', null).source('pen', null).rect([500, 500, 700, 700]);
+    w.op('PassThrough').data(`${E}&l26A${R}`);
+    w.endPage();
+  }));
+  assert.deepEqual(j.pages().map((p) => p.pageSize), [26]);
+});
+
+test('errors in passthrough data are reported (FR-061)', async () => {
+  const j = await open(xlSession((w) => {
+    w.beginPage({ size: 'eLetterPaper' });
+    w.op('PassThrough').data(`${E}*r8S${E}*r1T${E}*r1A${E}*b4W\x80`);
+    w.endPage();
+  }));
+  assert.ok(j.diagnostics().some((d) => d.code === 'truncated'));
+});
+
+test('whole-job passthrough sets the paper source of its page', async () => {
+  const j = await open(xlSession((w) => {
+    w.beginPage({ size: 'eLetterPaper' });
+    w.op('PassThrough').data(`${E}&l4H${R}`);
+    w.endPage();
+  }));
+  assert.equal((await j.pageDetails(1)).paperSource, 4);
 });
 
 test('summary and pages describe the PCL XL parts', async () => {

@@ -27,7 +27,7 @@ import { imageFormat, newPixels, decodeBlock, averageColor } from './images.js';
 import { ClipRegion } from '../render/clip-region.js';
 import { U } from '../pcl/state.js';
 import { parseFontHeader, parseChar, XlTrueType, residentFont } from './fonts.js';
-import { charKey, MARKING } from './xl-index.js';
+import { charKey, marksPage } from './xl-index.js';
 import { substituteFont } from '../fonts/substitutes.js';
 import { substituteLabel } from '../fonts/substitutes.js';
 import { outlinePolygons } from '../fonts/truetype.js';
@@ -164,10 +164,12 @@ export class XlInterpreter {
     this.flush();
     if (e.kind !== 'xlop') return;
     const op = OPERATORS.get(e.tag);
-    if (!op || op.ignored) return;
-    // consecutive PassThrough blocks are one PCL 5 stream (XL30 §2.2); any other operator ends it
+    if (!op) return;
+    // consecutive PassThrough blocks are one PCL 5 stream (XL30 §2.2); any other operator ends
+    // it, also one that has no effect on the view (as in the index)
     if (op.name !== 'PassThrough') this.closePass();
-    if (!this.marked && MARKING.has(op.name)) this.endWholeJob();
+    if (op.ignored) return;
+    if (!this.marked && marksPage(op.name, this.gs.pen.kind === 'null', this.gs.brush.kind === 'null')) this.endWholeJob();
     const a = byName(e.attrs, e.tag);
     if (READS_DATA.has(op.name) && !(POINT_DATA.has(op.name) && a.NumberOfPoints === undefined)) {
       this.pending = { op: op.name, a, raw: e.attrs, at: e.offset, row: this.row };

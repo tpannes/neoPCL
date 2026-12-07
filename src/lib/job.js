@@ -35,6 +35,9 @@ export const DEVICE_DPI = 600;
 /** Number of page display lists kept for redrawing at another zoom. */
 const MARK_CACHE = 4;
 
+/** Most pages marksOf() draws to find where a command left marks. */
+const MARKS_PAGES = 64;
+
 /**
  * An opened job.
  */
@@ -741,7 +744,7 @@ export class Job {
     // only commands that leave marks can be shown on the page
     let drawsOn = 0;
     if (view.kind === 'text' || ['text', 'area', 'raster', 'macro', 'hpgl'].includes(e?.group)) {
-      const res = await this.marksOf(row);
+      const res = await this.marksOf(row, undefined, true);
       if (res?.bounds.length) drawsOn = res.page;
     }
     return {
@@ -762,7 +765,7 @@ export class Job {
     const d = xlCommandDetail(c, row, bytes, le);
     let drawsOn = 0;
     if (view.kind === 'xlop' || view.kind === 'xldata') {
-      const res = await this.marksOf(row);
+      const res = await this.marksOf(row, undefined, true);
       if (res?.bounds.length) drawsOn = res.page;
     }
     const links = [...d.links];
@@ -792,10 +795,12 @@ export class Job {
    * on `near` if it left marks there, else on the first page where it did.
    * @param {number} row Command row.
    * @param {number} [near] Preferred page (the page being viewed).
+   * @param {boolean} [first] Stop at the first page with marks (`pages` then holds only it).
    * @returns {Promise<{page: number, pages: number[], bounds: number[][]}|null>} Page shown,
-   *   all pages the command draws on, and the mark bounds on the page shown.
+   *   all pages where the command left marks (of `near` and the first MARKS_PAGES pages it can
+   *   draw on), and the mark bounds on the page shown.
    */
-  async marksOf(row, near) {
+  async marksOf(row, near, first = false) {
     const c = this.ix.commands;
     if (row < 0 || row >= c.length) throw new RangeError(`row ${row} does not exist`);
     let target = rasterRange(c, row)?.start ?? row;
@@ -815,13 +820,19 @@ export class Job {
       }
       return bounds;
     };
-    // `near` if the command left marks there, else the first page where it did
+    // the pages where the command left marks; shown on `near` if it is one of them. A macro
+    // used on many pages is checked on `near` and its first MARKS_PAGES pages only; `first`
+    // stops at the first page with marks
+    const found = new Map();
     const order = pages.includes(near) ? [near, ...pages.filter((n) => n !== near)] : pages;
-    for (const page of order) {
-      const bounds = await boundsOn(page);
-      if (bounds.length) return { page, pages, bounds };
+    for (const n of order.slice(0, MARKS_PAGES)) {
+      const bounds = await boundsOn(n);
+      if (bounds.length) found.set(n, bounds);
+      if (first && found.size) break;
     }
-    return { page: order[0], pages, bounds: [] };
+    if (!found.size) return { page: pages.includes(near) ? near : pages[0], pages: [], bounds: [] };
+    const page = found.has(near) ? near : found.keys().next().value;
+    return { page, pages: [...found.keys()].sort((a, b) => a - b), bounds: found.get(page) };
   }
 
   /**

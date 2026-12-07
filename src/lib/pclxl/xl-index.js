@@ -25,6 +25,24 @@ const PAGE_ONLY = new Set(['ArcPath', 'BezierPath', 'BezierRelPath', 'Chord', 'C
 const DATA_LENGTH_ATTR = { ReadFontHeader: 'FontHeaderLength', ReadChar: 'CharDataSize', ReadStream: 'StreamDataLength' };
 /** Operators that put marks on the page (whole-job passthrough must come before them, XL30 §2.2.1.2.1). */
 export const MARKING = new Set(['PaintPath', 'Rectangle', 'RoundRectangle', 'Ellipse', 'Chord', 'Pie', 'Text', 'ReadImage', 'ScanLineRel', 'ExecStream']);
+
+/** Operators that paint a path with the pen and the brush. */
+const PATH_PAINT = new Set(['PaintPath', 'Rectangle', 'RoundRectangle', 'Ellipse', 'Chord', 'Pie']);
+
+/**
+ * True if an operator marks the page: drawing with a null pen and a null brush (text: a null
+ * brush) leaves no mark, so whole-job passthrough may still follow (XL30 §2.2.1.2.1).
+ * @param {string} name Operator name.
+ * @param {boolean} nullPen The pen is null.
+ * @param {boolean} nullBrush The brush is null.
+ * @returns {boolean} Marks the page.
+ */
+export function marksPage(name, nullPen, nullBrush) {
+  if (!MARKING.has(name)) return false;
+  if (name === 'Text') return !nullBrush;
+  if (PATH_PAINT.has(name)) return !nullPen || !nullBrush;
+  return true;
+}
 const NEED_DATA = new Set([OP.get('ReadFontHeader'), OP.get('ReadChar'), OP.get('ReadRastPattern'), OP.get('ReadStream'), OP.get('PassThrough')]);
 /** Resource kinds owned by a PCL XL session. */
 export const XL_RESOURCES = Object.freeze(['xlfont', 'xlchar', 'xlpattern', 'xlstream']);
@@ -97,7 +115,7 @@ export class XlIndexer {
     /** Patterns with page persistence (removed at EndPage). */
     this.pagePatterns = [];
     /** Color space stack for raster patterns (the pattern keeps its palette). */
-    this.gs = [{ space: 2, palette: null, depth: 2 }];
+    this.gs = [{ space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false }];
     this.reported = new Set();
     this.lastOpRow = -1;
     /** Data length announced by the last operator (FontHeaderLength, CharDataSize, StreamDataLength). */
@@ -213,7 +231,8 @@ export class XlIndexer {
     this.#sequence(op.name, at, row);
     // consecutive PassThrough blocks are one PCL 5 stream (XL30 §2.2); any other operator ends it
     if (op.name !== 'PassThrough') this.pass?.close();
-    if (this.page && MARKING.has(op.name)) this.page.marked = true;
+    const g = this.gs.at(-1);
+    if (this.page && marksPage(op.name, g.nullPen, g.nullBrush)) this.page.marked = true;
     const lenAttr = DATA_LENGTH_ATTR[op.name];
     this.declared = lenAttr && typeof a[lenAttr] === 'number' ? { op: op.name, attr: lenAttr, n: a[lenAttr] } : null;
     switch (op.name) {
@@ -331,6 +350,12 @@ export class XlIndexer {
       }
       case 'PushGS':
         this.gs.push({ ...this.gs.at(-1) });
+        break;
+      case 'SetPenSource':
+        this.gs.at(-1).nullPen = a.NullPen !== undefined;
+        break;
+      case 'SetBrushSource':
+        this.gs.at(-1).nullBrush = a.NullBrush !== undefined;
         break;
       case 'PopGS':
         if (this.gs.length > 1) this.gs.pop();
@@ -509,7 +534,7 @@ export class XlIndexer {
         const p = this.page;
         if (!p) break;
         if (!this.pass) {
-          this.pass = new Passthrough({ store, page: p, deviceDpi: 600, index: true, onEject: (g) => this.page?.wholeJob?.ejects.push(g) });
+          this.pass = new Passthrough({ store, diagnostics: this.o.diagnostics, page: p, deviceDpi: 600, index: true, onEject: (g) => this.page?.wholeJob?.ejects.push(g) });
         }
         if (!p.marked && !p.wholeJob) p.wholeJob = { ejects: [], copies: p.copies };
         this.pass.wholeJob = !p.marked;
@@ -551,7 +576,7 @@ export class XlIndexer {
     this.lastOrientation = orientation;
     const { duplex, side } = duplexOf({ duplexMode: a.DuplexPageMode, duplexSide: a.DuplexPageSide, simplex: a.SimplexPageMode !== undefined });
     const ses = this.session ?? { start: e.offset, measure: 0, units: [600, 600], dataOrg: null };
-    this.gs = [{ space: 2, palette: null, depth: 2 }];
+    this.gs = [{ space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false }];
     this.page = {
       number: this.o.nextPageNumber(), start: e.offset, end: e.offset + e.length, language: 'pclxl', snapshot: null, defaults: { ...d },
       duplex, side, copies: d.copies ?? 1, pageSize: media.code, orientation, size: { width: media.width, length: media.length },
@@ -595,11 +620,11 @@ export class XlIndexer {
     // one page per PCL 5 page of the whole-job passthrough, each with its own paper; all are
     // drawn from the bytes of the PCL XL page
     const pages = [...whole.ejects, this.pass.geometry()];
-    const passBase = { pageSize: p.pageSize, orientation: p.orientation, size: p.size, duplex: p.duplex, side: p.side, copies: whole.copies };
+    const passBase = { pageSize: p.pageSize, orientation: p.orientation, size: p.size, duplex: p.duplex, side: p.side, copies: whole.copies, paperSource: p.paperSource };
     pages.forEach((g, i) => {
       this.o.pageDone({
         ...p, number: this.o.nextPageNumber(), pageSize: g.pageSize, orientation: g.orientation, size: g.size,
-        duplex: g.duplex, side: g.side,
+        duplex: g.duplex, side: g.side, paperSource: g.paperSource,
         // PageCopies of EndPage count unless the PCL data set its own number of copies
         copies: g.copies !== whole.copies ? g.copies : p.copies,
         passBase, passPage: i, passPages: pages.length,

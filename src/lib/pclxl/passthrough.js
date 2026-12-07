@@ -30,8 +30,9 @@ export class Passthrough {
   /**
    * @param {{store: object, page: object, deviceDpi: number, textOnly?: boolean,
    *   wholeJob?: boolean, index?: boolean, onEject?: (geometry: object) => void,
-   *   state?: object, skipEjects?: number}} o The job's resources, the PCL XL page entry, the
-   *   device resolution and text-only mode; `wholeJob` for whole-job passthrough (it can change
+   *   state?: object, skipEjects?: number, diagnostics?: object}} o The job's resources, the PCL
+   *   XL page entry, the device resolution and text-only mode; `diagnostics` takes what the PCL
+   *   data does wrong; `wholeJob` for whole-job passthrough (it can change
    *   between runs); in the index `index` with `onEject`, called with the page settings of each
    *   page whole-job data ejects; `state` is the PCL state left by the session's earlier pages
    *   and `skipEjects` the whole-job ejects to pass over when drawing a later part of a page.
@@ -46,10 +47,20 @@ export class Passthrough {
     this.endOffset = 0;
     this.row = -1;
     // in the index only whole-job data ejects pages; a snippet's reset does not (XL30 §2.2.1.2.2)
-    const hooks = o.index ? { onPageEnd: () => { if (this.wholeJob) o.onEject?.(this.geometry()); } } : {};
+    /** @type {{from: number|null, parts: Uint8Array[]}|null} Macro body being captured (index). */
+    this.capture = null;
+    /** Bytes being fed and the job offset of their first byte. */
+    this.buf = new Uint8Array(0);
+    this.base = 0;
+    const hooks = o.index ? {
+      onPageEnd: () => { if (this.wholeJob) o.onEject?.(this.geometry()); },
+      // macro definitions in the PCL data (IG 18-2): the index stores their bodies
+      onMacroStart: (offset) => { this.capture = { from: offset, parts: [] }; },
+      onMacroEnd: (offset) => this.#endCapture(offset),
+    } : {};
     this.interp = new Interpreter({
-      mode: o.index ? 'index' : 'render', store: o.store, deviceDpi: o.deviceDpi, textOnly: o.textOnly, hooks,
-      state: o.state, defaults: {}, skipEjects: o.skipEjects ?? 0,
+      mode: o.index ? 'index' : 'render', store: o.store, diagnostics: o.diagnostics, deviceDpi: o.deviceDpi, textOnly: o.textOnly, hooks,
+      state: o.state, defaults: {}, skipEjects: o.skipEjects ?? 0, inlineMacroRows: true,
     });
     this.beginPage(o.page, !o.state);
   }
@@ -69,7 +80,7 @@ export class Passthrough {
     this.page = p;
     const it = this.interp;
     it.page = p.number;
-    const d = { pageSize: p.pageSize ?? 2, orientation: p.orientation ?? 0, duplex: p.duplex ?? 0, copies: p.copies ?? 1 };
+    const d = { pageSize: p.pageSize ?? 2, orientation: p.orientation ?? 0, duplex: p.duplex ?? 0, copies: p.copies ?? 1, paperSource: p.paperSource ?? 0 };
     Object.assign(it.defaults, d);
     const s = it.s;
     Object.assign(s, d);
@@ -102,8 +113,8 @@ export class Passthrough {
   /**
    * Settings of the PCL 5 page being printed (whole-job passthrough may change them).
    * @returns {{pageSize: number, orientation: number, size: {width: number, length: number},
-   *   duplex: number, side: number, copies: number}} Page size code, orientation, size in U,
-   *   duplex mode, side (`Esc&a#G`) and copies.
+   *   duplex: number, side: number, copies: number, paperSource: number}} Page size code,
+   *   orientation, size in U, duplex mode, side (`Esc&a#G`), copies and paper source (`Esc&l#H`).
    */
   geometry() {
     const s = this.interp.s;
@@ -111,7 +122,7 @@ export class Passthrough {
     return {
       pageSize: s.pageSize, orientation: s.orientation,
       size: ps ? { width: ps.width, length: ps.length } : { width: s.physW, length: s.physH },
-      duplex: s.duplex, side: s.side, copies: s.copies,
+      duplex: s.duplex, side: s.side, copies: s.copies, paperSource: s.paperSource,
     };
   }
 
@@ -248,7 +259,15 @@ export class Passthrough {
       this.rest = null;
     }
     this.endOffset = offset + data.length;
+    this.buf = buf;
+    this.base = base;
+    if (this.capture && this.capture.from === null) this.capture.from = base;
     const used = tk.feed(buf, base, final);
+    if (this.capture) {
+      // a macro body that goes on in the next block: keep what this one holds
+      this.capture.parts.push(buf.slice(this.capture.from - base, used));
+      this.capture.from = null;
+    }
     if (final) {
       tk.finish(this.endOffset);
       this.tk = null;
@@ -258,6 +277,26 @@ export class Passthrough {
     }
     if (!this.wholeJob) it.done = false;
     return it.marks.slice(first);
+  }
+
+  /**
+   * Ends the capture of a macro body (index mode).
+   * @param {number} offset Job offset where the body ends.
+   * @returns {Uint8Array|null} The body, or null if none was being captured.
+   */
+  #endCapture(offset) {
+    const c = this.capture;
+    if (!c) return null;
+    this.capture = null;
+    const from = c.from ?? this.base;
+    const parts = [...c.parts, this.buf.slice(from - this.base, offset - this.base)];
+    const body = new Uint8Array(parts.reduce((n, q) => n + q.length, 0));
+    let k = 0;
+    for (const q of parts) {
+      body.set(q, k);
+      k += q.length;
+    }
+    return body;
   }
 
   /**
