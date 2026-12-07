@@ -35,7 +35,7 @@ export const DEVICE_DPI = 600;
 /** Number of page display lists kept for redrawing at another zoom. */
 const MARK_CACHE = 4;
 
-/** Most pages marksOf() draws to find where a command left marks. */
+/** Pages marksOf() checks for marks once it has found some (see marksOf). */
 const MARKS_PAGES = 64;
 
 /**
@@ -796,9 +796,10 @@ export class Job {
    * @param {number} row Command row.
    * @param {number} [near] Preferred page (the page being viewed).
    * @param {boolean} [first] Stop at the first page with marks (`pages` then holds only it).
-   * @returns {Promise<{page: number, pages: number[], bounds: number[][]}|null>} Page shown,
-   *   all pages where the command left marks (of `near` and the first MARKS_PAGES pages it can
-   *   draw on), and the mark bounds on the page shown.
+   * @returns {Promise<{page: number, pages: number[], bounds: number[][], complete: boolean}|null>}
+   *   Page shown, the pages where the command left marks, the mark bounds on the page shown,
+   *   and whether every page it can draw on was checked (else `pages` lists those found among
+   *   the first MARKS_PAGES checked).
    */
   async marksOf(row, near, first = false) {
     const c = this.ix.commands;
@@ -820,19 +821,22 @@ export class Job {
       }
       return bounds;
     };
-    // the pages where the command left marks; shown on `near` if it is one of them. A macro
-    // used on many pages is checked on `near` and its first MARKS_PAGES pages only; `first`
-    // stops at the first page with marks
+    // the pages where the command left marks; shown on `near` if it is one of them. The search
+    // goes on until a page with marks is found; after that it stops once MARKS_PAGES pages are
+    // checked (a macro used on hundreds of pages), or at once with `first`
     const found = new Map();
     const order = pages.includes(near) ? [near, ...pages.filter((n) => n !== near)] : pages;
-    for (const n of order.slice(0, MARKS_PAGES)) {
+    let checked = 0;
+    for (const n of order) {
+      if (found.size && (first || checked >= MARKS_PAGES)) break;
       const bounds = await boundsOn(n);
+      checked++;
       if (bounds.length) found.set(n, bounds);
-      if (first && found.size) break;
     }
-    if (!found.size) return { page: pages.includes(near) ? near : pages[0], pages: [], bounds: [] };
+    const complete = checked === order.length;
+    if (!found.size) return { page: pages.includes(near) ? near : pages[0], pages: [], bounds: [], complete };
     const page = found.has(near) ? near : found.keys().next().value;
-    return { page, pages: [...found.keys()].sort((a, b) => a - b), bounds: found.get(page) };
+    return { page, pages: [...found.keys()].sort((a, b) => a - b), bounds: found.get(page), complete };
   }
 
   /**

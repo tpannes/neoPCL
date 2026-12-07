@@ -45,6 +45,10 @@ export class Passthrough {
     this.rest = null;
     this.restOffset = 0;
     this.endOffset = 0;
+    /** @type {{from: number, to: number}[]} Where the bytes fed jump to a later block. */
+    this.gaps = [];
+    /** @type {{at: number, to: number}[]} Block boundaries inside `rest`. */
+    this.restGaps = [];
     this.row = -1;
     // in the index only whole-job data ejects pages; a snippet's reset does not (XL30 §2.2.1.2.2)
     /** @type {{from: number|null, parts: Uint8Array[]}|null} Macro body being captured (index). */
@@ -53,10 +57,14 @@ export class Passthrough {
     this.buf = new Uint8Array(0);
     this.base = 0;
     const hooks = o.index ? {
-      onPageEnd: () => { if (this.wholeJob) o.onEject?.(this.geometry()); },
+      onPageEnd: () => {
+        if (!this.wholeJob) return;
+        o.onEject?.(this.geometry());
+        this.interp.page++; // the data that follows is on the next page (diagnostics)
+      },
       // macro definitions in the PCL data (IG 18-2): the index stores their bodies
-      onMacroStart: (offset) => { this.capture = { from: offset, parts: [] }; },
-      onMacroEnd: (offset) => this.#endCapture(offset),
+      onMacroStart: (offset) => { this.capture = { from: this.#bufferOffset(offset), parts: [] }; },
+      onMacroEnd: (offset) => this.#endCapture(this.#bufferOffset(offset)),
     } : {};
     this.interp = new Interpreter({
       mode: o.index ? 'index' : 'render', store: o.store, diagnostics: o.diagnostics, deviceDpi: o.deviceDpi, textOnly: o.textOnly, hooks,
@@ -80,7 +88,10 @@ export class Passthrough {
     this.page = p;
     const it = this.interp;
     it.page = p.number;
-    const d = { pageSize: p.pageSize ?? 2, orientation: p.orientation ?? 0, duplex: p.duplex ?? 0, copies: p.copies ?? 1, paperSource: p.paperSource ?? 0 };
+    const d = { pageSize: p.pageSize ?? 2, orientation: p.orientation ?? 0, duplex: p.duplex ?? 0, copies: p.copies ?? 1 };
+    // the paper source is the PCL XL page's until the PCL data selects one (`Esc&l#H`): PCL and
+    // PCL XL number their sources differently
+    d.paperSource = p.pclPaperSource ?? -1;
     Object.assign(it.defaults, d);
     const s = it.s;
     Object.assign(s, d);
@@ -113,8 +124,9 @@ export class Passthrough {
   /**
    * Settings of the PCL 5 page being printed (whole-job passthrough may change them).
    * @returns {{pageSize: number, orientation: number, size: {width: number, length: number},
-   *   duplex: number, side: number, copies: number, paperSource: number}} Page size code,
-   *   orientation, size in U, duplex mode, side (`Esc&a#G`), copies and paper source (`Esc&l#H`).
+   *   duplex: number, side: number, copies: number, paperSource: number|null}} Page size code,
+   *   orientation, size in U, duplex mode, side (`Esc&a#G`), copies and the PCL paper source
+   *   (`Esc&l#H`; null while the PCL XL page's source applies).
    */
   geometry() {
     const s = this.interp.s;
@@ -122,7 +134,7 @@ export class Passthrough {
     return {
       pageSize: s.pageSize, orientation: s.orientation,
       size: ps ? { width: ps.width, length: ps.length } : { width: s.physW, length: s.physH },
-      duplex: s.duplex, side: s.side, copies: s.copies, paperSource: s.paperSource,
+      duplex: s.duplex, side: s.side, copies: s.copies, paperSource: s.paperSource >= 0 ? s.paperSource : null,
     };
   }
 
@@ -218,6 +230,9 @@ export class Passthrough {
     // snippet leaves them out (XL30 §2.2.1.2)
     const onToken = (t) => {
       if (t.kind === 'uel' || t.kind === 'pjl') return;
+      // offsets in the joined bytes of two blocks become job offsets
+      t.offset = this.#jobOffset(t.offset);
+      if (t.dataOffset !== undefined) t.dataOffset = this.#jobOffset(t.dataOffset);
       if (this.wholeJob) {
         it.token(t, this.row);
         return;
@@ -251,11 +266,15 @@ export class Passthrough {
     const tk = this.#tokenizer();
     let buf = data;
     let base = offset;
+    this.gaps = [];
     if (this.rest) {
+      // the bytes left from earlier blocks, then this block: the tokenizer counts offsets on
+      // as if they were contiguous; `gaps` map the parts after each block boundary to the job
       buf = new Uint8Array(this.rest.length + data.length);
       buf.set(this.rest);
       buf.set(data, this.rest.length);
       base = this.restOffset;
+      this.gaps = [...this.restGaps.map((g) => ({ from: base + g.at, to: g.to })), { from: base + this.rest.length, to: offset }];
       this.rest = null;
     }
     this.endOffset = offset + data.length;
@@ -269,14 +288,38 @@ export class Passthrough {
       this.capture.from = null;
     }
     if (final) {
-      tk.finish(this.endOffset);
+      tk.finish(base + buf.length);
       this.tk = null;
     } else if (used < buf.length) {
       this.rest = buf.slice(used);
-      this.restOffset = base + used;
+      this.restOffset = this.#jobOffset(base + used);
+      this.restGaps = this.gaps.filter((g) => g.from > base + used).map((g) => ({ at: g.from - base - used, to: g.to }));
     }
     if (!this.wholeJob) it.done = false;
     return it.marks.slice(first);
+  }
+
+  /**
+   * Job offset of a position in the bytes being fed (see #feed).
+   * @param {number} v Offset as the tokenizer counts it.
+   * @returns {number} Job offset.
+   */
+  #jobOffset(v) {
+    let r = v;
+    for (const g of this.gaps) if (v >= g.from) r = v - g.from + g.to;
+    return r;
+  }
+
+  /**
+   * Offset as the tokenizer counts it of a job offset in the bytes being fed (inverse of
+   * #jobOffset).
+   * @param {number} at Job offset.
+   * @returns {number} Offset in the bytes being fed, counted from `base`.
+   */
+  #bufferOffset(at) {
+    let r = at;
+    for (const g of this.gaps) if (at >= g.to) r = at - g.to + g.from;
+    return r;
   }
 
   /**

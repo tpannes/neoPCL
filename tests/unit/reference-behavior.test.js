@@ -462,6 +462,69 @@ test('whole-job passthrough sets the paper source of its page', async () => {
   assert.equal((await j.pageDetails(1)).paperSource, 4);
 });
 
+test('after SetDefaultGS the pen and brush draw again, so later passthrough is a snippet (XL20 §5.4)', async () => {
+  const j = await open(xlSession((w) => {
+    w.beginPage({ size: 'eLetterPaper' });
+    w.source('brush', null).source('pen', null).op('SetDefaultGS');
+    w.rect([500, 500, 700, 700]);
+    w.attr('Point', 'sint16_xy', [400, 400]).op('SetCursor');
+    w.op('PassThrough').data(`${E}&l26A${R}\f${R}`);
+    w.endPage();
+  }));
+  assert.deepEqual(j.pages().map((p) => p.pageSize), [2]);
+});
+
+test('passthrough diagnostics point at the job offset and the page of the error', async () => {
+  const data = `${E}*r8S${E}*r1T${E}*r1A${E}*b4W\x80`;
+  const job = (blocks) => xlSession((w) => {
+    w.beginPage({ size: 'eLetterPaper' });
+    for (const b of blocks) w.op('PassThrough').data(b);
+    w.endPage();
+  });
+  for (const blocks of [[data], [data.slice(0, 1), data.slice(1)]]) {
+    const bytes = job(blocks);
+    const j = await open(bytes);
+    const at = j.diagnostics().find((d) => d.code === 'truncated').offset;
+    assert.deepEqual([...bytes.subarray(at, at + 3)], [0x1b, 0x2a, 0x62], `${blocks.length} blocks`);
+  }
+  const paged = await open(job([`${R}\f${data}`]));
+  assert.equal(paged.diagnostics().find((d) => d.code === 'truncated').page, 2);
+});
+
+test('cut-off transparent print data is printed and reported (TRM 8-28)', async () => {
+  const j = await open(xlSession((w) => {
+    w.beginPage({ size: 'eLetterPaper' });
+    w.attr('Point', 'sint16_xy', [400, 400]).op('SetCursor');
+    w.op('PassThrough').data(`${E}&p3Xa`);
+    w.endPage();
+  }));
+  assert.equal((await j.pageText(1)).text.trim(), 'a');
+  assert.ok(j.diagnostics().some((d) => d.code === 'truncated'));
+});
+
+test('a PCL paper source is shown even if PCL XL uses the same number', async () => {
+  const j = await open(xlSession((w) => {
+    w.beginPage({ size: 'eLetterPaper', source: 4 });
+    w.op('PassThrough').data(`${E}&l4H${R}`);
+    w.endPage();
+  }));
+  const d = await j.pageDetails(1);
+  assert.equal(d.paperSource, 4);
+  assert.equal(d.paperSourceName, 'Alternate tray');
+});
+
+test('marksOf finds marks beyond the first 64 pages a command may draw on', async () => {
+  const j = await open(xlSession((w) => {
+    w.beginPage({ size: 'eLetterPaper' });
+    w.op('PassThrough').data('\f'.repeat(64) + R);
+    w.endPage();
+  }));
+  const hit = await j.hitTest(65, 155, 180);
+  const res = await j.marksOf(hit.commandRow);
+  assert.deepEqual([res.page, res.pages, res.complete], [65, [65], true]);
+  assert.equal((await j.commandDetail(hit.commandRow)).drawsOn, 65);
+});
+
 test('summary and pages describe the PCL XL parts', async () => {
   const j = await open(boldJob(0));
   const s = j.summary();

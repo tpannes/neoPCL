@@ -630,6 +630,8 @@ export class Interpreter {
         break;
       case '&pX':
         this.#endRasterImplicit(t.offset);
+        // the bytes there are printed; the missing rest is reported (TRM 8-28)
+        if (t.truncated) this.report('truncated', `Transparent print data is cut off: ${t.dataLength} bytes announced`, t.offset);
         if (t.data) this.#text(t.data, 0, t.data.length, t.offset, true);
         else if (t.bytes) this.#text(t.bytes, t.start, t.dataLength, t.offset, true);
         break;

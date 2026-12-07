@@ -351,6 +351,10 @@ export class XlIndexer {
       case 'PushGS':
         this.gs.push({ ...this.gs.at(-1) });
         break;
+      case 'SetDefaultGS':
+        // the default graphics state (XL20 §5.4): RGB color space, black pen and brush
+        Object.assign(this.gs.at(-1), { space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false });
+        break;
       case 'SetPenSource':
         this.gs.at(-1).nullPen = a.NullPen !== undefined;
         break;
@@ -620,11 +624,11 @@ export class XlIndexer {
     // one page per PCL 5 page of the whole-job passthrough, each with its own paper; all are
     // drawn from the bytes of the PCL XL page
     const pages = [...whole.ejects, this.pass.geometry()];
-    const passBase = { pageSize: p.pageSize, orientation: p.orientation, size: p.size, duplex: p.duplex, side: p.side, copies: whole.copies, paperSource: p.paperSource };
+    const passBase = { pageSize: p.pageSize, orientation: p.orientation, size: p.size, duplex: p.duplex, side: p.side, copies: whole.copies, pclPaperSource: null };
     pages.forEach((g, i) => {
       this.o.pageDone({
         ...p, number: this.o.nextPageNumber(), pageSize: g.pageSize, orientation: g.orientation, size: g.size,
-        duplex: g.duplex, side: g.side, paperSource: g.paperSource,
+        duplex: g.duplex, side: g.side, pclPaperSource: g.paperSource,
         // PageCopies of EndPage count unless the PCL data set its own number of copies
         copies: g.copies !== whole.copies ? g.copies : p.copies,
         passBase, passPage: i, passPages: pages.length,

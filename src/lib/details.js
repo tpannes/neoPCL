@@ -216,7 +216,7 @@ function xlPageFacts(job, p) {
   const x = p.xl;
   const sheet = job.sheets().find((s) => s.front === n || s.back === n);
   const src = x.mediaSource ?? 0;
-  const pclSource = p.passBase && p.paperSource !== p.passBase.paperSource ? p.paperSource : null;
+  const pclSource = p.pclPaperSource ?? null;
   return {
     number: n,
     language: 'pclxl',
