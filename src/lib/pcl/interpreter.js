@@ -1345,8 +1345,10 @@ export class Interpreter {
   #configureRasterData(t) {
     const s = this.s;
     if (t.value === 0) {
+      // resets the resolution to 75 ppi and the raster mode to one-bit monochrome (IG 15-2)
       s.crd = null;
       s.rasterRes = 75;
+      resetPalette(s, 1);
       return;
     }
     if (!t.data) {
@@ -1478,14 +1480,18 @@ export class Interpreter {
     let o = 0;
     for (const row of r.data) {
       if (row) data.set(row, o);
+      // rows skipped by a Y offset have zero components: no ink for CRD (CMYK) data
+      else if (r.crd) data.fill(255, o, o + stride);
       o += stride;
     }
     const [ax, ay] = this.toDevice(r.x, r.y);
-    let fx = ((r.dotX ?? r.dot) * this.k);
+    const dotX = r.dotX ?? r.dot;
+    let fx = dotX * this.k;
     let fy = r.dot * this.k;
     if (r.scaled && (r.destW || r.destH)) {
-      fx = r.destW ? (r.destW * this.k) / r.width : r.destH ? (r.destH * this.k) / r.rows : fx;
-      fy = r.destH ? (r.destH * this.k) / r.rows : fx;
+      // one destination size only: the other follows with the shape of the source pixels
+      fx = r.destW ? (r.destW * this.k) / r.width : (((r.destH * this.k) / r.rows) * dotX) / r.dot;
+      fy = r.destH ? (r.destH * this.k) / r.rows : (fx * r.dot) / dotX;
     }
     this.marks.push({
       t: 'raster', x: ax, y: ay, q: r.q, fx, fy, width: r.width, height: r.rows, kind: r.kind, stride, data,
@@ -1502,11 +1508,13 @@ export class Interpreter {
   #rasterYOffset(n, at) {
     if (!this.raster) this.#openRaster(false, at);
     const r = this.raster;
+    // a CRD strip sent in part is completed with zeros first (IG 15-2)
+    if (r.crd && r.plane > 0) this.#crdEndStrip(r);
     for (const seed of r.seeds) seed.fill(0);
+    r.plane = 0;
     if (n <= 0) return;
     // with CRD the offset counts strips (rows of the lowest vertical resolution)
     const rows = n * (r.strip ?? 1);
-    r.plane = 0;
     for (let i = 0; i < rows && r.rows < r.maxRows; i++) {
       if (!this.indexing) r.data.push(null);
       r.rows++;
@@ -1570,7 +1578,16 @@ export class Interpreter {
     const draw = !this.indexing && !this.textOnly;
     if (draw && r.plane < r.planes) decodeRow(r.method, t.data ?? new Uint8Array(0), r.seeds[r.plane]);
     r.plane++;
-    if (!lastPlane) return;
+    if (lastPlane) this.#crdEndStrip(r);
+  }
+
+  /**
+   * Ends a CRD strip: plane slots not sent are zero-filled and the strip's rows are added.
+   * @param {object} r Raster image.
+   * @returns {void}
+   */
+  #crdEndStrip(r) {
+    const draw = !this.indexing && !this.textOnly;
     if (draw) for (let i = r.plane; i < r.planes; i++) r.seeds[i].fill(0);
     r.plane = 0;
     const rows = draw ? crdStripRows(r.crd, r.seeds, r.width) : null;

@@ -571,6 +571,40 @@ test('PaintPath on an empty path does not end whole-job passthrough (XL20 §7.2)
   assert.deepEqual(j.pages().map((p) => p.pageSize), [26]);
 });
 
+test('a PCL XL rectangle wholly outside the clip region does not end whole-job passthrough (XL30 §2.2.1.2.1)', async () => {
+  const page = (box, pre = () => {}) => xlSession((w) => {
+    w.beginPage({ size: 'eLetterPaper' });
+    pre(w);
+    w.attr('ClipRegion', 'ubyte', 0).attr('BoundingBox', 'uint16_box', [500, 500, 600, 600]).op('SetClipRectangle');
+    w.rect(box);
+    w.attr('Point', 'sint16_xy', [400, 400]).op('SetCursor');
+    w.op('PassThrough').data(`${E}&l26A${R}`);
+    w.endPage();
+  });
+  const outside = await open(page([1000, 1000, 1100, 1100]));
+  assert.deepEqual(outside.pages().map((p) => p.pageSize), [26], 'clipped out: the passthrough changes the paper');
+  assert.equal((await marks(outside))[0].length, 1, 'only the PCL rectangle');
+  // inside the clip region, or in a changed coordinate system (not compared): a mark
+  const inside = await open(page([520, 520, 580, 580]));
+  assert.deepEqual(inside.pages().map((p) => p.pageSize), [2]);
+  const scaled = await open(page([1000, 1000, 1100, 1100], (w) => w.attr('PageScale', 'real32_xy', [1, 1]).op('SetPageScale')));
+  assert.deepEqual(scaled.pages().map((p) => p.pageSize), [2]);
+  // a path made from a box is compared too; a line path is not
+  const path = (make) => open(xlSession((w) => {
+    w.beginPage({ size: 'eLetterPaper' });
+    w.attr('ClipRegion', 'ubyte', 0).attr('BoundingBox', 'uint16_box', [500, 500, 600, 600]).op('SetClipRectangle');
+    w.op('NewPath');
+    make(w);
+    w.op('PaintPath');
+    w.op('PassThrough').data(`${E}&l26A${R}`);
+    w.endPage();
+  }));
+  const ellipse = await path((w) => w.attr('BoundingBox', 'uint16_box', [1000, 1000, 1100, 1100]).op('EllipsePath'));
+  assert.deepEqual(ellipse.pages().map((p) => p.pageSize), [26]);
+  const line = await path((w) => w.attr('Point', 'sint16_xy', [1000, 1000]).op('SetCursor').attr('EndPoint', 'sint16_xy', [1100, 1100]).op('LinePath'));
+  assert.deepEqual(line.pages().map((p) => p.pageSize), [2]);
+});
+
 test('details of a PCL XL state operator do not search the pages for marks', async () => {
   const j = await open(xlSession((w) => {
     w.beginPage({ size: 'eLetterPaper' });

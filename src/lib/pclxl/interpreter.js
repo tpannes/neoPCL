@@ -169,13 +169,27 @@ export class XlInterpreter {
     // it, also one that has no effect on the view (as in the index)
     if (op.name !== 'PassThrough') this.closePass();
     if (op.ignored) return;
-    if (!this.marked && marksPage(op.name, this.gs.pen.kind === 'null', this.gs.brush.kind === 'null', this.gs.path.length > 0)) this.endWholeJob();
+    if (!this.marked && this.#firstMark(op.name, e.offset)) this.endWholeJob();
     const a = byName(e.attrs, e.tag);
     if (READS_DATA.has(op.name) && !(POINT_DATA.has(op.name) && a.NumberOfPoints === undefined)) {
       this.pending = { op: op.name, a, raw: e.attrs, at: e.offset, row: this.row };
       return;
     }
     this.op(op.name, a, e);
+  }
+
+  /**
+   * True if an operator is the first mark of the page. The index decided it (`markAt`, with the
+   * clip region taken into account), so pages split for whole-job passthrough agree with it;
+   * without an index page the operator and the graphics state decide.
+   * @param {string} name Operator name.
+   * @param {number} at Offset of the operator.
+   * @returns {boolean} The page is marked from this operator on.
+   */
+  #firstMark(name, at) {
+    const markAt = this.page?.markAt;
+    if (markAt === undefined) return marksPage(name, this.gs.pen.kind === 'null', this.gs.brush.kind === 'null', this.gs.path.length > 0);
+    return markAt !== null && at >= markAt;
   }
 
   /**

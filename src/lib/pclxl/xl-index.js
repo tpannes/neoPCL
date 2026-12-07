@@ -53,6 +53,107 @@ const PATH_ADD = new Set(['LinePath', 'LineRelPath', 'BezierPath', 'BezierRelPat
 /** Operators that leave the current path empty. */
 const PATH_CLEAR = new Set(['NewPath', 'SetClipToPage', 'SetClipRectangle', 'SetClipReplace', 'SetClipIntersect', 'EndScan',
   'Rectangle', 'RoundRectangle', 'Ellipse', 'Chord', 'Pie', 'SetDefaultGS']);
+/** Painting operators whose BoundingBox contains what they draw. */
+const BOX_DRAW = new Set(['Rectangle', 'RoundRectangle', 'Ellipse', 'Chord', 'Pie']);
+/** Path operators whose BoundingBox contains the path they add. */
+const BOX_PATH = new Set(['RectanglePath', 'RoundRectanglePath', 'EllipsePath', 'ArcPath', 'ChordPath', 'PiePath']);
+
+/**
+ * Graphics state tracked by the index: what decides whether an operator marks the page. `clip`
+ * is a box around the clip region in default page coordinates (null: not known, at most the
+ * page); `path` a box around the current path (null with `pathKnown`: empty); `xform` is set
+ * once the page coordinate system changed, when boxes are no longer compared.
+ * @returns {object} Default state.
+ */
+function indexGs() {
+  return { space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false, hasPath: false, path: null, pathKnown: true, clip: null, xform: false, penWidth: 1 };
+}
+
+/**
+ * A BoundingBox attribute as [x0, y0, x1, y1] with x0 ≤ x1 and y0 ≤ y1.
+ * @param {*} b Attribute value.
+ * @returns {number[]|null} Box, or null if it is not a box.
+ */
+function boxOf(b) {
+  if (!b || b.length !== 4 || ![...b].every(Number.isFinite)) return null;
+  return [Math.min(b[0], b[2]), Math.min(b[1], b[3]), Math.max(b[0], b[2]), Math.max(b[1], b[3])];
+}
+
+/**
+ * Union or intersection of two boxes.
+ * @param {number[]} a Box.
+ * @param {number[]} b Box.
+ * @param {boolean} union True for the union.
+ * @returns {number[]} Box (an intersection may be empty: x0 > x1 or y0 > y1).
+ */
+function combine(a, b, union) {
+  const lo = union ? Math.min : Math.max;
+  const hi = union ? Math.max : Math.min;
+  return [lo(a[0], b[0]), lo(a[1], b[1]), hi(a[2], b[2]), hi(a[3], b[3])];
+}
+
+/**
+ * True if a painting operator lies wholly outside a known rectangular clip region, so it leaves
+ * no mark (XL30 §2.2.1.2.1). Only boxes in default page coordinates are compared; the pen width
+ * is added generously for joins and caps.
+ * @param {string} name Operator name.
+ * @param {Record<string, *>} a Attributes.
+ * @param {object} g Index graphics state.
+ * @returns {boolean} Clipped out.
+ */
+export function clippedOut(name, a, g) {
+  if (g.xform || !g.clip) return false;
+  const c = g.clip;
+  if (c[0] > c[2] || c[1] > c[3]) return true;
+  const box = BOX_DRAW.has(name) ? boxOf(a.BoundingBox) : name === 'PaintPath' && g.pathKnown ? g.path : null;
+  if (!box) return false;
+  const pad = (g.nullPen ? 0 : g.penWidth * 5) + 1;
+  return box[2] + pad < c[0] || box[0] - pad > c[2] || box[3] + pad < c[1] || box[1] - pad > c[3];
+}
+
+/**
+ * Updates the clip and path boxes of the index graphics state for one operator (before the
+ * path is cleared by the operator).
+ * @param {string} name Operator name.
+ * @param {Record<string, *>} a Attributes.
+ * @param {object} g Index graphics state.
+ * @returns {void}
+ */
+function trackGeometry(name, a, g) {
+  const interior = num(a.ClipRegion, 0) !== 1;
+  const path = g.pathKnown && g.hasPath ? g.path : null;
+  switch (name) {
+    case 'SetPageOrigin': case 'SetPageRotation': case 'SetPageScale': case 'SetPageDefaultCTM':
+      // boxes made in other coordinates cannot be compared any more
+      g.xform = name !== 'SetPageDefaultCTM';
+      g.clip = null;
+      g.pathKnown = false;
+      break;
+    case 'SetPenWidth': g.penWidth = Math.abs(num(a.PenWidth, 1)); break;
+    case 'SetClipToPage': g.clip = null; break;
+    case 'SetClipRectangle': {
+      // the interior of the rectangle is intersected with the clip region (XL20 §5.7)
+      const box = boxOf(a.BoundingBox);
+      if (interior && box && !g.xform) g.clip = g.clip ? combine(g.clip, box, false) : box;
+      break;
+    }
+    case 'SetClipReplace': g.clip = interior && path && !g.xform ? path : null; break;
+    case 'SetClipIntersect':
+      if (interior && path && !g.xform) g.clip = g.clip ? combine(g.clip, path, false) : path;
+      break;
+    case 'SetDefaultGS': Object.assign(g, { clip: null, penWidth: 1 }); break;
+    default: break;
+  }
+  if (PATH_ADD.has(name)) {
+    const box = BOX_PATH.has(name) ? boxOf(a.BoundingBox) : name === 'SetPathToClip' ? g.clip : null;
+    if (!box || g.xform || !g.pathKnown) g.pathKnown = false;
+    else g.path = g.hasPath && g.path ? combine(g.path, box, true) : box;
+  } else if (PATH_CLEAR.has(name)) {
+    g.path = null;
+    g.pathKnown = !g.xform;
+  }
+}
+
 const NEED_DATA = new Set([OP.get('ReadFontHeader'), OP.get('ReadChar'), OP.get('ReadRastPattern'), OP.get('ReadStream'), OP.get('PassThrough')]);
 /** Resource kinds owned by a PCL XL session. */
 export const XL_RESOURCES = Object.freeze(['xlfont', 'xlchar', 'xlpattern', 'xlstream']);
@@ -125,7 +226,7 @@ export class XlIndexer {
     /** Patterns with page persistence (removed at EndPage). */
     this.pagePatterns = [];
     /** Color space stack for raster patterns (the pattern keeps its palette). */
-    this.gs = [{ space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false, hasPath: false }];
+    this.gs = [indexGs()];
     this.reported = new Set();
     this.lastOpRow = -1;
     /** Data length announced by the last operator (FontHeaderLength, CharDataSize, StreamDataLength). */
@@ -242,7 +343,12 @@ export class XlIndexer {
     // consecutive PassThrough blocks are one PCL 5 stream (XL30 §2.2); any other operator ends it
     if (op.name !== 'PassThrough') this.pass?.close();
     const g = this.gs.at(-1);
-    if (this.page && marksPage(op.name, g.nullPen, g.nullBrush, g.hasPath)) this.page.marked = true;
+    if (this.page && !this.page.marked && marksPage(op.name, g.nullPen, g.nullBrush, g.hasPath) && !clippedOut(op.name, a, g)) {
+      // the interpreter ends whole-job passthrough at the same operator
+      this.page.marked = true;
+      this.page.markAt = at;
+    }
+    trackGeometry(op.name, a, g);
     if (PATH_ADD.has(op.name)) g.hasPath = true;
     else if (PATH_CLEAR.has(op.name)) g.hasPath = false;
     const lenAttr = DATA_LENGTH_ATTR[op.name];
@@ -592,11 +698,11 @@ export class XlIndexer {
     this.lastOrientation = orientation;
     const { duplex, side } = duplexOf({ duplexMode: a.DuplexPageMode, duplexSide: a.DuplexPageSide, simplex: a.SimplexPageMode !== undefined });
     const ses = this.session ?? { start: e.offset, measure: 0, units: [600, 600], dataOrg: null };
-    this.gs = [{ space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false, hasPath: false }];
+    this.gs = [indexGs()];
     this.page = {
       number: this.o.nextPageNumber(), start: e.offset, end: e.offset + e.length, language: 'pclxl', snapshot: null, defaults: { ...d },
       duplex, side, copies: d.copies ?? 1, pageSize: media.code, orientation, size: { width: media.width, length: media.length },
-      paperSource: num(a.MediaSource, 0), unit: 0, rasterRes: 0, fontNames: new Set(), streams: new Set(), macros: [],
+      paperSource: num(a.MediaSource, 0), unit: 0, rasterRes: 0, markAt: null, fontNames: new Set(), streams: new Set(), macros: [],
       xl: {
         stream: this.streams.length - 1, littleEndian: this.stream?.littleEndian ?? true, protocolClass: this.stream?.protocolClass ?? 0,
         revision: this.stream?.revision ?? 0, binding: this.stream?.binding ?? 'binary-low', sessionStart: ses.start, measure: ses.measure,

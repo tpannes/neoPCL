@@ -112,3 +112,61 @@ test('CRD: other formats are reported, invalid data is rejected, Simple Color an
   assert.deepEqual(j.diagnostics().filter((d) => d.code !== 'fontSubstituted').map((d) => d.code), ['unsupportedValue']);
   await j.close();
 });
+
+/**
+ * Colors of a one-pixel column through the first raster of page 1, at 600 dpi.
+ * @param {Uint8Array} data Job.
+ * @param {number} n Pixels.
+ * @returns {Promise<{column: string[], raster: object, marks: object[]}>} Column and marks.
+ */
+async function column(data, n) {
+  const j = await openJob(fromBytes(data, 'col.pcl'));
+  const { marks } = await j.displayList(1);
+  const raster = marks.find((m) => m.t === 'raster');
+  const { pixels } = await j.renderPage(1, { dpi: 600, region: { x: raster.x, y: raster.y, width: 1, height: n } });
+  const out = [];
+  for (let i = 0; i < pixels.length; i += 4) out.push([...pixels.slice(i, i + 3)].join(','));
+  await j.close();
+  return { column: out, raster, marks };
+}
+
+const cmy300 = withData('*g', 'W', crd([[300, 300, 2], [300, 300, 2], [300, 300, 2]]));
+const start = [cmd('*p', 300, 'x', 300, 'Y'), cmd('*r', 8, 'S'), cmd('*r', 1, 'A')];
+const W = '255,255,255';
+const CYAN = '0,255,255';
+const YELLOW = '255,255,0';
+
+test('CRD rows skipped by a Y offset carry no ink (IG 13-9, 15-2)', async () => {
+  const { column: c } = await column(job(cmy300, start, esc('*b1Y'), plane(u8(0xff)), plane(u8(0)), last(u8(0)), esc('*rC'), '\f'), 4);
+  assert.deepEqual(c, [W, W, CYAN, CYAN]);
+});
+
+test('a Y offset completes a CRD strip sent in part with zeros (IG 15-2)', async () => {
+  const yellow = [plane(u8(0)), plane(u8(0)), last(u8(0xff))];
+  for (const [y, rows] of [[1, 3], [0, 2]]) {
+    const { column: c, marks } = await column(job(cmy300, start, plane(u8(0xff)), esc(`*b${y}Y`), yellow, esc('*rC'), esc('*c10a10b0P'), '\f'), 2 * rows);
+    const expected = y ? [CYAN, CYAN, W, W, YELLOW, YELLOW] : [CYAN, CYAN, YELLOW, YELLOW];
+    assert.deepEqual(c, expected, `Esc*b${y}Y`);
+    assert.equal(marks.find((m) => m.t === 'raster').height, rows);
+    // the cursor is below all strips: rows × 2 dots after the raster start (300 dots at 300 dpi = 600 device dots)
+    if (y) assert.equal(Math.round(marks.find((m) => m.t !== 'raster').y - marks.find((m) => m.t === 'raster').y), rows * 2);
+  }
+});
+
+test('Esc*g0W returns to one-bit monochrome raster, whatever palette was active (IG 15-2)', async () => {
+  for (const pre of [[], [cmd('*r', -3, 'U')]]) {
+    const { column: c, raster } = await column(job(pre, cmy300, cmd('*g', 0, 'W'), start, last(u8(0xff)), esc('*rC'), '\f'), 2);
+    assert.deepEqual(c, ['0,0,0', '0,0,0'], `${pre.length ? 'after CMY' : 'plain'}`);
+    assert.equal(raster.fx, 8, '75 ppi');
+  }
+});
+
+test('scaling to a destination width keeps the shape of rectangular CRD source pixels (IG 13-22)', async () => {
+  const mono = withData('*g', 'W', crd([[600, 300, 2]]));
+  const { raster: plain } = await column(job(mono, start, last(u8(0xff)), esc('*rC'), '\f'), 1);
+  assert.deepEqual([plain.width, plain.height, plain.fx, plain.fy], [8, 1, 1, 2]);
+  const { raster: wide } = await column(job(mono, cmd('*p', 300, 'x', 300, 'Y'), cmd('*r', 8, 'S'), cmd('*t', 600, 'H'), cmd('*r', 3, 'A'), last(u8(0xff)), esc('*rC'), '\f'), 1);
+  assert.deepEqual([wide.width * wide.fx, wide.height * wide.fy], [500, 125]);
+  const { raster: tall } = await column(job(mono, cmd('*p', 300, 'x', 300, 'Y'), cmd('*r', 8, 'S'), cmd('*t', 300, 'V'), cmd('*r', 3, 'A'), last(u8(0xff)), esc('*rC'), '\f'), 1);
+  assert.deepEqual([tall.width * tall.fx, tall.height * tall.fy], [1000, 250]);
+});
