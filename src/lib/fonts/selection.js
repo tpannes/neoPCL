@@ -41,6 +41,19 @@ function best(list, cost) {
 }
 
 /**
+ * Candidates whose cost is at most `tolerance` above the lowest cost.
+ * @param {Candidate[]} list Candidates.
+ * @param {(c: Candidate) => number} cost Cost.
+ * @param {number} tolerance Allowed excess over the lowest cost.
+ * @returns {Candidate[]} Candidates kept.
+ */
+function near(list, cost, tolerance) {
+  const costs = list.map(cost);
+  const min = Math.min(...costs);
+  return list.filter((_, i) => costs[i] <= min + tolerance + 1e-9);
+}
+
+/**
  * Chooses a font for a selection.
  * @param {{symbolSet: number, spacing: number, pitch: number, height: number, style: number,
  *   weight: number, typeface: number}} sel Requested characteristics.
@@ -54,7 +67,8 @@ export function chooseFont(sel, candidates) {
   list = best(list, (c) => (c.spacing === sel.spacing ? 0 : 1));
   // pitch (IG 9-5, item 4): the closest greater pitch, else the closest smaller one
   if (sel.spacing === 0) list = best(list, (c) => (c.scalable || c.spacing !== 0 ? 0 : directed(c.pitch - sel.pitch, 0.05, true)));
-  list = best(list, (c) => (c.scalable ? 0 : quant(Math.abs(c.height - sel.height), 0.25)));
+  // height (IG 9-5, item 5): every font within 0.25 point of the closest height stays a candidate
+  list = near(list, (c) => (c.scalable ? 0 : Math.abs(c.height - sel.height)), 0.25);
   list = best(list, (c) => (c.style === sel.style ? 0 : 1));
   // stroke weight (IG 9-5, item 7): from 0 up the closest thicker weight, else the closest
   // thinner; below 0 the closest thinner, else the closest thicker

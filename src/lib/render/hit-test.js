@@ -73,6 +73,33 @@ export function pageOfRow(ix, row) {
 }
 
 /**
+ * Every page a command row draws on, in order: besides the page of pageOfRow(), the pages that
+ * run the same bytes again (a macro that continues on the next page, a PCL XL page split into
+ * several pages by whole-job passthrough) or the same macro body.
+ * @param {{commands: import('../pcl/command-index.js').CommandIndex, pages: object[]}} ix Index.
+ * @param {number} row Command row.
+ * @returns {number[]} Page numbers (empty if none).
+ */
+export function pagesOfRow(ix, row) {
+  const first = pageOfRow(ix, row);
+  if (!first) return [];
+  const c = ix.commands;
+  const at = c.offset[row];
+  const out = [first];
+  if ((c.flags[row] & FLAG.inMacro) !== 0 && (c.flags[row] & FLAG.inStream) === 0) {
+    const id = macroIdAt(c, row);
+    for (const p of ix.pages) if (p.number > first && [...p.macros].includes(id)) out.push(p.number);
+    return out;
+  }
+  for (let i = first; i < ix.pages.length; i++) {
+    const p = ix.pages[i];
+    if (p.start > at) break;
+    if (at < p.end) out.push(p.number);
+  }
+  return out;
+}
+
+/**
  * Bounds of the marks a command drew on a page.
  * @param {object[]} marks Display list of the page.
  * @param {number} row Command row (a drawing command, a macro call or a command in a macro body).

@@ -21,7 +21,7 @@ import { createState, applyFormat, homeCursor, resetPalette, U, PJL_PAPER, fromD
 import { HpglContext } from '../hpgl/hpgl.js';
 import { frameChanged } from '../hpgl/state.js';
 import { Tokenizer } from './tokenizer.js';
-import { parsePjlLine } from '../pjl/pjl.js';
+import { parsePjlLine, environmentVariables, misqualifiedVariables } from '../pjl/pjl.js';
 import { decodeFontHeader, SoftFont } from '../fonts/soft-font.js';
 import { BitmapTextFont, ScalableTextFont, trueTypeSoftFont } from '../fonts/text-font.js';
 import { chooseFont } from '../fonts/selection.js';
@@ -90,10 +90,12 @@ export class Interpreter {
     this.callOffset = -1;
     /** End offset of the outermost running macro's call command. */
     this.callEnd = -1;
-    /** State before the outermost running macro started (index mode, macros containing FF). */
+    /** State before the outermost running macro started (index mode). */
     this.macroEntry = null;
     /** Page ejects so far inside the outermost running macro (index mode). */
     this.macroEjects = 0;
+    /** @type {Array<[number, number]>} Running macros (not overlays): ID and definition offset. */
+    this.activeMacros = [];
     /** Page ejects to pass over (render mode, see InterpreterOptions). */
     this.skipEjects = o.skipEjects ?? 0;
     /** True while the overlay macro runs (it is not invoked again by its own ejects). */
@@ -224,10 +226,13 @@ export class Interpreter {
     if (!c.known) this.report('pjlUnknown', `Unknown PJL command ${c.command || t.text}`, t.offset, { key: `pjl${c.command}`, params: { command: c.command } });
     // SET changes the PJL current environment, DEFAULT the user defaults, which a PJL reset
     // condition loads into the current environment (PJL TRM pp. 6-9 to 6-11)
-    if (c.command === 'SET') applyPjlVariables(this.defaults, c.variables);
+    for (const name of misqualifiedVariables(c)) {
+      this.report('pjlVariable', `${name} is a general PJL variable and cannot be set with ${c.modifier}; the line is ignored`, t.offset, { key: `pjlvar${c.modifier}${name}`, params: { name } });
+    }
+    if (c.command === 'SET') applyPjlVariables(this.defaults, environmentVariables(c));
     else if (c.command === 'DEFAULT') {
       const user = { ...(this.defaults.user ?? {}) };
-      applyPjlVariables(user, c.variables);
+      applyPjlVariables(user, environmentVariables(c));
       this.defaults.user = user;
     } else if (c.command === 'INITIALIZE' || c.command === 'RESET' || c.command === 'JOB' || c.command === 'EOJ') {
       const user = c.command === 'INITIALIZE' ? {} : (this.defaults.user ?? {});
@@ -276,6 +281,11 @@ export class Interpreter {
     this.pageFonts = new Set();
     this.pageMacros = new Set();
     this.pageMacroDefs = new Set();
+    // macros still running go on drawing on the new page
+    for (const [id, def] of this.activeMacros) {
+      this.pageMacros.add(id);
+      this.pageMacroDefs.add(def);
+    }
     // a form feed keeps the horizontal position (IG 5-5, 5-7); line termination modes 2 and 3
     // have already moved it to the left margin
     if (reason !== 'ff' && reason !== 'lf') s.x = s.leftMargin;
@@ -1210,7 +1220,7 @@ export class Interpreter {
    */
   #paint(type, id, at, erase = false) {
     const s = this.s;
-    const key = `${type}|${id}|${s.fgRGB}|${s.rop}|${s.sourceTransparent}|${s.patternTransparent}|${erase}|${s.patternRef.x}|${s.patternRef.y}|${s.orientation}`;
+    const key = `${type}|${id}|${s.fgRGB}|${s.rop}|${s.sourceTransparent}|${s.patternTransparent}|${erase}|${s.patternRef.x}|${s.patternRef.y}|${s.patternRef.rotate}|${s.orientation}|${s.printDirection}`;
     let p = type === 4 ? null : this.paintCache.get(key);
     if (p) return p;
     let color = s.fgRGB;
@@ -1237,6 +1247,14 @@ export class Interpreter {
       const [rx, ry] = this.toDevice(s.patternRef.x, s.patternRef.y);
       p.ref = [rx, ry];
       p.dots = this.dpi / (image.resolution || 300);
+      // the pattern turns with the orientation, and with the print direction when `Esc*p0R`
+      // asked for it (IG 16-21): device dots per pattern dot along its rows and columns
+      const map = s.patternRef.rotate ? (x, y) => this.toDevice(x, y) : (x, y) => this.orientedToDevice(x, y);
+      const d = U / (image.resolution || 300);
+      const [ox, oy] = map(0, 0);
+      const [ux, uy] = map(d, 0);
+      const [vx, vy] = map(0, d);
+      p.axes = [ux - ox, uy - oy, vx - ox, vy - oy];
     }
     if (type !== 4) this.paintCache.set(key, p);
     return p;
@@ -1606,10 +1624,12 @@ export class Interpreter {
       this.callRow = row;
       this.callEnd = at + length;
       this.macroEjects = 0;
-      // a macro that may eject a page needs the state before it to draw the following pages
-      this.macroEntry = this.indexing && m.bytes.includes(0x0c) ? (saved ?? structuredClone(this.s)) : null;
+      // any macro may eject a page (FF, LF past the text area, a nested call): the following
+      // pages are drawn from the state before the outermost call
+      this.macroEntry = this.indexing ? (saved ?? structuredClone(this.s)) : null;
     }
     if (how === 'overlay') this.inOverlay = true;
+    else this.activeMacros.push([id, m.start]);
     this.depth++;
     let k = 0;
     const tk = new Tokenizer((t) => this.token(t, m.firstRow + (t.kind === 'hpgldata' ? k : k++)), { keepData: true });
@@ -1618,6 +1638,7 @@ export class Interpreter {
     this.#endRaster(m.end);
     this.depth--;
     if (how === 'overlay') this.inOverlay = false;
+    else this.activeMacros.pop();
     [this.callOffset, this.callRow, this.row, this.callEnd, this.macroEntry, this.macroEjects] = prev;
     if (saved) {
       const { x, y } = this.s;

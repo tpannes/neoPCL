@@ -209,6 +209,8 @@ export class XlIndexer {
     const at = e.offset;
     const store = this.o.store;
     this.#sequence(op.name, at, row);
+    // consecutive PassThrough blocks are one PCL 5 stream (XL30 §2.2); any other operator ends it
+    if (op.name !== 'PassThrough') this.page?.wholeJob?.pass.close();
     if (this.page && MARKING.has(op.name)) this.page.marked = true;
     const lenAttr = DATA_LENGTH_ATTR[op.name];
     this.declared = lenAttr && typeof a[lenAttr] === 'number' ? { op: op.name, attr: lenAttr, n: a[lenAttr] } : null;
@@ -575,7 +577,10 @@ export class XlIndexer {
     const whole = p.wholeJob;
     delete p.wholeJob;
     delete p.marked;
-    if (!whole || !whole.ejects.length) {
+    whole?.pass.close();
+    // whole-job passthrough draws its pages in PCL 5: even without an eject it may have changed
+    // the paper (XL30 §2.2.1.2.1)
+    if (!whole) {
       this.o.pageDone(p);
       return;
     }

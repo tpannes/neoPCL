@@ -205,9 +205,11 @@ export function printable(b, start, end) {
  *   rows the operator name, for PJL lines their text), case-insensitive; `groups` (or one
  *   `group`) lists the groups any of which matches.
  * @param {Map<number, string>} [pjlText] Text of the PJL lines by byte offset.
+ * @param {{start: number, end: number}} [pageRange] Bytes of the page `f.page`: rows of an
+ *   earlier page in this range draw on it too (a continued macro call, a split PCL XL page).
  * @returns {number[]} Rows.
  */
-export function findRows(c, f, pjlText = new Map()) {
+export function findRows(c, f, pjlText = new Map(), pageRange = undefined) {
   const needle = f.name?.toLowerCase();
   const seq = f.sequence?.toLowerCase();
   // `groups` (contracts) or `group`: one or more groups, any of which matches
@@ -239,7 +241,8 @@ export function findRows(c, f, pjlText = new Map()) {
         if (seq && !text.includes(seq)) continue;
       } else if (!(groups?.has('unknown') && c.registryId[r] === 0xffff)) continue;
     }
-    if (f.page !== undefined && c.page[r] !== f.page) continue;
+    if (f.page !== undefined && c.page[r] !== f.page
+      && !(pageRange && c.page[r] >= 1 && c.page[r] < f.page && c.offset[r] >= pageRange.start && c.offset[r] < pageRange.end)) continue;
     if (f.offsetFrom !== undefined && c.offset[r] < f.offsetFrom) continue;
     if (f.offsetTo !== undefined && c.offset[r] > f.offsetTo) continue;
     out.push(r);

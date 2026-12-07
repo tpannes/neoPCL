@@ -10,7 +10,7 @@ import { pageSize, U } from './pcl/state.js';
 import { renderMarks } from './render/rasterizer.js';
 import { commandView, findRows, buildOutline } from './pcl/command-views.js';
 import { decodeCommand, rasterRange } from './pcl/command-detail.js';
-import { hitTest, pageOfRow, marksOfRow } from './render/hit-test.js';
+import { hitTest, pageOfRow, pagesOfRow, marksOfRow } from './render/hit-test.js';
 import { glyphImage, rasterImage, patternImage } from './render/previews.js';
 import { writePdf } from './export/pdf-writer.js';
 import { jobSummary, pageFacts, xlSoftFonts } from './details.js';
@@ -576,7 +576,10 @@ export class Job {
     const key = JSON.stringify(filter);
     if (this.lastFilter?.key !== key) {
       const pjlText = new Map(this.ix.pjl.commands.map((p) => [p.offset, p.text]));
-      this.lastFilter = { key, rows: Uint32Array.from(findRows(this.ix.commands, filter, pjlText)) };
+      // a page that runs bytes of an earlier page again (see pagesOfRow) also lists their rows
+      const page = filter.page !== undefined ? this.ix.pages[filter.page - 1] : undefined;
+      const range = page ? { start: page.start, end: page.end } : undefined;
+      this.lastFilter = { key, rows: Uint32Array.from(findRows(this.ix.commands, filter, pjlText, range)) };
     }
     return this.lastFilter.rows;
   }
@@ -784,11 +787,15 @@ export class Job {
   }
 
   /**
-   * The marks a command drew (directly or as the call of a macro) (FR-053).
+   * The marks a command drew (directly or as the call of a macro) (FR-053). A command that draws
+   * on several pages (a macro going on after a page eject, PCL XL whole-job passthrough) is shown
+   * on `near` if it draws there, else on its first page.
    * @param {number} row Command row.
-   * @returns {Promise<{page: number, bounds: number[][]}|null>} Page and mark bounds.
+   * @param {number} [near] Preferred page (the page being viewed).
+   * @returns {Promise<{page: number, pages: number[], bounds: number[][]}|null>} Page shown,
+   *   all pages the command draws on, and the mark bounds on the page shown.
    */
-  async marksOf(row) {
+  async marksOf(row, near) {
     const c = this.ix.commands;
     if (row < 0 || row >= c.length) throw new RangeError(`row ${row} does not exist`);
     let target = rasterRange(c, row)?.start ?? row;
@@ -797,15 +804,16 @@ export class Job {
       const b = xlBeginRow(c, row);
       if (b >= 0 && OPERATORS.get(c.registryId[b] - XL_ID_BASE)?.name === 'BeginImage') target = b;
     }
-    const page = pageOfRow(this.ix, target);
-    if (!page) return null;
+    const pages = pagesOfRow(this.ix, target);
+    if (!pages.length) return null;
+    const page = pages.includes(near) ? near : pages[0];
     const { marks } = await this.displayList(page);
     let bounds = marksOfRow(marks, target);
     const range = rasterRange(c, row);
     if (range && !bounds.length) {
       bounds = marksOfRow(marks.filter((m) => m.t === 'raster' && m.row >= range.first && m.row <= range.last), marks.find((m) => m.t === 'raster' && m.row >= range.first && m.row <= range.last)?.row ?? -1);
     }
-    return { page, bounds };
+    return { page, pages, bounds };
   }
 
   /**

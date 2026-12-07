@@ -331,8 +331,8 @@ const PATTERN_DOTS = 4;
  * one-bit user patterns when the view is large enough to show them (IG 16-13, 16-18; research
  * R7); null where the even mix of `density` is used instead.
  * @param {object} ctx Render context.
- * @param {object} p Paint with `image`, `ref` (device dots) and `dots` (device dots per
- *   pattern dot).
+ * @param {object} p Paint with `image`, `ref` (device dots), `dots` (device dots per
+ *   pattern dot) and `axes` (device vectors of one pattern dot along its rows and columns).
  * @returns {((x: number, y: number) => number)|null} Share 0–1 for output pixel x, y.
  */
 function patternShare(ctx, p) {
@@ -344,10 +344,16 @@ function patternShare(ctx, p) {
   const step = per / n;
   const [rx, ry] = p.ref;
   const f = p.dots;
+  // pattern dot coordinates of a device position: the inverse of the pattern's axes (rows and
+  // columns turn with the orientation); without axes the pattern is upright
+  const [ax, ay, bx, by] = p.axes ?? [f, 0, 0, f];
+  const det = ax * by - ay * bx;
   const { width, height, stride, bits } = img;
   const at = (dx, dy) => {
-    const u = ((Math.floor((dx - rx) / f) % width) + width) % width;
-    const v = ((Math.floor((dy - ry) / f) % height) + height) % height;
+    const x = dx - rx;
+    const y = dy - ry;
+    const u = ((Math.floor((by * x - bx * y) / det) % width) + width) % width;
+    const v = ((Math.floor((ax * y - ay * x) / det) % height) + height) % height;
     return (bits[v * stride + (u >> 3)] >> (7 - (u & 7))) & 1;
   };
   return (x, y) => {

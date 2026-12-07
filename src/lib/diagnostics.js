@@ -27,6 +27,7 @@ export const CODES = Object.freeze({
   unsupportedValue: 'info', // a value the viewer does not support (e.g. text parsing method 21)
   unsupportedCompression: 'warning', // raster compression method not defined
   pjlUnknown: 'info', // a PJL command the viewer does not know
+  pjlVariable: 'warning', // a PJL variable not valid with its modifier (e.g. LPARM:PCL COPIES)
   // PCL XL (feature 002, data-model.md "Diagnostics"); App. K names go into the message
   unknownXlTag: 'warning', // unknown data type, attribute or operator tag; vendor-unique operator
   xlAttribute: 'error', // attribute not accepted or a required attribute missing

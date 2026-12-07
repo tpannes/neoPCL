@@ -318,6 +318,7 @@
     "diag.unsupportedValue": "Valor no compatible",
     "diag.unsupportedCompression": "Compresión no compatible",
     "diag.pjlUnknown": "Comando PJL desconocido",
+    "diag.pjlVariable": "Variable PJL no válida con este modificador",
     "diag.unknownXlTag": "Etiqueta PCL XL desconocida",
     "diag.xlAttribute": "Error de atributo PCL XL",
     "diag.xlSequence": "Operador PCL XL fuera de secuencia",

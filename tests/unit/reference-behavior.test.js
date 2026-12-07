@@ -1,9 +1,9 @@
 /**
  * Behavior the HP references define and that synthetic jobs check directly: language
  * detection of PJL headers, cursor and page ejects, macros, PJL environments, the long CID form,
- * font selection order, cross-hatch patterns, contract details of the library API, and PCL XL
- * pseudo-bold, clip mode errors and whole-job passthrough. Coordinates are device dots at
- * 600 dpi; `R` is a 10 × 10 black rectangle (`Esc*c10a10b0P`).
+ * font selection order and height, cross-hatch patterns, contract details of the library API,
+ * and PCL XL pseudo-bold, clip mode errors and passthrough (blocks, paper, pages it draws on).
+ * Coordinates are device dots at 600 dpi; `R` is a 10 × 10 black rectangle (`Esc*c10a10b0P`).
  */
 
 import { test } from 'node:test';
@@ -121,6 +121,25 @@ test('each version of a redefined macro lists only its own pages', async () => {
   assert.deepEqual(j.summary().macros.map((m) => m.pages), [[1], [2]]);
 });
 
+test('a page that starts inside a macro starts from the state before the macro (IG 18.7)', async () => {
+  // the eject comes from a nested macro (A) or from a line feed past the text length (B): the
+  // relative move before it is made once, and the form feed keeps the horizontal position
+  const a = await open(`${EE}${def(2, `${E}*p+100X${R}\f${R}`)}${def(1, `${E}&f2Y${E}&f2X`)}${E}&f1Y${E}&f2X\f`);
+  assert.deepEqual(await marks(a), [['rect@342,375'], ['rect@342,375']]);
+  const b = await open(`${EE}${E}&l1F${def(1, `${E}*p+100X${R}\n${R}`)}${E}&f2X\f`);
+  assert.deepEqual(await marks(b), [['rect@342,375'], ['rect@342,375']]);
+});
+
+test('a macro that draws on two pages lists both, and its call row maps back to each', async () => {
+  const j = await open(`${EE}${def(1, `${R}\f${R}`)}${E}&f1Y${E}&f2X\f`);
+  assert.deepEqual(j.summary().macros.map((m) => m.pages), [[1, 2]]);
+  const hit = await j.hitTest(2, 147, 380);
+  const res = await j.marksOf(hit.macroCallRow, 2);
+  assert.equal(res.page, 2);
+  assert.deepEqual(res.pages, [1, 2]);
+  assert.ok(j.findCommands({ page: 2 }).rows.includes(hit.macroCallRow));
+});
+
 // ------------------------------------------------------------------ PJL (PJL TRM pp. 6-9 to 6-11)
 
 test('PJL RESET loads the user defaults set with DEFAULT', async () => {
@@ -133,6 +152,13 @@ test('an unknown PJL command is reported and keeps its length', async () => {
   const j = await open(UEL + pjl('ZZZ') + pjl('ENTER LANGUAGE=PCL') + R + '\f');
   assert.ok(j.diagnostics().some((d) => d.code === 'pjlUnknown'));
   assert.equal(j.pjl()[0].length, 10);
+});
+
+test('a general PJL variable qualified with LPARM is ignored and reported (PJL TRM 6-14)', async () => {
+  const j = await open(UEL + pjl('SET LPARM:POSTSCRIPT COPIES=3') + pjl('ENTER LANGUAGE=PCL') + R + '\f');
+  assert.equal(j.pages()[0].copies, 1);
+  assert.notEqual(j.summary().settings.copies, 3);
+  assert.ok(j.diagnostics().some((d) => d.code === 'pjlVariable'));
 });
 
 // ------------------------------------------------------------------ color, fonts, patterns
@@ -153,6 +179,14 @@ test('font selection prefers the greater pitch and, from weight 0 up, the thicke
   assert.equal(chooseFont({ ...sel, weight: -2 }, [c({ id: 1, weight: -1 }), c({ id: 2, weight: -4 })]).id, 2);
 });
 
+test('font selection keeps every height within 0.25 point of the closest (IG 9-5, item 5)', () => {
+  const sel = { symbolSet: 277, spacing: 1, pitch: 10, height: 10, style: 1, weight: 0, typeface: 3 };
+  const c = (o) => ({ symbolSet: null, spacing: 1, pitch: 10, typeface: 3, kind: 'soft', scalable: false, weight: 0, ...o });
+  // 2.00 and 1.81 points off: both stay, and the style decides
+  assert.equal(chooseFont(sel, [c({ id: 1, height: 8, style: 1 }), c({ id: 2, height: 11.81, style: 0 })]).id, 1);
+  assert.equal(chooseFont(sel, [c({ id: 1, height: 8, style: 1 }), c({ id: 2, height: 11, style: 0 })]).id, 2);
+});
+
 test('a cross-hatch fill shows its lines at device resolution (IG 16-13)', async () => {
   const j = await open(`${EE}${E}*p300x400Y${E}*c900A${E}*c1500B${E}*c1G${E}*c3P\f`);
   const r = await j.renderPage(1, { scale: 1 });
@@ -163,6 +197,19 @@ test('a cross-hatch fill shows its lines at device resolution (IG 16-13)', async
     rows.add(row);
   }
   assert.deepEqual([...rows].sort(), ['#'.repeat(64), '.'.repeat(64)]);
+});
+
+test('a cross-hatch pattern turns with the orientation (IG 16-21)', async () => {
+  const j = await open(`${EE}${E}&l1O${E}*p300x400Y${E}*c900A${E}*c1500B${E}*c1G${E}*c3P\f`);
+  const r = await j.renderPage(1, { scale: 1 });
+  // in landscape the horizontal lines of pattern 3 run down the physical page
+  const cols = new Set();
+  for (let x = 1600; x < 1664; x++) {
+    let col = '';
+    for (let y = 5000; y < 5064; y++) col += r.pixels[(y * r.width + x) * 4] < 128 ? '#' : '.';
+    cols.add(col);
+  }
+  assert.deepEqual([...cols].sort(), ['#'.repeat(64), '.'.repeat(64)]);
 });
 
 // ------------------------------------------------------------------ library API (contracts)
@@ -244,6 +291,47 @@ test('whole-job passthrough may change the paper and eject pages (XL30 §2.2.1.2
   const pages = j.pages();
   assert.deepEqual(pages.map((p) => p.pageSize), [26, 26]);
   assert.deepEqual(await marks(j), [['rect@142,375'], ['rect@142,375']]);
+});
+
+test('consecutive PassThrough blocks are one PCL stream (XL30 §2.2)', async () => {
+  for (const before of [false, true]) {
+    const j = await open(xlSession((w) => {
+      w.beginPage({ size: 'eLetterPaper' });
+      if (before) w.source('brush', 0).source('pen', null).rect([50, 50, 100, 100]);
+      w.attr('Point', 'sint16_xy', [400, 400]).op('SetCursor');
+      w.op('PassThrough').data(`${E}*c10a10b0`);
+      w.op('PassThrough').data('P');
+      w.endPage();
+    }));
+    const m = (await marks(j))[0];
+    assert.ok(m.includes('rect@400,400'), `${before}: ${m}`);
+    assert.ok(!m.some((k) => k.startsWith('glyph')), `${before}: ${m}`);
+  }
+});
+
+test('whole-job passthrough changes the paper without a form feed (XL30 §2.2.1.2.1)', async () => {
+  const j = await open(xlSession((w) => {
+    w.beginPage({ size: 'eLetterPaper' });
+    w.op('PassThrough').data(`${E}&l26A${R}`);
+    w.endPage();
+  }));
+  assert.deepEqual(j.pages().map((p) => p.pageSize), [26]);
+  assert.deepEqual(await marks(j), [['rect@142,375']]);
+});
+
+test('a PassThrough row drawing on two pages maps back to the page asked for', async () => {
+  const j = await open(xlSession((w) => {
+    w.beginPage({ size: 'eLetterPaper' });
+    w.op('PassThrough').data(`${R}\f${R}`);
+    w.endPage();
+  }));
+  const hit = await j.hitTest(2, 155, 180);
+  assert.ok(hit);
+  const res = await j.marksOf(hit.commandRow, 2);
+  assert.equal(res.page, 2);
+  assert.deepEqual(res.pages, [1, 2]);
+  assert.equal(res.bounds.length, 1);
+  assert.ok(j.findCommands({ page: 2 }).rows.includes(hit.commandRow));
 });
 
 test('summary and pages describe the PCL XL parts', async () => {

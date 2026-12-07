@@ -39,6 +39,13 @@ export class Passthrough {
     const p = o.page.passBase ? { ...o.page, ...o.page.passBase } : o.page;
     this.page = p;
     this.wholeJob = !!o.wholeJob;
+    /** @type {Tokenizer|null} Tokenizer of the open run of PassThrough blocks. */
+    this.tk = null;
+    /** @type {Uint8Array|null} Bytes of a command that continues in the next block. */
+    this.rest = null;
+    this.restOffset = 0;
+    this.endOffset = 0;
+    this.row = -1;
     const defaults = { pageSize: p.pageSize ?? 2, orientation: p.orientation ?? 0 };
     const hooks = o.index ? { onPageEnd: () => o.onEject?.(this.geometry()) } : {};
     this.interp = new Interpreter({
@@ -137,7 +144,8 @@ export class Passthrough {
   }
 
   /**
-   * Draws one snippet.
+   * Draws one PassThrough data block. Consecutive blocks are one stream of PCL 5 (XL30 §2.2):
+   * a command may continue in the next block, so the stream stays open until close().
    * @param {Uint8Array} data PCL 5 bytes.
    * @param {number} offset Job offset of the bytes.
    * @param {number} row Command row the marks are traced to (the PassThrough operator).
@@ -145,43 +153,88 @@ export class Passthrough {
    * @returns {object[]} New marks (device dots on the physical page).
    */
   run(data, offset, row, cur) {
-    this.#enter(cur);
-    return this.#feed(data, offset, row);
+    if (!this.tk) this.#enter(cur);
+    return this.#feed(data, offset, row, false);
   }
 
   /**
-   * Feeds PCL 5 bytes to the interpreter, leaving out what a snippet may not do.
+   * True while a run of PassThrough blocks is open (see run()).
+   * @returns {boolean} Open.
+   */
+  get open() {
+    return this.tk !== null;
+  }
+
+  /**
+   * Ends a run of PassThrough blocks: a command still incomplete at its end is finished as it
+   * stands.
+   * @returns {object[]} New marks.
+   */
+  close() {
+    if (!this.tk) return [];
+    return this.#feed(new Uint8Array(0), this.endOffset, this.row, true);
+  }
+
+  /**
+   * The tokenizer of the open run of blocks, leaving out what a snippet may not do.
+   * @returns {Tokenizer} Tokenizer.
+   */
+  #tokenizer() {
+    if (this.tk) return this.tk;
+    const it = this.interp;
+    const onToken = this.wholeJob
+      // whole-job passthrough: page control, form feeds and resets act as in a PCL 5 job
+      ? (t) => {
+        if (t.kind !== 'uel' && t.kind !== 'pjl') it.token(t, this.row);
+      }
+      : (t) => {
+        if (t.kind === 'param' && PAGE_CONTROL.has(t.entry?.key)) return;
+        if (t.kind === 'uel' || t.kind === 'pjl') return;
+        if (t.kind === 'control' && t.byte === 0x0c) {
+          homeCursor(it.s); // a form feed does not eject the XL page
+          return;
+        }
+        it.done = false;
+        // a reset (Esc E) returns to the defaults, which hold the page's paper and orientation
+        it.token(t, this.row);
+      };
+    this.tk = new Tokenizer(onToken, { keepData: true });
+    this.tk.atStart = false; // PCL 5 data, never a PCL XL stream header
+    return this.tk;
+  }
+
+  /**
+   * Feeds PCL 5 bytes to the interpreter; bytes of an incomplete command wait for the next block.
    * @param {Uint8Array} data Bytes.
    * @param {number} offset Job offset of the bytes.
    * @param {number} row Command row.
+   * @param {boolean} final True to end the run of blocks.
    * @returns {object[]} New marks.
    */
-  #feed(data, offset, row) {
+  #feed(data, offset, row, final) {
     const it = this.interp;
     const first = it.marks.length;
-    if (this.wholeJob) {
-      // whole-job passthrough: page control, form feeds and resets act as in a PCL 5 job
-      const tk = new Tokenizer((t) => {
-        if (t.kind !== 'uel' && t.kind !== 'pjl') it.token(t, row);
-      }, { keepData: true });
-      tk.feed(data, offset, true);
-      tk.finish(offset + data.length);
-      return it.marks.slice(first);
+    this.row = row;
+    const tk = this.#tokenizer();
+    let buf = data;
+    let base = offset;
+    if (this.rest) {
+      buf = new Uint8Array(this.rest.length + data.length);
+      buf.set(this.rest);
+      buf.set(data, this.rest.length);
+      base = this.restOffset;
+      this.rest = null;
     }
-    const tk = new Tokenizer((t) => {
-      if (t.kind === 'param' && PAGE_CONTROL.has(t.entry?.key)) return;
-      if (t.kind === 'uel' || t.kind === 'pjl') return;
-      if (t.kind === 'control' && t.byte === 0x0c) {
-        homeCursor(it.s); // a form feed does not eject the XL page
-        return;
-      }
-      it.done = false;
-      // a reset (Esc E) returns to the defaults, which hold the page's paper and orientation
-      it.token(t, row);
-    }, { keepData: true });
-    tk.feed(data, offset, true);
-    tk.finish(offset + data.length);
-    it.done = false;
+    this.endOffset = offset + data.length;
+    const used = tk.feed(buf, base, final);
+    if (final) {
+      tk.finish(this.endOffset);
+      this.tk = null;
+    } else if (used < buf.length) {
+      this.rest = buf.slice(used);
+      this.restOffset = base + used;
+    }
+    if (!this.wholeJob) it.done = false;
     return it.marks.slice(first);
   }
 
@@ -198,13 +251,14 @@ export class Passthrough {
    * @returns {{marks: object[], cursor: number[]}} Marks and the cursor after the text.
    */
   text(select, codes, cur, next, offset, row) {
-    const marks = this.#feed(select, offset, row);
+    const marks = this.close();
+    marks.push(...this.#feed(select, offset, row, true));
     let p = cur ?? this.cursor();
     for (let i = 0; i < codes.length; i++) {
       this.#enter(p);
       // transparent print data: every code is a character, not a control code (IG 5-7)
       const b = Uint8Array.of(0x1b, 0x26, 0x70, 0x31, 0x58, codes[i] & 0xff);
-      marks.push(...this.#feed(b, offset, row));
+      marks.push(...this.#feed(b, offset, row, true));
       p = next(i, p, this.cursor());
     }
     return { marks, cursor: p };

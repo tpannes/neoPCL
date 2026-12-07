@@ -771,7 +771,7 @@ export class AppShell extends HTMLElement {
    * @returns {Promise<void>} Done.
    */
   async #showOnPage(row) {
-    const res = await this.client.call('job.marksOf', this.jobId, row);
+    const res = await this.client.call('job.marksOf', this.jobId, row, this.pageView.current);
     if (!res) return;
     await this.toggleInspector(false);
     this.pageView.goTo(res.page);

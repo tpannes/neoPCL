@@ -318,6 +318,7 @@
     "diag.unsupportedValue": "未対応の値",
     "diag.unsupportedCompression": "未対応の圧縮",
     "diag.pjlUnknown": "不明な PJL コマンド",
+    "diag.pjlVariable": "この修飾子では無効な PJL 変数",
     "diag.unknownXlTag": "不明な PCL XL タグ",
     "diag.xlAttribute": "PCL XL 属性エラー",
     "diag.xlSequence": "順序が不正な PCL XL 演算子",

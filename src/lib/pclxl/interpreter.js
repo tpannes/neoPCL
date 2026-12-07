@@ -159,6 +159,8 @@ export class XlInterpreter {
     if (e.kind !== 'xlop') return;
     const op = OPERATORS.get(e.tag);
     if (!op || op.ignored) return;
+    // consecutive PassThrough blocks are one PCL 5 stream (XL30 §2.2); any other operator ends it
+    if (op.name !== 'PassThrough') this.closePass();
     const a = byName(e.attrs, e.tag);
     if (READS_DATA.has(op.name) && !(POINT_DATA.has(op.name) && a.NumberOfPoints === undefined)) {
       this.pending = { op: op.name, a, raw: e.attrs, at: e.offset, row: this.row };
@@ -1054,6 +1056,22 @@ export class XlInterpreter {
   }
 
   /**
+   * Ends an open run of PassThrough blocks and takes the marks of a command it completes.
+   * @returns {void}
+   */
+  closePass() {
+    const pt = this.passthrough;
+    if (!pt?.open) return;
+    const marks = pt.close();
+    if (pt.wholeJob) return;
+    for (const m of marks) {
+      if (this.depth) m.callRow = this.callRow;
+      this.marks.push(m);
+    }
+    this.#passChars();
+  }
+
+  /**
    * PassThrough (XL30 §2.2): draws the PCL 5 data on this page (research X12). The PCL 5 marks
    * are traced to the PassThrough operator.
    * @param {Uint8Array} data PCL 5 bytes.
@@ -1065,7 +1083,7 @@ export class XlInterpreter {
     if (this.page.passPages) {
       // whole-job passthrough (XL30 §2.2.1.2.1): its marks are taken when the page is done
       this.passthrough ??= new Passthrough({ store: this.store, page: this.page, deviceDpi: this.dpi, textOnly: this.o.textOnly, wholeJob: true });
-      this.passthrough.run(data, offset, this.row, null);
+      this.passthrough.run(data, offset, this.row, this.gs.cur ?? null);
       return;
     }
     this.passthrough ??= new Passthrough({ store: this.store, page: this.page, deviceDpi: this.dpi, textOnly: this.o.textOnly });
@@ -1201,6 +1219,7 @@ export function interpretXlPage(bytes, page, o) {
   const xlPage = page.passBase ? { ...page, ...page.passBase } : page;
   const it = new XlInterpreter({ store: o.store, page: xlPage, deviceDpi: o.deviceDpi, textOnly: o.textOnly, jpeg: o.jpeg });
   it.run(scanAll(bytes, page.start, { littleEndian: page.xl?.littleEndian ?? true }), o.firstRow, o.rowAt);
+  it.closePass();
   if (page.passPages && it.passthrough) {
     // the PCL 5 page this entry shows; the PCL XL marks (all after the passthrough, since it
     // came before any) belong to the last page only

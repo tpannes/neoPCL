@@ -15,6 +15,33 @@ const KNOWN = new Set([
 ]);
 
 /**
+ * General environment variables (PJL TRM ch. 6, "Environment Variables"): valid in SET and
+ * DEFAULT without a modifier. `LPARM:<language>` qualifies only variables of that printer
+ * language (PJL TRM pp. 6-14, 6-47), so a general variable with it is not valid.
+ */
+const GENERAL = new Set(['COPIES', 'QTY', 'RESOLUTION', 'PAPER', 'MEDIASOURCE', 'ORIENTATION', 'DUPLEX', 'BINDING']);
+
+/**
+ * Variables of a SET or DEFAULT line that change the general environment: all of them without
+ * a modifier, none with `LPARM:` or `IPARM:` (these never change a general variable).
+ * @param {PjlCommand} c Parsed line.
+ * @returns {Record<string,string>} Variables to apply.
+ */
+export function environmentVariables(c) {
+  return c.modifier ? {} : c.variables;
+}
+
+/**
+ * General variables a SET or DEFAULT line qualifies with a modifier (not valid, see GENERAL).
+ * @param {PjlCommand} c Parsed line.
+ * @returns {string[]} Variable names.
+ */
+export function misqualifiedVariables(c) {
+  if (!c.modifier || (c.command !== 'SET' && c.command !== 'DEFAULT')) return [];
+  return Object.keys(c.variables).filter((k) => GENERAL.has(k));
+}
+
+/**
  * @typedef {object} PjlCommand
  * @property {number} offset Byte offset of the line.
  * @property {string} text The line as written (without line end).
@@ -154,9 +181,9 @@ export class PjlState {
     if (c.command === 'JOB' && s.jobName === null && c.name) s.jobName = c.name;
     if (c.command === 'ENTER' && c.variables.LANGUAGE) s.language = c.variables.LANGUAGE.toUpperCase();
     if (c.command === 'INITIALIZE') this.user = emptySettings();
-    if (c.command === 'DEFAULT') applyVariables(this.user, c.variables);
+    if (c.command === 'DEFAULT') applyVariables(this.user, environmentVariables(c));
     if (RESETS.has(c.command)) this.current = { ...this.user };
-    if (c.command === 'SET') applyVariables(this.current, c.variables);
+    if (c.command === 'SET') applyVariables(this.current, environmentVariables(c));
     // the settings a language part prints with: the current environment at ENTER LANGUAGE (a
     // reset condition after the job, such as EOJ, does not change them)
     if (c.command === 'ENTER') this.entered = true;
