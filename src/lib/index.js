@@ -19,9 +19,10 @@ export { setFontLoader } from './fonts/substitutes.js';
  * Opens a job: detects its language and builds its index.
  * @param {import('./io/byte-source.js').ByteSource} source The job's bytes.
  * @param {{name?: string, onProgress?: (p: object) => void, onPage?: (page: object) => void,
- *   signal?: AbortSignal, userFonts?: object[],
+ *   signal?: AbortSignal, userFonts?: object[], encodingOverrides?: Record<string, string>,
  *   decodeJpeg?: (bytes: Uint8Array) => Promise<{width: number, height: number, pixels: Uint8ClampedArray}|null>}} [options]
- *   Callbacks, the user fonts (see Job.setUserFonts) and the JPEG decoder for PCL XL images
+ *   Callbacks, the user fonts (see Job.setUserFonts), the code pages chosen per font name (see
+ *   Job.setEncodings) and the JPEG decoder for PCL XL images
  *   (the browser's; without it JPEG blocks are reported and left white).
  * @returns {Promise<Job>} The opened job; a job in another language resolves with
  *   `state: 'rejected'`.
@@ -29,7 +30,7 @@ export { setFontLoader } from './fonts/substitutes.js';
 export async function openJob(source, options = {}) {
   const head = await source.read(0, 4096);
   const det = detectLanguage(head);
-  if (det.language !== 'pcl5' && det.language !== 'pclxl') {
+  if (det.language !== 'pcl5' && det.language !== 'pclxl' && !det.viaPjl) {
     const diagnostics = new DiagnosticList();
     if (det.language === 'unknown') diagnostics.add('notPcl', 'The file does not contain PCL', { offset: 0, params: { reason: det.reason } });
     else diagnostics.add('unsupportedLanguage', `The job is in ${det.language.toUpperCase()}, which neoPCL cannot show`, { offset: 0, params: { language: det.language } });
@@ -44,17 +45,26 @@ export async function openJob(source, options = {}) {
     signal: options.signal,
   });
   const { language, state } = jobLanguage(index, det.language);
-  return new Job(source, index, { name: options.name, userFonts, language, state, decodeJpeg: options.decodeJpeg });
+  if (state === 'rejected' && det.viaPjl && !index.diagnostics.items.some((d) => d.code === 'unsupportedLanguage')) {
+    index.diagnostics.add('unsupportedLanguage', `The job is in ${det.language.toUpperCase()}, which neoPCL cannot show`, { offset: 0, params: { language: det.language } });
+  }
+  const job = new Job(source, index, { name: options.name, userFonts, language, state, decodeJpeg: options.decodeJpeg });
+  if (options.encodingOverrides) job.setEncodings(options.encodingOverrides);
+  return job;
 }
 
 /**
  * Language and state of an indexed job (data-model.md "Job"): 'pcl5', 'pclxl' or 'mixed' from
- * the languages of its pages; a job entirely in the PCL XL ASCII binding stays rejected.
+ * the languages of its pages; a job entirely in the PCL XL ASCII binding stays rejected, and so
+ * does a job whose PJL header enters another language (FR-090) and that has no PCL page.
  * @param {{pages: object[], xlStreams: object[]}} index Index.
  * @param {string} detected Language detected from the job's start.
  * @returns {{language: string, state: 'ready'|'rejected'}} Language and state.
  */
 export function jobLanguage(index, detected) {
+  if (detected !== 'pcl5' && detected !== 'pclxl' && index.pages.length === 0) {
+    return { language: detected, state: 'rejected' };
+  }
   const langs = new Set(index.pages.map((p) => p.language ?? 'pcl5'));
   const language = langs.size > 1 ? 'mixed' : langs.has('pclxl') ? 'pclxl' : detected === 'pclxl' ? 'pclxl' : 'pcl5';
   const asciiOnly = detected === 'pclxl' && index.pages.length === 0 && index.xlStreams.length > 0

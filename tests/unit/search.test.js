@@ -46,7 +46,8 @@ test('stepping starts at the first occurrence on or after a page', async () => {
   const j = await openJob(fromBytes(twoPages, 't.pcl'));
   assert.equal((await j.search('künstler', { from: 2 })).first, 2);
   assert.equal((await j.search('künstler', { from: 1 })).first, 0);
-  assert.equal((await j.search('straße', { from: 3 })).first, 0, 'wraps to the first hit');
+  // no hit on or after page 3: −1 (library-api.md); the viewer starts again at the first hit
+  assert.equal((await j.search('straße', { from: 3 })).first, -1);
   await j.close();
 });
 

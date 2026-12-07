@@ -12,8 +12,9 @@
  *
  * Scaling down: each mark is split into runs of equal source color; the share of every output
  * pixel a run covers is accumulated, and the pixel becomes the covered share of the result color
- * plus the uncovered share of what was there (box filter). Patterns are drawn as their average
- * color (shading as an even mix, research R7).
+ * plus the uncovered share of what was there (box filter). Shading is drawn as an even mix
+ * (research R7); cross-hatch and user patterns show their dots when an output pixel spans at
+ * most a few device dots, and their average color in smaller views.
  *
  * PCL XL additions (feature 002, research X6, X7): any mark may carry a clip `region`
  * (ClipRegion) besides its clip rectangle; `image` marks are images under an arbitrary affine
@@ -322,6 +323,44 @@ function textureOf(p) {
   return { on: p.color, off: [255, 255, 255], density: p.density };
 }
 
+/** Largest number of device dots per output pixel (each way) at which pattern dots are drawn. */
+const PATTERN_DOTS = 4;
+
+/**
+ * Function giving the share of set pattern dots under one output pixel, for cross-hatch and
+ * one-bit user patterns when the view is large enough to show them (IG 16-13, 16-18; research
+ * R7); null where the even mix of `density` is used instead.
+ * @param {object} ctx Render context.
+ * @param {object} p Paint with `image`, `ref` (device dots) and `dots` (device dots per
+ *   pattern dot).
+ * @returns {((x: number, y: number) => number)|null} Share 0–1 for output pixel x, y.
+ */
+function patternShare(ctx, p) {
+  const img = p.image;
+  if (!img || img.colored || !p.ref || !(p.dots > 0)) return null;
+  const per = 1 / ctx.scale; // device dots per output pixel
+  if (per > PATTERN_DOTS) return null;
+  const n = Math.max(1, Math.ceil(per));
+  const step = per / n;
+  const [rx, ry] = p.ref;
+  const f = p.dots;
+  const { width, height, stride, bits } = img;
+  const at = (dx, dy) => {
+    const u = ((Math.floor((dx - rx) / f) % width) + width) % width;
+    const v = ((Math.floor((dy - ry) / f) % height) + height) % height;
+    return (bits[v * stride + (u >> 3)] >> (7 - (u & 7))) & 1;
+  };
+  return (x, y) => {
+    const dx0 = (x + ctx.ox) * per;
+    const dy0 = (y + ctx.oy) * per;
+    let on = 0;
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < n; i++) on += at(dx0 + (i + 0.5) * step, dy0 + (j + 0.5) * step);
+    }
+    return on / (n * n);
+  };
+}
+
 /**
  * Creates the function that adds one run (device rectangle of one source color) to the band's
  * accumulator.
@@ -352,6 +391,8 @@ function makeDepositor(ctx, band, acc, bw, p, tex) {
     parts.push([1 - dens, tex.off, p.pt]);
   }
   const res = [0, 0, 0];
+  const share = patternShare(ctx, p);
+  if (share) return patternDepositor(ctx, band, acc, bw, p, tex, share);
   return (x0, y0, x1, y1, sr, sg, sb) => {
     const fx0 = x0 * s - ox;
     const fy0 = y0 * s - oy;
@@ -388,6 +429,60 @@ function makeDepositor(ctx, band, acc, bw, p, tex) {
           acc[a + 2] += res[2] * area;
           acc[a + 3] += area;
         }
+      }
+    }
+  };
+}
+
+/**
+ * Depositor for a paint whose pattern dots are drawn: every output pixel takes the pattern's
+ * foreground where its dots are set and the white of the pattern where they are clear (left
+ * out under a black source when the pattern is transparent).
+ * @param {object} ctx Render context.
+ * @param {object} band Band.
+ * @param {Float32Array} acc Accumulator.
+ * @param {number} bw Band width.
+ * @param {object} p Paint.
+ * @param {object} tex Texture.
+ * @param {(x: number, y: number) => number} share Share of set pattern dots per output pixel.
+ * @returns {(x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => void}
+ *   Depositor taking device coordinates and the source color.
+ */
+function patternDepositor(ctx, band, acc, bw, p, tex, share) {
+  const s = ctx.scale;
+  const { ox, oy, rgb, W } = ctx;
+  const rop = p.rop;
+  const on = [0, 0, 0];
+  const off = [0, 0, 0];
+  return (x0, y0, x1, y1, sr, sg, sb) => {
+    const fx0 = x0 * s - ox;
+    const fy0 = y0 * s - oy;
+    const fx1 = x1 * s - ox;
+    const fy1 = y1 * s - oy;
+    const ix0 = Math.max(band.x0, Math.floor(fx0));
+    const iy0 = Math.max(band.y0, Math.floor(fy0));
+    const ix1 = Math.min(band.x1, Math.ceil(fx1));
+    const iy1 = Math.min(band.y1, Math.ceil(fy1));
+    if (ix1 <= ix0 || iy1 <= iy0) return;
+    const skipOff = p.pt && sr === 0 && sg === 0 && sb === 0;
+    for (let y = iy0; y < iy1; y++) {
+      const wy = Math.min(fy1, y + 1) - Math.max(fy0, y);
+      if (wy <= 0) continue;
+      let a = ((y - band.y0) * bw + (ix0 - band.x0)) * 4;
+      let d = (y * W + ix0) * 3;
+      for (let x = ix0; x < ix1; x++, a += 4, d += 3) {
+        const area = (Math.min(fx1, x + 1) - Math.max(fx0, x)) * wy;
+        if (area <= 0) continue;
+        const k = share(x, y);
+        const wOn = area * k;
+        const wOff = skipOff ? 0 : area * (1 - k);
+        for (let c = 0; c < 3; c++) {
+          const sc = c === 0 ? sr : c === 1 ? sg : sb;
+          on[c] = rop3(rop, sc, tex.on[c], rgb[d + c]);
+          off[c] = rop3(rop, sc, tex.off[c], rgb[d + c]);
+          acc[a + c] += on[c] * wOn + off[c] * wOff;
+        }
+        acc[a + 3] += wOn + wOff;
       }
     }
   };

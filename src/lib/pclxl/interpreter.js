@@ -14,11 +14,11 @@
  * reports what depends on drawing (undefined patterns, JPEG blocks that could not be decoded).
  */
 
-import { OPERATORS, DATA_TYPES } from './registry.js';
+import { OPERATORS, DATA_TYPES, XL_ERRORS } from './registry.js';
 import { byName, str, num } from './attrs.js';
 import { measureUnit } from './media.js';
 import { scanAll } from './scanner.js';
-import { multiply, apply, applyVector, invert, defaultCtm, defaultState, pushState } from './state.js';
+import { multiply, apply, applyVector, invert, defaultCtm, defaultState, pushState, meanScale } from './state.js';
 import {
   moveTo, moveToDevice, lineTo, curveTo, closeSubpath, rectangle, ellipse, roundRectangle, arc,
   fillPolygons, strokePolygons,
@@ -317,6 +317,7 @@ export class XlInterpreter {
       case 'SetClipRectangle': {
         const box = a.BoundingBox ?? [0, 0, 0, 0];
         const exterior = num(a.ClipRegion, 0) === 1;
+        this.#checkClipMode(exterior, at);
         const pts = [];
         for (const [x, y] of [[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]]) pts.push(...apply(gs.ctm, x, y));
         const upright = !exterior && Math.abs(gs.ctm[1]) < 1e-9 && Math.abs(gs.ctm[2]) < 1e-9;
@@ -333,6 +334,7 @@ export class XlInterpreter {
       case 'SetClipIntersect': {
         const polys = fillPolygons(gs.path);
         const exterior = num(a.ClipRegion, 0) === 1;
+        this.#checkClipMode(exterior, at);
         this.#clipPart(polys, gs.clipMode === 1 ? 'evenodd' : 'nonzero', exterior, name === 'SetClipReplace');
         gs.path = [];
         break;
@@ -477,6 +479,17 @@ export class XlInterpreter {
       return { kind: 'color', color: [g, g, g] };
     }
     return { kind: 'color', color: [0, 0, 0] };
+  }
+
+  /**
+   * Reports ClipModeMismatch (XL20 App. H, SetClipReplace/SetClipIntersect/SetClipRectangle
+   * errors): an exterior clip region needs the even-odd clip mode. The clip is applied anyway.
+   * @param {boolean} exterior ClipRegion is eExterior.
+   * @param {number} at Offset of the operator.
+   * @returns {void}
+   */
+  #checkClipMode(exterior, at) {
+    if (exterior && this.gs.clipMode !== 1) this.report('xlAttribute', `ClipModeMismatch: ${XL_ERRORS.ClipModeMismatch.toLowerCase()}`, at);
   }
 
   /**
@@ -904,6 +917,13 @@ export class XlInterpreter {
     }
     gs.cur = p;
     if (!polys.length) return;
+    // pseudo-bold (XL20 SetCharBoldValue): the outlines grow by bold value × character height
+    // (user units), half inside and half outside, drawn as a round-joined stroke of the outline
+    if (gs.charBold > 0 && gs.font.size > 0) {
+      const path = polys.map((pts) => ({ pts, closed: true }));
+      const stroke = strokePolygons({ ...gs, ctm: [1, 0, 0, 1, 0, 0], path, penWidth: gs.charBold * gs.font.size * meanScale(gs.ctm), cap: 1, join: 1, dash: null });
+      polys.push(...stroke.polys);
+    }
     if (toPath) {
       for (const poly of polys) gs.path.push({ pts: poly, closed: true });
     } else if (brush) this.#pathMark(polys, 'nonzero', brush, 1);
@@ -947,6 +967,14 @@ export class XlInterpreter {
    * @returns {void}
    */
   #passChars() {
+    this.takePassChars();
+  }
+
+  /**
+   * Takes the passthrough interpreter's new characters into the page text (see #passChars).
+   * @returns {void}
+   */
+  takePassChars() {
     const pt = this.passthrough;
     if (!pt || !this.o.textOnly) return;
     const chars = pt.chars;
@@ -1034,6 +1062,12 @@ export class XlInterpreter {
    */
   #passThrough(data, offset) {
     if (!data.length) return;
+    if (this.page.passPages) {
+      // whole-job passthrough (XL30 §2.2.1.2.1): its marks are taken when the page is done
+      this.passthrough ??= new Passthrough({ store: this.store, page: this.page, deviceDpi: this.dpi, textOnly: this.o.textOnly, wholeJob: true });
+      this.passthrough.run(data, offset, this.row, null);
+      return;
+    }
     this.passthrough ??= new Passthrough({ store: this.store, page: this.page, deviceDpi: this.dpi, textOnly: this.o.textOnly });
     for (const m of this.passthrough.run(data, offset, this.row, this.gs.cur ?? null)) {
       if (this.depth) m.callRow = this.callRow;
@@ -1163,8 +1197,20 @@ function intersectBox(b, clip, region) {
  * @returns {XlInterpreter} Interpreter after the page (marks, chars, diagnostics).
  */
 export function interpretXlPage(bytes, page, o) {
-  const it = new XlInterpreter({ store: o.store, page, deviceDpi: o.deviceDpi, textOnly: o.textOnly, jpeg: o.jpeg });
+  // a page split by whole-job passthrough is drawn with the PCL XL page's own paper
+  const xlPage = page.passBase ? { ...page, ...page.passBase } : page;
+  const it = new XlInterpreter({ store: o.store, page: xlPage, deviceDpi: o.deviceDpi, textOnly: o.textOnly, jpeg: o.jpeg });
   it.run(scanAll(bytes, page.start, { littleEndian: page.xl?.littleEndian ?? true }), o.firstRow, o.rowAt);
+  if (page.passPages && it.passthrough) {
+    // the PCL 5 page this entry shows; the PCL XL marks (all after the passthrough, since it
+    // came before any) belong to the last page only
+    const last = page.passPage === page.passPages - 1;
+    const pass = it.passthrough.interp;
+    it.marks = [...pass.marks, ...(last ? it.marks : [])];
+    if (!last) it.chars.length = 0;
+    it.passCharCount = 0;
+    it.takePassChars();
+  }
   return it;
 }
 

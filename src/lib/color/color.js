@@ -61,10 +61,13 @@ export function decodeCid(d) {
     white.push((1 << n) - 1);
     black.push(0);
   }
+  // long form (Color TRM 2-17, 2-18): six signed 16-bit references, the three white
+  // references at bytes 6, 8, 10, then the three black references at bytes 12, 14, 16
   if (d.length >= 18 && (space === 0 || space === 1)) {
+    const int16 = (o) => ((d[o] << 8) | d[o + 1]) << 16 >> 16;
     for (let i = 0; i < 3; i++) {
-      white[i] = (d[6 + i * 4] << 8) | d[7 + i * 4];
-      black[i] = (d[8 + i * 4] << 8) | d[9 + i * 4];
+      white[i] = int16(6 + i * 2);
+      black[i] = int16(12 + i * 2);
     }
   }
   const indexed = encoding === 0 || encoding === 1;

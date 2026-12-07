@@ -55,7 +55,8 @@ export class AppShell extends HTMLElement {
     client.on('ready', (e) => this.#onReady(e));
     client.on('diagnostic', (e) => this.#onDiagnostic(e));
     client.on('pagesInvalidated', (e) => {
-      if (e.jobId === this.jobId) {
+      // a code page change only changes the page text, not the drawing
+      if (e.jobId === this.jobId && !e.textOnly) {
         this.pageView.invalidate();
         this.thumbs.invalidate();
       }
@@ -366,13 +367,12 @@ export class AppShell extends HTMLElement {
     const userFonts = toLibraryFonts(await listUserFonts());
     for (const file of files) {
       try {
-        const { jobId } = await this.client.call('open', file, file.name, userFonts);
+        // code pages the user chose per font name (FR-072)
+        const { jobId } = await this.client.call('open', file, file.name, { userFonts, encodingOverrides: loadPrefs().encodings ?? {} });
         // Register the job before awaiting anything else: the worker indexes right after the
         // reply, and the events of a small job arrive while a later call is still pending.
         const job = { jobId, name: file.name, pages: [], summary: null, diagnostics: [], done: 0, total: file.size };
         this.jobs.set(jobId, job);
-        // code pages the user chose per font name (FR-072)
-        this.client.call('job.setEncodings', jobId, loadPrefs().encodings).catch(() => {});
         this.jobSelect.append(el('option', { attrs: { value: String(jobId) }, text: file.name }));
         if (firstId === null) {
           firstId = jobId;
@@ -504,7 +504,7 @@ export class AppShell extends HTMLElement {
     if (rejected) {
       const lang = job.summary.language;
       const key = lang === 'unknown' ? 'rejected.notPcl' : 'rejected.language';
-      const name = { pclxl: 'PCL XL', postscript: 'PostScript', pdf: 'PDF' }[lang] ?? lang;
+      const name = { pclxl: 'PCL XL', postscript: 'PostScript', pdf: 'PDF' }[lang] ?? String(lang).toUpperCase();
       this.rejectedText.dataset.i18n = key;
       this.rejectedText.dataset.i18nParams = JSON.stringify({ name: job.name, language: name });
       this.rejectedText.textContent = t(key, { name: job.name, language: name });

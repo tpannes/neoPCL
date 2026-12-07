@@ -13,6 +13,7 @@ import { pageSize } from '../pcl/state.js';
 import { residentFont, parseFontHeader } from './fonts.js';
 import { substituteLabel } from '../fonts/substitutes.js';
 import { XlScanner } from './scanner.js';
+import { Passthrough } from './passthrough.js';
 
 /** Operators whose embedded data the index keeps (fonts, characters, patterns, streams, passthrough). */
 /** Operators that draw or need the page's coordinate system: legal only inside a page (XL20 §3.3, App. K IllegalOperatorSequence). */
@@ -22,6 +23,8 @@ const PAGE_ONLY = new Set(['ArcPath', 'BezierPath', 'BezierRelPath', 'Chord', 'C
   'SetPageOrigin', 'SetPageRotation', 'SetPageScale', 'SetPageDefaultCTM', 'SetCursor', 'SetCursorRel']);
 /** Attribute that announces the length of an operator's data block. */
 const DATA_LENGTH_ATTR = { ReadFontHeader: 'FontHeaderLength', ReadChar: 'CharDataSize', ReadStream: 'StreamDataLength' };
+/** Operators that put marks on the page (whole-job passthrough must come before them, XL30 §2.2.1.2.1). */
+const MARKING = new Set(['PaintPath', 'Rectangle', 'RoundRectangle', 'Ellipse', 'Chord', 'Pie', 'Text', 'ReadImage', 'ScanLineRel', 'ExecStream']);
 const NEED_DATA = new Set([OP.get('ReadFontHeader'), OP.get('ReadChar'), OP.get('ReadRastPattern'), OP.get('ReadStream'), OP.get('PassThrough')]);
 /** Resource kinds owned by a PCL XL session. */
 export const XL_RESOURCES = Object.freeze(['xlfont', 'xlchar', 'xlpattern', 'xlstream']);
@@ -206,6 +209,7 @@ export class XlIndexer {
     const at = e.offset;
     const store = this.o.store;
     this.#sequence(op.name, at, row);
+    if (this.page && MARKING.has(op.name)) this.page.marked = true;
     const lenAttr = DATA_LENGTH_ATTR[op.name];
     this.declared = lenAttr && typeof a[lenAttr] === 'number' ? { op: op.name, attr: lenAttr, n: a[lenAttr] } : null;
     switch (op.name) {
@@ -489,6 +493,19 @@ export class XlIndexer {
       case OP.get('ReadStream'):
         this.streamDef?.parts.push(e.data.slice());
         break;
+      case OP.get('PassThrough'): {
+        // whole-job passthrough (XL30 §2.2.1.2.1): before any mark on the page, PCL 5 may eject
+        // pages and change the paper; the index finds where
+        const p = this.page;
+        if (!p || (p.marked && !p.wholeJob)) break;
+        if (!p.wholeJob) {
+          const ejects = [];
+          const pass = new Passthrough({ store, page: p, deviceDpi: 600, wholeJob: true, index: true, onEject: (g) => ejects.push(g) });
+          p.wholeJob = { pass, ejects };
+        }
+        p.wholeJob.pass.run(e.data, e.dataOffset ?? e.offset, this.lastOpRow, null);
+        break;
+      }
       case OP.get('ReadRastPattern'): {
         const b = this.pattern?.blocks.at(-1);
         if (b) b.data = e.data.slice();
@@ -555,7 +572,23 @@ export class XlIndexer {
     p.streams = [...p.streams];
     for (const id of this.pagePatterns) this.o.store.remove('xlpattern', id, end);
     this.pagePatterns = [];
-    this.o.pageDone(p);
+    const whole = p.wholeJob;
+    delete p.wholeJob;
+    delete p.marked;
+    if (!whole || !whole.ejects.length) {
+      this.o.pageDone(p);
+      return;
+    }
+    // one page per PCL 5 page of the whole-job passthrough, each with its own paper; all are
+    // drawn from the bytes of the PCL XL page
+    const pages = [...whole.ejects, whole.pass.geometry()];
+    const passBase = { pageSize: p.pageSize, orientation: p.orientation, size: p.size };
+    pages.forEach((g, i) => {
+      this.o.pageDone({
+        ...p, number: this.o.nextPageNumber(), pageSize: g.pageSize, orientation: g.orientation, size: g.size,
+        passBase, passPage: i, passPages: pages.length,
+      });
+    });
   }
 
   /**

@@ -36,7 +36,10 @@ export const SLICE_SIZE = 4 * 1024 * 1024;
  * @property {number} rasterRes Raster resolution in dpi when the page ended (`Esc*t#R`).
  * @property {number[]} fonts Font IDs used.
  * @property {number[]} macros Macro IDs used.
+ * @property {number[]} macroDefs Definition offsets of the macro versions used.
  * @property {string} reason Why the page ended.
+ * @property {number} [skipEjects] Page ejects to pass over when drawing a page that starts
+ *   inside a multi-page macro (IG 18.7 rule 1).
  */
 
 /**
@@ -65,11 +68,13 @@ export async function buildIndex(source, o = {}) {
 
   const interp = new Interpreter({ mode: 'index', store, diagnostics, deviceDpi: o.deviceDpi ?? 600, fonts: o.fonts });
   let current = null;
-  const startPage = (start) => {
+  const startPage = (start, resume = null) => {
     interp.page = pages.length + 1;
     current = {
-      number: pages.length + 1, start, snapshot: snapshot(interp.s), defaults: { ...interp.defaults },
+      number: pages.length + 1, start, snapshot: snapshot(resume?.state ?? interp.s), defaults: { ...interp.defaults },
     };
+    // a page that starts inside a macro: drawn from the macro's call, passing over earlier ejects
+    if (resume) current.skipEjects = resume.skipEjects;
   };
   startPage(0);
   interp.hooks = {
@@ -78,13 +83,13 @@ export async function buildIndex(source, o = {}) {
       const page = {
         ...current, end, reason, duplex: s.duplex, side: s.side, copies: s.copies,
         pageSize: s.pageSize, orientation: s.orientation, paperSource: s.paperSource, unit: s.unit, rasterRes: s.rasterRes,
-        fonts: [...interp.pageFonts], macros: [...interp.pageMacros],
+        fonts: [...interp.pageFonts], macros: [...interp.pageMacros], macroDefs: [...interp.pageMacroDefs],
       };
       pages.push(page);
       o.onPage?.(page);
     },
-    onPageStart: ({ start }) => startPage(start),
-    onPjl: (t) => pjl.add(t.text, t.offset),
+    onPageStart: ({ start, resume }) => startPage(start, resume),
+    onPjl: (t) => pjl.add(t.text, t.offset, t.length),
     onMacroStart: (offset) => {
       capture = { upTo: offset, parts: [] };
     },

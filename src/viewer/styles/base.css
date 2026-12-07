@@ -1637,6 +1637,11 @@ dialog.fonts h3 {
   border-bottom: 1px solid var(--border);
 }
 
+/* the library's English detail below the translated kind of a diagnostic */
+.log td .small {
+  font-size: 11px;
+}
+
 .log th {
   position: sticky;
   top: 0;

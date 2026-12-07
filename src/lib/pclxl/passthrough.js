@@ -3,15 +3,21 @@
  * operator is PCL 5. One PCL 5 interpreter belongs to the PCL XL page being drawn. Each snippet
  * is drawn on that page with the page's paper and orientation; on entry the PCL cursor takes
  * the PCL XL cursor and the PCL unit is the session's UnitsPerMeasure; the top margin is 1/6
- * inch. The PCL 5 state is kept from one snippet to the next on the page. All snippets are
- * treated as "snippet passthrough" (XL30 §2.2.1.2.2): page control commands are ignored, a form
- * feed returns the cursor to the top of the text area and a reset does not end the page.
+ * inch. The PCL 5 state is kept from one snippet to the next on the page.
+ *
+ * Passthrough data that comes after BeginPage and before the page has marks is "whole-job
+ * passthrough" (XL30 §2.2.1.2.1): it may change the paper, and form feeds and resets eject pages,
+ * so one PCL XL page can hold several PCL 5 pages. The index runs that data once to find the
+ * ejects (`index` mode, `onEject`); each resulting page is drawn by running it again and keeping
+ * only what falls between the ejects before and after it (`passPage`).
+ * Other passthrough data is a "snippet" (XL30 §2.2.1.2.2): page control commands are ignored, a
+ * form feed returns the cursor to the top of the text area and a reset does not end the page.
  * Fonts selected with PCLSelectFont (§2.3) are shared with the PCL 5 snippets.
  */
 
 import { Interpreter } from '../pcl/interpreter.js';
 import { Tokenizer } from '../pcl/tokenizer.js';
-import { applyFormat, homeCursor, U } from '../pcl/state.js';
+import { applyFormat, homeCursor, pageSize, U } from '../pcl/state.js';
 import { measureUnit } from './media.js';
 
 /** PCL 5 page control commands a snippet may not use (XL30 §2.2.1.2.2). */
@@ -22,14 +28,24 @@ const PAGE_CONTROL = new Set(['&lA', '&lO', '&lS', '&lH', '&lM', '&lG', '&lT', '
  */
 export class Passthrough {
   /**
-   * @param {{store: object, page: object, deviceDpi: number, textOnly?: boolean}} o The job's
-   *   resources, the PCL XL page entry, the device resolution and text-only mode.
+   * @param {{store: object, page: object, deviceDpi: number, textOnly?: boolean,
+   *   wholeJob?: boolean, index?: boolean, onEject?: (geometry: object) => void}} o The job's
+   *   resources, the PCL XL page entry, the device resolution and text-only mode; for
+   *   whole-job passthrough `wholeJob`, and in the index `index` with `onEject`, called with the
+   *   paper of each page the data ejects.
    */
   constructor(o) {
-    const p = o.page;
+    // a page split by whole-job passthrough keeps the PCL XL page's paper in `passBase`
+    const p = o.page.passBase ? { ...o.page, ...o.page.passBase } : o.page;
     this.page = p;
+    this.wholeJob = !!o.wholeJob;
     const defaults = { pageSize: p.pageSize ?? 2, orientation: p.orientation ?? 0 };
-    this.interp = new Interpreter({ mode: 'render', store: o.store, deviceDpi: o.deviceDpi, textOnly: o.textOnly, defaults });
+    const hooks = o.index ? { onPageEnd: () => o.onEject?.(this.geometry()) } : {};
+    this.interp = new Interpreter({
+      mode: o.index ? 'index' : 'render', store: o.store, deviceDpi: o.deviceDpi, textOnly: o.textOnly, defaults, hooks,
+      // drawing one page of whole-job passthrough: pass over the pages before it
+      skipEjects: this.wholeJob && !o.index ? o.page.passPage ?? 0 : 0,
+    });
     this.interp.page = p.number;
     const s = this.interp.s;
     applyFormat(s);
@@ -55,6 +71,28 @@ export class Passthrough {
     if (units > 0) s.unit = measureUnit(p.xl.measure ?? 0) / units;
     s.topMargin = U / 6;
     homeCursor(s);
+  }
+
+  /**
+   * Paper of the PCL 5 page being printed (whole-job passthrough may change it).
+   * @returns {{pageSize: number, orientation: number, size: {width: number, length: number}}}
+   *   Page size code, orientation and size in U.
+   */
+  geometry() {
+    const s = this.interp.s;
+    const ps = pageSize(s.pageSize);
+    return {
+      pageSize: s.pageSize, orientation: s.orientation,
+      size: ps ? { width: ps.width, length: ps.length } : { width: s.physW, length: s.physH },
+    };
+  }
+
+  /**
+   * True once the page this passthrough draws is complete (whole-job passthrough).
+   * @returns {boolean} Done.
+   */
+  get done() {
+    return this.wholeJob && this.interp.done;
   }
 
   /**
@@ -121,6 +159,15 @@ export class Passthrough {
   #feed(data, offset, row) {
     const it = this.interp;
     const first = it.marks.length;
+    if (this.wholeJob) {
+      // whole-job passthrough: page control, form feeds and resets act as in a PCL 5 job
+      const tk = new Tokenizer((t) => {
+        if (t.kind !== 'uel' && t.kind !== 'pjl') it.token(t, row);
+      }, { keepData: true });
+      tk.feed(data, offset, true);
+      tk.finish(offset + data.length);
+      return it.marks.slice(first);
+    }
     const tk = new Tokenizer((t) => {
       if (t.kind === 'param' && PAGE_CONTROL.has(t.entry?.key)) return;
       if (t.kind === 'uel' || t.kind === 'pjl') return;

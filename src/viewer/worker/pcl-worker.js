@@ -74,18 +74,21 @@ function post(message) {
 /**
  * Opens a job: answers with the job id at once, then sends page, progress, diagnostic and
  * ready events while indexing.
- * @param {{id: number, args: any[]}} m Request: [blob, name, userFonts?].
+ * @param {{id: number, args: any[]}} m Request: [blob, name, { userFonts, encodingOverrides }?]
+ *   (worker-protocol.md; a plain array of user fonts is accepted as well).
  * @returns {Promise<void>} Done when indexing is complete.
  */
 async function open(m) {
-  const [blob, name, userFontList] = m.args;
-  const { fonts: userFonts } = parseUserFonts(userFontList ?? []);
+  const [blob, name, options] = m.args;
+  const opts = Array.isArray(options) ? { userFonts: options } : options ?? {};
+  const { fonts: userFonts } = parseUserFonts(opts.userFonts ?? []);
+  const encodingOverrides = opts.encodingOverrides ?? {};
   const source = fromBlob(blob, name);
   const jobId = nextJobId++;
   const head = await source.read(0, 4096);
   const det = detectLanguage(head);
-  if (det.language !== 'pcl5' && det.language !== 'pclxl') {
-    const job = await openJob(source, { name, decodeJpeg });
+  if (det.language !== 'pcl5' && det.language !== 'pclxl' && !det.viaPjl) {
+    const job = await openJob(source, { name, decodeJpeg, encodingOverrides });
     jobs.set(jobId, job);
     post({ id: m.id, ok: true, result: { jobId } });
     post({ event: 'ready', jobId, summary: job.summary() });
@@ -103,6 +106,7 @@ async function open(m) {
     fonts: { user: userFonts },
     onStart: (index) => {
       job = new Job(source, index, { name, state: 'indexing', userFonts, language: det.language, decodeJpeg });
+      job.setEncodings(encodingOverrides);
       jobs.set(jobId, job);
       post({ id: m.id, ok: true, result: { jobId } });
       answered = true;
@@ -121,6 +125,9 @@ async function open(m) {
   const { language, state } = jobLanguage(job.ix, det.language);
   job.language = language;
   job.state = state;
+  if (state === 'rejected' && det.viaPjl && !job.ix.diagnostics.items.some((d) => d.code === 'unsupportedLanguage')) {
+    job.ix.diagnostics.add('unsupportedLanguage', `The job is in ${det.language.toUpperCase()}, which neoPCL cannot show`, { offset: 0, params: { language: det.language } });
+  }
   // page texts decoded while indexing used a provisional code page choice
   job.textCache.clear();
   flushDiagnostics();
@@ -165,8 +172,9 @@ async function handle(m) {
   }
   if (typeof job[name] !== 'function' || name.startsWith('#')) throw new TypeError(`unknown job method ${name}`);
   const result = await job[name](...args);
-  if (name === 'setUserFonts' && result.pagesInvalidated.length) {
-    post({ event: 'pagesInvalidated', jobId, pages: result.pagesInvalidated });
+  // pages to draw again (user fonts) or whose text is decoded again (code pages)
+  if ((name === 'setUserFonts' || name === 'setEncoding' || name === 'setEncodings') && result.pagesInvalidated.length) {
+    post({ event: 'pagesInvalidated', jobId, pages: result.pagesInvalidated, textOnly: result.text === true });
   }
   return result;
 }

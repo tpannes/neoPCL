@@ -23,6 +23,7 @@ const KNOWN = new Set([
  * @property {Record<string,string>} variables Variables in upper case → value (quotes removed).
  * @property {string|null} name Name of a JOB/EOJ (NAME="…"), or the variable a SET sets.
  * @property {boolean} known True if the command is a documented PJL command.
+ * @property {number} [length] Length of the line in bytes, with its line end.
  */
 
 /**
@@ -76,48 +77,90 @@ export function parsePjlLine(text, offset) {
  * @property {string|null} language Language of the last ENTER LANGUAGE.
  */
 
+/** PJL reset conditions in a job (PJL TRM p. 6-9): they load the user defaults into the current environment. */
+const RESETS = new Set(['RESET', 'JOB', 'EOJ', 'INITIALIZE']);
+
 /**
- * Collects PJL lines and the job settings they make.
+ * Empty job settings.
+ * @returns {PjlSettings & {duplexOn: boolean|null, binding: string|null}} Settings.
+ */
+function emptySettings() {
+  return {
+    copies: null, duplex: null, resolution: null, paper: null, mediaSource: null,
+    orientation: null, duplexOn: null, binding: null,
+  };
+}
+
+/**
+ * Applies the variables of a SET or DEFAULT line to an environment.
+ * @param {ReturnType<typeof emptySettings>} e Environment.
+ * @param {Record<string,string>} v Variables.
+ * @returns {void}
+ */
+function applyVariables(e, v) {
+  if (v.COPIES !== undefined) e.copies = toInt(v.COPIES) ?? e.copies;
+  if (v.QTY !== undefined) e.copies = toInt(v.QTY) ?? e.copies;
+  if (v.RESOLUTION !== undefined) e.resolution = toInt(v.RESOLUTION) ?? e.resolution;
+  if (v.PAPER !== undefined) e.paper = v.PAPER.toUpperCase();
+  if (v.MEDIASOURCE !== undefined) e.mediaSource = v.MEDIASOURCE.toUpperCase();
+  if (v.ORIENTATION !== undefined) e.orientation = v.ORIENTATION.toUpperCase();
+  if (v.DUPLEX !== undefined) e.duplexOn = v.DUPLEX.toUpperCase() === 'ON';
+  if (v.BINDING !== undefined) e.binding = v.BINDING.toUpperCase();
+  if (e.duplexOn !== null) e.duplex = !e.duplexOn ? 'off' : e.binding === 'SHORTEDGE' ? 'short' : 'long';
+}
+
+/**
+ * Collects PJL lines and the job settings they make. PJL keeps two environments (PJL TRM
+ * pp. 6-9 to 6-11): SET changes the PJL current environment, DEFAULT the user default
+ * environment, and a PJL reset condition (RESET, JOB, EOJ, INITIALIZE) loads the user defaults
+ * into the current environment. `settings` are the current environment's values when the last
+ * printer language was entered (before any ENTER: its values so far).
  */
 export class PjlState {
   constructor() {
     /** @type {PjlCommand[]} */
     this.commands = [];
+    /** User default environment (DEFAULT). */
+    this.user = emptySettings();
+    /** PJL current environment (SET). */
+    this.current = emptySettings();
+    /** True once a language was entered. */
+    this.entered = false;
     /** @type {PjlSettings} */
-    this.settings = {
-      copies: null, duplex: null, resolution: null, paper: null, mediaSource: null,
-      orientation: null, jobName: null, language: null,
-    };
-    this.duplexOn = null;
-    this.binding = null;
+    this.settings = { ...this.#public(), jobName: null, language: null };
+  }
+
+  /**
+   * The current environment's values as job settings.
+   * @returns {object} Settings without job name and language.
+   */
+  #public() {
+    const { duplexOn, binding, ...rest } = this.current;
+    return rest;
   }
 
   /**
    * Adds a PJL line.
    * @param {string} text Line text.
    * @param {number} offset Byte offset.
+   * @param {number} [length] Length of the line in bytes (with its line end).
    * @returns {PjlCommand} The parsed command.
    */
-  add(text, offset) {
+  add(text, offset, length) {
     const c = parsePjlLine(text, offset);
+    if (length !== undefined) c.length = length;
     this.commands.push(c);
     const s = this.settings;
     if (c.command === 'JOB' && s.jobName === null && c.name) s.jobName = c.name;
     if (c.command === 'ENTER' && c.variables.LANGUAGE) s.language = c.variables.LANGUAGE.toUpperCase();
-    if (c.command === 'SET' || c.command === 'DEFAULT') {
-      const v = c.variables;
-      if (v.COPIES !== undefined) s.copies = toInt(v.COPIES) ?? s.copies;
-      if (v.QTY !== undefined) s.copies = toInt(v.QTY) ?? s.copies;
-      if (v.RESOLUTION !== undefined) s.resolution = toInt(v.RESOLUTION) ?? s.resolution;
-      if (v.PAPER !== undefined) s.paper = v.PAPER.toUpperCase();
-      if (v.MEDIASOURCE !== undefined) s.mediaSource = v.MEDIASOURCE.toUpperCase();
-      if (v.ORIENTATION !== undefined) s.orientation = v.ORIENTATION.toUpperCase();
-      if (v.DUPLEX !== undefined) this.duplexOn = v.DUPLEX.toUpperCase() === 'ON';
-      if (v.BINDING !== undefined) this.binding = v.BINDING.toUpperCase();
-      if (this.duplexOn !== null) {
-        s.duplex = !this.duplexOn ? 'off' : this.binding === 'SHORTEDGE' ? 'short' : 'long';
-      }
-    }
+    if (c.command === 'INITIALIZE') this.user = emptySettings();
+    if (c.command === 'DEFAULT') applyVariables(this.user, c.variables);
+    if (RESETS.has(c.command)) this.current = { ...this.user };
+    if (c.command === 'SET') applyVariables(this.current, c.variables);
+    // the settings a language part prints with: the current environment at ENTER LANGUAGE (a
+    // reset condition after the job, such as EOJ, does not change them)
+    if (c.command === 'ENTER') this.entered = true;
+    if (c.command === 'ENTER' || !this.entered) Object.assign(s, this.#public());
     return c;
   }
 }

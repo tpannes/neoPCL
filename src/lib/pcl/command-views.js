@@ -199,16 +199,25 @@ export function printable(b, start, end) {
  * the PJL header, and `name` also matches the text of a PJL line (for example "DUPLEX"); the
  * group `unknown` lists only escape sequences that are not in the registry.
  * @param {import('./command-index.js').CommandIndex} c Command index.
- * @param {{name?: string, group?: string, page?: number, offsetFrom?: number, offsetTo?: number}} f
- *   Filter (all parts combined with AND; `name` matches name, key or sequence, case-insensitive).
+ * @param {{name?: string, sequence?: string, group?: string, groups?: string[], page?: number,
+ *   offsetFrom?: number, offsetTo?: number}} f Filter (all parts combined with AND, contracts
+ *   "Filters"): `name` matches name, key or sequence, `sequence` the escape sequence (for PCL XL
+ *   rows the operator name, for PJL lines their text), case-insensitive; `groups` (or one
+ *   `group`) lists the groups any of which matches.
  * @param {Map<number, string>} [pjlText] Text of the PJL lines by byte offset.
  * @returns {number[]} Rows.
  */
 export function findRows(c, f, pjlText = new Map()) {
   const needle = f.name?.toLowerCase();
-  const pjlGroup = f.group === 'pjl';
-  const ids = needle || f.group ? new Set(REGISTRY.filter((e) => (!f.group || e.group === f.group || (pjlGroup && e.id === UEL_ID))
-    && (!needle || e.name.toLowerCase().includes(needle) || e.key.toLowerCase().includes(needle) || e.sequence.toLowerCase().includes(needle))).map((e) => e.id)) : null;
+  const seq = f.sequence?.toLowerCase();
+  // `groups` (contracts) or `group`: one or more groups, any of which matches
+  const groupList = f.groups ? [].concat(f.groups) : f.group ? [f.group] : null;
+  const groups = groupList?.length ? new Set(groupList) : null;
+  const inGroup = (g) => !groups || groups.has(g);
+  const pjlGroup = groups?.has('pjl') ?? false;
+  const ids = needle || seq || groups ? new Set(REGISTRY.filter((e) => (inGroup(e.group) || (pjlGroup && e.id === UEL_ID))
+    && (!needle || e.name.toLowerCase().includes(needle) || e.key.toLowerCase().includes(needle) || e.sequence.toLowerCase().includes(needle))
+    && (!seq || e.sequence.toLowerCase().includes(seq))).map((e) => e.id)) : null;
   const out = [];
   for (let r = 0; r < c.length; r++) {
     const reg = c.registryId[r];
@@ -217,15 +226,18 @@ export function findRows(c, f, pjlText = new Map()) {
       const op = OPERATORS.get(reg - XL_ID_BASE);
       const group = c.kind[r] === KIND.xlheader ? 'session' : op?.group ?? 'unknown';
       const name = c.kind[r] === KIND.xlheader ? 'stream header' : op?.name ?? 'unknown operator';
-      if (f.group && f.group !== group) continue;
+      if (!inGroup(group)) continue;
       if (needle && !name.toLowerCase().includes(needle)) continue;
+      if (seq && !name.toLowerCase().includes(seq)) continue;
     } else if (ids && !ids.has(c.registryId[r])) {
       const kind = c.kind[r];
       if (kind === KIND.pjl) {
         // a PJL line: in no group but its own (and "all groups"), matched by its text
-        if (f.group && !pjlGroup) continue;
-        if (needle && !(pjlText.get(c.offset[r]) ?? '').toLowerCase().includes(needle)) continue;
-      } else if (!(f.group === 'unknown' && c.registryId[r] === 0xffff)) continue;
+        if (groups && !pjlGroup) continue;
+        const text = (pjlText.get(c.offset[r]) ?? '').toLowerCase();
+        if (needle && !text.includes(needle)) continue;
+        if (seq && !text.includes(seq)) continue;
+      } else if (!(groups?.has('unknown') && c.registryId[r] === 0xffff)) continue;
     }
     if (f.page !== undefined && c.page[r] !== f.page) continue;
     if (f.offsetFrom !== undefined && c.offset[r] < f.offsetFrom) continue;

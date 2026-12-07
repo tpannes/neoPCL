@@ -32,7 +32,7 @@ import { decodeCid, componentsToRGB, paletteColor } from '../color/color.js';
 import { shadingPercent, crossHatch, decodeUserPattern, density } from '../color/patterns.js';
 import { decodeRow, decodeAdaptive } from '../raster/decoders.js';
 
-/** Deepest macro nesting the reference allows (IG 18-2: two levels). */
+/** Deepest macro nesting the reference allows (IG 18.7 rule 2: two levels, three active macros). */
 const MAX_MACRO_DEPTH = 2;
 /** Commands allowed inside raster mode without ending it (IG 13-4). */
 const RASTER_MODE_KEYS = new Set(['*bM', '*bW', '*bV', '*bY', '*bS']);
@@ -52,6 +52,9 @@ const WHITE = [255, 255, 255];
  *   onMacroStart(offset), onMacroEnd(offset) → {bytes, start, end}, onPjl(token).
  * @property {boolean} [textOnly] Render mode for the page text (FR-070): collects the printed
  *   characters in `chars` and skips raster decoding and glyph images.
+ * @property {number} [skipEjects] Render mode: page ejects to pass over before the page begins
+ *   (a page that starts inside a multi-page macro is drawn by running the macro again from its
+ *   call and dropping what the earlier ejects printed; IG 18.7 rule 1).
  */
 
 /**
@@ -85,11 +88,23 @@ export class Interpreter {
     this.defining = null;
     this.depth = 0;
     this.callOffset = -1;
+    /** End offset of the outermost running macro's call command. */
+    this.callEnd = -1;
+    /** State before the outermost running macro started (index mode, macros containing FF). */
+    this.macroEntry = null;
+    /** Page ejects so far inside the outermost running macro (index mode). */
+    this.macroEjects = 0;
+    /** Page ejects to pass over (render mode, see InterpreterOptions). */
+    this.skipEjects = o.skipEjects ?? 0;
+    /** True while the overlay macro runs (it is not invoked again by its own ejects). */
+    this.inOverlay = false;
     this.callRow = -1;
     this.raster = null;
     this.paintCache = new Map();
     this.pageFonts = new Set();
     this.pageMacros = new Set();
+    /** Definition offsets of the macro versions the page runs. */
+    this.pageMacroDefs = new Set();
     this.done = false;
     this.lastAdvance = 0;
     /** User fonts ({typeface, bold, italic, ttf, label}) and the substitute lookup. */
@@ -174,6 +189,9 @@ export class Interpreter {
         this.report('unsupportedLanguage', `This part of the job is in ${t.language || 'another printer language'}, which neoPCL cannot show`, t.offset, { params: { language: t.language }, key: t.language });
         break;
       case 'unknown':
+        // a macro body may end with the start of the combined sequence that ended its
+        // definition (`Esc&f1y1X`): not a truncated job
+        if (t.truncated && this.depth > 0) break;
         if (t.truncated) this.report('truncated', 'The job ends inside an escape sequence', t.offset);
         else this.report('malformed', 'Bytes that are not a valid escape sequence', t.offset, { key: 'malformed' });
         break;
@@ -203,16 +221,18 @@ export class Interpreter {
   #pjl(t) {
     this.hooks.onPjl?.(t);
     const c = parsePjlLine(t.text, t.offset);
-    if (c.command === 'SET' || c.command === 'DEFAULT') {
-      const v = c.variables;
-      if (v.PAPER && PJL_PAPER[v.PAPER.toUpperCase()]) this.defaults.pageSize = PJL_PAPER[v.PAPER.toUpperCase()];
-      if (v.ORIENTATION) this.defaults.orientation = v.ORIENTATION.toUpperCase() === 'LANDSCAPE' ? 1 : 0;
-      if (v.DUPLEX) this.defaults.duplex = v.DUPLEX.toUpperCase() === 'ON' ? (this.defaults.binding === 2 ? 2 : 1) : 0;
-      if (v.BINDING) {
-        this.defaults.binding = v.BINDING.toUpperCase() === 'SHORTEDGE' ? 2 : 1;
-        if (this.defaults.duplex) this.defaults.duplex = this.defaults.binding;
-      }
-      if (v.COPIES || v.QTY) this.defaults.copies = parseInt(v.COPIES || v.QTY, 10) || 1;
+    if (!c.known) this.report('pjlUnknown', `Unknown PJL command ${c.command || t.text}`, t.offset, { key: `pjl${c.command}`, params: { command: c.command } });
+    // SET changes the PJL current environment, DEFAULT the user defaults, which a PJL reset
+    // condition loads into the current environment (PJL TRM pp. 6-9 to 6-11)
+    if (c.command === 'SET') applyPjlVariables(this.defaults, c.variables);
+    else if (c.command === 'DEFAULT') {
+      const user = { ...(this.defaults.user ?? {}) };
+      applyPjlVariables(user, c.variables);
+      this.defaults.user = user;
+    } else if (c.command === 'INITIALIZE' || c.command === 'RESET' || c.command === 'JOB' || c.command === 'EOJ') {
+      const user = c.command === 'INITIALIZE' ? {} : (this.defaults.user ?? {});
+      for (const k of PJL_KEYS) delete this.defaults[k];
+      Object.assign(this.defaults, user, { user });
     } else if (c.command === 'ENTER' && !this.marked) {
       this.#reset(t.offset, false);
     }
@@ -231,21 +251,37 @@ export class Interpreter {
     this.#endRaster(end);
     const s = this.s;
     // look the overlay up just before the page end: a reset at `end` deletes temporary macros
-    if (s.overlay !== null && this.depth === 0) this.#runMacro(s.overlay, Math.max(0, end - 1), this.row, 'overlay');
-    this.hooks.onPageEnd?.({ end, reason, marked: this.marked });
+    if (s.overlay !== null && !this.inOverlay) this.#runMacro(s.overlay, Math.max(0, (this.depth > 0 ? this.callOffset : end - 1)), this.row, 'overlay');
+    // a page that ends inside a macro (IG 18.7 rule 1) ends after the macro's call; the next
+    // one is drawn by running the macro again from its call, passing over the earlier ejects
+    let resume = null;
+    if (this.depth > 0 && this.indexing) {
+      end = this.callEnd;
+      nextStart = this.callOffset;
+      resume = { state: this.macroEntry, skipEjects: ++this.macroEjects };
+    }
+    const skipped = !this.indexing && this.skipEjects > 0;
+    if (!skipped) this.hooks.onPageEnd?.({ end, reason, marked: this.marked });
     // a page eject (except by a paper source command) defaults the HP-GL/2 pen (TRM 19-39)
     if (reason !== 'paper') this.hpgl.pageEjected();
-    if (!this.indexing) {
+    if (skipped) {
+      this.skipEjects--;
+      this.marks.length = 0;
+      this.chars.length = 0;
+    } else if (!this.indexing) {
       this.done = true;
       return;
     }
     this.marked = false;
     this.pageFonts = new Set();
     this.pageMacros = new Set();
-    s.x = s.leftMargin;
+    this.pageMacroDefs = new Set();
+    // a form feed keeps the horizontal position (IG 5-5, 5-7); line termination modes 2 and 3
+    // have already moved it to the left margin
+    if (reason !== 'ff' && reason !== 'lf') s.x = s.leftMargin;
     s.y = s.topMargin + 0.75 * s.vmi;
     s.side = 0;
-    this.hooks.onPageStart?.({ start: nextStart });
+    if (!skipped) this.hooks.onPageStart?.({ start: nextStart, resume });
   }
 
   /**
@@ -378,19 +414,16 @@ export class Interpreter {
     const s = this.s;
     if (b !== 0x0e && b !== 0x0f) this.#endRasterImplicit(offset);
     switch (b) {
-      case 0x0d: // CR
+      case 0x0d: // CR (line termination 1 and 3: CR = CR + LF; IG 5-7)
         s.x = s.leftMargin;
-        if (s.lineTermination === 2 || s.lineTermination === 3) this.#lineFeed();
+        if (s.lineTermination === 1 || s.lineTermination === 3) this.#lineFeed(offset);
         break;
-      case 0x0a: // LF
-        if (s.lineTermination === 1 || s.lineTermination === 3) s.x = s.leftMargin;
-        this.#lineFeed();
+      case 0x0a: // LF (line termination 2 and 3: LF = CR + LF)
+        if (s.lineTermination === 2 || s.lineTermination === 3) s.x = s.leftMargin;
+        this.#lineFeed(offset);
         break;
-      case 0x0c: // FF
-        if (this.depth > 0) {
-          this.report('unsupportedValue', 'Form feed inside a macro is ignored', offset, { key: 'ffmacro' });
-          return;
-        }
+      case 0x0c: // FF (line termination 2 and 3: FF = CR + FF); allowed in macros (IG 18.7)
+        if (this.inOverlay) return;
         if (s.lineTermination === 2 || s.lineTermination === 3) s.x = s.leftMargin;
         this.#eject(offset + 1, offset + 1, 'ff');
         break;
@@ -409,12 +442,17 @@ export class Interpreter {
   }
 
   /**
-   * Moves down one line (IG 5-6), keeping the cursor on the logical page.
+   * Moves down one line (IG 5-6). A line feed that leaves the text area (perforation skip on:
+   * top margin + text length; off: the logical page) ejects the page, and the cursor goes to
+   * the first line of the next page (IG 5-6, 7-21, 7-22).
+   * @param {number} offset Offset of the control code.
    * @returns {void}
    */
-  #lineFeed() {
+  #lineFeed(offset) {
     const s = this.s;
     s.y += s.vmi;
+    const bottom = s.perforationSkip ? s.topMargin + s.textLength * s.vmi : s.logH;
+    if (s.vmi > 0 && s.y > bottom + 1e-6 && !this.inOverlay) this.#eject(offset + 1, offset + 1, 'lf');
   }
 
   // ---------------------------------------------------------------- two-character sequences
@@ -473,6 +511,7 @@ export class Interpreter {
       case '&uD': if (v > 0) s.unit = U / v; break;
       case '&lA':
         if (this.#knownPageSize(iv)) {
+          s.overlay = null; // IG 18.7 rule 5
           s.pageSize = iv;
           applyFormat(s);
           homeCursor(s);
@@ -483,6 +522,7 @@ export class Interpreter {
           const len = iv * s.vmi;
           const match = [2, 3, 26, 1, 6, 27, 25].find((c) => Math.abs((createState({ pageSize: c }).physH) - len) < U / 4);
           if (match) {
+            s.overlay = null;
             s.pageSize = match;
             applyFormat(s);
             homeCursor(s);
@@ -491,6 +531,7 @@ export class Interpreter {
         break;
       case '&lO':
         if (iv >= 0 && iv <= 3) {
+          s.overlay = null;
           s.orientation = iv;
           applyFormat(s);
           homeCursor(s);
@@ -1169,7 +1210,7 @@ export class Interpreter {
    */
   #paint(type, id, at, erase = false) {
     const s = this.s;
-    const key = `${type}|${id}|${s.fgRGB}|${s.rop}|${s.sourceTransparent}|${s.patternTransparent}|${erase}`;
+    const key = `${type}|${id}|${s.fgRGB}|${s.rop}|${s.sourceTransparent}|${s.patternTransparent}|${erase}|${s.patternRef.x}|${s.patternRef.y}|${s.orientation}`;
     let p = type === 4 ? null : this.paintCache.get(key);
     if (p) return p;
     let color = s.fgRGB;
@@ -1191,6 +1232,12 @@ export class Interpreter {
       color: color.slice(), density: dens, image, rop: s.rop,
       st: s.sourceTransparent, pt: erase ? false : s.patternTransparent,
     };
+    // pattern dots are tiled from the pattern reference point (IG 16-20, `Esc*p#R`)
+    if (image) {
+      const [rx, ry] = this.toDevice(s.patternRef.x, s.patternRef.y);
+      p.ref = [rx, ry];
+      p.dots = this.dpi / (image.resolution || 300);
+    }
     if (type !== 4) this.paintCache.set(key, p);
     return p;
   }
@@ -1493,8 +1540,8 @@ export class Interpreter {
         this.defining = { id, start: t.offset + t.length, firstRow: this.row + 1 };
         if (this.indexing) this.hooks.onMacroStart?.(t.offset + t.length);
         break;
-      case 2: this.#runMacro(id, t.offset, this.row, 'execute'); break;
-      case 3: this.#runMacro(id, t.offset, this.row, 'call'); break;
+      case 2: this.#runMacro(id, t.offset, this.row, 'execute', t.length); break;
+      case 3: this.#runMacro(id, t.offset, this.row, 'call', t.length); break;
       case 4: s.overlay = id; break;
       case 5: s.overlay = null; break;
       case 6: if (this.indexing) st.removeAll('macro', t.offset, false); break;
@@ -1526,16 +1573,17 @@ export class Interpreter {
   }
 
   /**
-   * Runs a macro body (IG 18-2): `execute` changes the state, `call` and `overlay` restore it
-   * afterwards.
+   * Runs a macro body (IG 18-2): `execute` changes the state; `call` restores it afterwards
+   * except the cursor position (IG 18-4, 18-5); `overlay` restores all of it (IG 18.6).
    * @param {number} id Macro ID.
    * @param {number} at Offset of the command.
    * @param {number} row Command row of the command.
    * @param {'execute'|'call'|'overlay'} how Kind of run.
+   * @param {number} [length] Length of the command.
    * @returns {void}
    */
-  #runMacro(id, at, row, how) {
-    if (this.depth >= MAX_MACRO_DEPTH + (how === 'overlay' ? 1 : 0)) {
+  #runMacro(id, at, row, how, length = 0) {
+    if (how === 'overlay' ? this.inOverlay : this.depth > MAX_MACRO_DEPTH) {
       this.report('macroDepth', `Macro ${id} is nested deeper than ${MAX_MACRO_DEPTH} levels`, at);
       return;
     }
@@ -1545,16 +1593,23 @@ export class Interpreter {
       return;
     }
     this.pageMacros.add(id);
-    if (this.indexing && how !== 'execute') {
+    this.pageMacroDefs.add(m.start);
+    // the overlay draws only; while indexing it just marks the page
+    if (this.indexing && how === 'overlay') {
       this.marked = true;
       return;
     }
     const saved = how === 'execute' ? null : structuredClone(this.s);
-    const prev = [this.callOffset, this.callRow, this.row];
+    const prev = [this.callOffset, this.callRow, this.row, this.callEnd, this.macroEntry, this.macroEjects];
     if (this.depth === 0) {
       this.callOffset = at;
       this.callRow = row;
+      this.callEnd = at + length;
+      this.macroEjects = 0;
+      // a macro that may eject a page needs the state before it to draw the following pages
+      this.macroEntry = this.indexing && m.bytes.includes(0x0c) ? (saved ?? structuredClone(this.s)) : null;
     }
+    if (how === 'overlay') this.inOverlay = true;
     this.depth++;
     let k = 0;
     const tk = new Tokenizer((t) => this.token(t, m.firstRow + (t.kind === 'hpgldata' ? k : k++)), { keepData: true });
@@ -1562,12 +1617,39 @@ export class Interpreter {
     tk.finish(m.end);
     this.#endRaster(m.end);
     this.depth--;
-    [this.callOffset, this.callRow, this.row] = prev;
+    if (how === 'overlay') this.inOverlay = false;
+    [this.callOffset, this.callRow, this.row, this.callEnd, this.macroEntry, this.macroEjects] = prev;
     if (saved) {
+      const { x, y } = this.s;
       for (const key of Object.keys(this.s)) delete this.s[key];
       Object.assign(this.s, saved);
+      if (how === 'call') {
+        this.s.x = x;
+        this.s.y = y;
+      }
     }
   }
+}
+
+/** Job defaults that PJL environment variables set. */
+const PJL_KEYS = ['pageSize', 'orientation', 'duplex', 'binding', 'copies'];
+
+/**
+ * Applies the variables of a PJL SET or DEFAULT line to job defaults (PJL TRM ch. 6; PAPER,
+ * ORIENTATION, DUPLEX, BINDING, COPIES, QTY).
+ * @param {object} d Job defaults.
+ * @param {Record<string,string>} v Variables.
+ * @returns {void}
+ */
+function applyPjlVariables(d, v) {
+  if (v.PAPER && PJL_PAPER[v.PAPER.toUpperCase()]) d.pageSize = PJL_PAPER[v.PAPER.toUpperCase()];
+  if (v.ORIENTATION) d.orientation = v.ORIENTATION.toUpperCase() === 'LANDSCAPE' ? 1 : 0;
+  if (v.DUPLEX) d.duplex = v.DUPLEX.toUpperCase() === 'ON' ? (d.binding === 2 ? 2 : 1) : 0;
+  if (v.BINDING) {
+    d.binding = v.BINDING.toUpperCase() === 'SHORTEDGE' ? 2 : 1;
+    if (d.duplex) d.duplex = d.binding;
+  }
+  if (v.COPIES || v.QTY) d.copies = parseInt(v.COPIES || v.QTY, 10) || 1;
 }
 
 /**

@@ -205,7 +205,7 @@ export class Job {
     // substitutes are loaded before drawing; the interpreter itself is synchronous
     if (ix.fontRequests?.size) await loadSubstitutes([...ix.fontRequests.values()].map((r) => r.file));
     const interp = new Interpreter({
-      mode: 'render', store: ix.store, state: structuredClone(page.snapshot), textOnly,
+      mode: 'render', store: ix.store, state: structuredClone(page.snapshot), textOnly, skipEjects: page.skipEjects ?? 0,
       defaults: structuredClone(page.defaults), deviceDpi: DEVICE_DPI, fonts: { user: this.userFonts },
     });
     interp.page = n;
@@ -324,22 +324,31 @@ export class Job {
    * Sets or clears the code page of a font name (FR-072); page texts are decoded again.
    * @param {string} font Font name.
    * @param {string|null} codePage Code page id, or null for the automatic choice.
-   * @returns {void}
+   * @returns {{pagesInvalidated: number[], text: true}} Pages whose text changes.
    */
   setEncoding(font, codePage) {
     if (codePage) this.encodingOverrides.set(font, codePage);
     else this.encodingOverrides.delete(font);
-    this.textCache.clear();
+    return this.#textChanged();
   }
 
   /**
    * Sets all code page overrides at once (e.g. those remembered on the device).
    * @param {Record<string, string>} map Font name → code page id.
-   * @returns {void}
+   * @returns {{pagesInvalidated: number[], text: true}} Pages whose text changes.
    */
   setEncodings(map) {
     this.encodingOverrides = new Map(Object.entries(map ?? {}).filter(([, v]) => v));
+    return this.#textChanged();
+  }
+
+  /**
+   * Drops the decoded page texts after a code page change; drawing is not affected.
+   * @returns {{pagesInvalidated: number[], text: true}} Pages whose text is decoded again.
+   */
+  #textChanged() {
     this.textCache.clear();
+    return { pagesInvalidated: this.ix.pages.map((p) => p.number), text: true };
   }
 
   /**
@@ -365,7 +374,8 @@ export class Job {
    * @param {{from?: number}} [o] Page the search starts at: `first` is the first hit on or after it.
    * @returns {Promise<{hits: import('./text/search.js').SearchHit[], first: number,
    *   unsearchableFonts: string[]}>} Every occurrence in page order, the index of the first hit
-   *   from `from`, and the fonts whose text cannot be searched (symbol fonts).
+   *   on or after page `from` (−1 if there is none), and the fonts whose text cannot be searched
+   *   (symbol fonts).
    */
   async search(query, o = {}) {
     const words = queryWords(query);
@@ -376,7 +386,7 @@ export class Job {
     const from = o.from ?? 1;
     const i = hits.findIndex((h) => h.page >= from);
     const unsearchableFonts = (await this.encodings()).filter((c) => c.symbolFont && c.reason !== 'user').map((c) => c.font);
-    return { hits, first: hits.length ? Math.max(0, i) : -1, unsearchableFonts };
+    return { hits, first: i, unsearchableFonts };
   }
 
   /**
@@ -832,6 +842,13 @@ export function pageInfo(p) {
     number: p.number, start: p.start, end: p.end, duplex: p.duplex, side: p.side, copies: p.copies,
     pageSize: p.pageSize, orientation: p.orientation, fonts: [...p.fonts], macros: [...p.macros],
     language: p.language ?? 'pcl5',
+    // PCL XL pages: media name, source, type and binding side (feature 002, library-api.md)
+    ...(p.xl ? {
+      xl: {
+        mediaName: p.xl.mediaName, custom: p.xl.custom, mediaSource: p.xl.mediaSource, mediaType: p.xl.mediaType,
+        duplexMode: p.xl.duplexMode, duplexSide: p.xl.duplexSide, protocolClass: p.xl.protocolClass, revision: p.xl.revision,
+      },
+    } : {}),
     widthDots: size ? Math.round(size.width * DEVICE_DPI / U) : 0,
     heightDots: size ? Math.round(size.length * DEVICE_DPI / U) : 0,
   };

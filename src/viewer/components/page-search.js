@@ -109,7 +109,8 @@ export class PageSearch {
     this.hits = r.hits;
     this.unsearchable = r.unsearchableFonts;
     const same = before ? this.hits.findIndex((h) => h.page === before.page && h.start === before.start) : -1;
-    this.position = same >= 0 ? same : r.first;
+    // no hit on or after the page shown: start again at the first hit
+    this.position = same >= 0 ? same : r.first >= 0 ? r.first : this.hits.length ? 0 : -1;
     this.#showCount();
     this.o.onHits(this.hits, this.position, !keep);
   }

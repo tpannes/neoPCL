@@ -5,12 +5,25 @@
  */
 
 import { el, hex } from '../dom.js';
-import { t } from '../i18n/i18n.js';
+import { t, currentLanguage } from '../i18n/i18n.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
 
 const SEVERITIES = ['error', 'warning', 'info'];
 /** Rows drawn at most (the counts above still cover all). */
 const MAX_ROWS = 2000;
+
+/**
+ * The message cell of a diagnostic: its kind in the interface language and the library's
+ * English detail (offsets, values and names) below it; in English the detail alone.
+ * @param {{code: string, message: string}} d Diagnostic.
+ * @returns {HTMLTableCellElement} Cell.
+ */
+function messageCell(d) {
+  const key = `diag.${d.code}`;
+  const title = t(key);
+  if (currentLanguage() === 'en' || title === key) return el('td', { text: d.message });
+  return el('td', {}, el('div', { text: title }), el('div', { className: 'muted small', text: d.message, attrs: { lang: 'en' } }));
+}
 
 /**
  * The diagnostics list below the page view.
@@ -102,7 +115,7 @@ export class LogViewer {
       if (!pages.length) pageCell.textContent = '—';
       const row = el('tr', { className: hasOffset ? 'clickable' : null, attrs: hasOffset ? { title: t('log.openCommand') } : {} },
         el('td', { className: `sev-${d.severity}`, text: t(`severity.${d.severity}`) }),
-        el('td', { text: d.message }),
+        messageCell(d),
         el('td', { className: 'mono', text: hasOffset ? hex(d.offset) : '—' }),
         pageCell,
         el('td', { text: String(d.count ?? 1) }));

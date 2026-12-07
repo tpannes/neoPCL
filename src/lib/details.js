@@ -33,6 +33,21 @@ function pagesById(pages, key) {
 }
 
 /**
+ * The pages a resource version is used on: pages that use its ID while it exists (data-model.md:
+ * resources are versioned by offset, so a redefined ID does not share its pages).
+ * @param {number[]} pages Pages using the ID (from pagesById).
+ * @param {object[]} entries Page entries.
+ * @param {{definedAt: number, removedAt: number}} version Resource version.
+ * @returns {number[]} Page numbers.
+ */
+function versionPages(pages, entries, version) {
+  return pages.filter((n) => {
+    const p = entries[n - 1];
+    return !p || (version.definedAt < p.end && version.removedAt > p.start);
+  });
+}
+
+/**
  * One downloaded font for the details.
  * @param {number} id Font ID.
  * @param {object} version Resource version.
@@ -105,14 +120,14 @@ export function jobSummary(job) {
   const fontPages = pagesById(ix.pages, 'fonts');
   const macroPages = pagesById(ix.pages, 'macros');
   const fonts = ix.store.list('font').filter(({ version }) => version.value?.header)
-    .map(({ id, version }) => fontFacts(id, version, fontPages.get(id) ?? []))
+    .map(({ id, version }) => fontFacts(id, version, versionPages(fontPages.get(id) ?? [], ix.pages, version)))
     .concat(xlSoftFonts(ix));
   const macros = ix.store.list('macro').map(({ id, version }) => ({
     id,
     bytes: version.value.end - version.value.start,
     definedAt: version.definedAt,
     permanent: version.permanent,
-    pages: macroPages.get(id) ?? [],
+    pages: (macroPages.get(id) ?? []).filter((n) => ix.pages[n - 1]?.macroDefs?.includes(version.definedAt) ?? true),
   }));
   const settings = { ...ix.pjl.settings };
   const pageCopies = [...new Set(ix.pages.map((p) => p.copies))];
@@ -121,6 +136,9 @@ export function jobSummary(job) {
     size: job.source.size,
     state: job.state,
     language: job.language,
+    // printer languages of the pages, and the PCL XL streams (feature 002, library-api.md)
+    languages: [...new Set(ix.pages.map((p) => p.language ?? 'pcl5'))],
+    xlStreams: (ix.xlStreams ?? []).map(({ binding, protocolClass, revision, start, end }) => ({ binding, protocolClass, revision, start, end })),
     pageCount: ix.pages.length,
     sheetCount: job.state === 'rejected' ? 0 : job.sheets().length,
     copies: settings.copies ?? (pageCopies.length === 1 ? pageCopies[0] : pageCopies.length ? pageCopies : 1),
