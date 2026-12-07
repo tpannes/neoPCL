@@ -27,7 +27,7 @@ import { imageFormat, newPixels, decodeBlock, averageColor } from './images.js';
 import { ClipRegion } from '../render/clip-region.js';
 import { U } from '../pcl/state.js';
 import { parseFontHeader, parseChar, XlTrueType, residentFont } from './fonts.js';
-import { charKey } from './xl-index.js';
+import { charKey, MARKING } from './xl-index.js';
 import { substituteFont } from '../fonts/substitutes.js';
 import { substituteLabel } from '../fonts/substitutes.js';
 import { outlinePolygons } from '../fonts/truetype.js';
@@ -85,6 +85,12 @@ export class XlInterpreter {
     this.textFontIndex = new Map();
     /** Characters of the passthrough interpreter already taken into the page text. */
     this.passCharCount = 0;
+    /** True once an operator marked the page: later passthrough data is a snippet (XL30 §2.2.1.2). */
+    this.marked = false;
+    /** @type {object[]|null} Marks of the whole-job passthrough before the first PCL XL mark. */
+    this.wholeMarks = null;
+    /** Number of page characters that came from the whole-job passthrough. */
+    this.wholeChars = 0;
     /** @type {{code: string, message: string, offset: number}[]} Problems found while drawing. */
     this.diagnostics = [];
     this.reported = new Set();
@@ -161,6 +167,7 @@ export class XlInterpreter {
     if (!op || op.ignored) return;
     // consecutive PassThrough blocks are one PCL 5 stream (XL30 §2.2); any other operator ends it
     if (op.name !== 'PassThrough') this.closePass();
+    if (!this.marked && MARKING.has(op.name)) this.endWholeJob();
     const a = byName(e.attrs, e.tag);
     if (READS_DATA.has(op.name) && !(POINT_DATA.has(op.name) && a.NumberOfPoints === undefined)) {
       this.pending = { op: op.name, a, raw: e.attrs, at: e.offset, row: this.row };
@@ -948,8 +955,9 @@ export class XlInterpreter {
     if (gs.brush.kind === 'null') return;
     const xs = a.XSpacingData ? Array.from(a.XSpacingData) : null;
     const ys = a.YSpacingData ? Array.from(a.YSpacingData) : null;
-    this.passthrough ??= new Passthrough({ store: this.store, page: this.page, deviceDpi: this.dpi, textOnly: this.o.textOnly });
-    const r = this.passthrough.text(gs.font.pcl, codes, gs.cur ?? null, (i, p, pcl) => {
+    const pt = this.#pass();
+    pt.wholeJob = false;
+    const r = pt.text(gs.font.pcl, codes, gs.cur ?? null, (i, p, pcl) => {
       if (!xs && !ys) return pcl;
       const v = applyVector(gs.ctm, xs?.[i] ?? 0, ys?.[i] ?? 0);
       return [p[0] + v[0], p[1] + v[1]];
@@ -1056,6 +1064,36 @@ export class XlInterpreter {
   }
 
   /**
+   * The page's PCL 5 interpreter for passthrough data and PCL fonts. It starts from the PCL state
+   * the session's earlier pages left (XL30 §2.2.2) and, for a later page of a page split by
+   * whole-job passthrough, passes over the ejects before it.
+   * @returns {Passthrough} Passthrough.
+   */
+  #pass() {
+    const p = this.page;
+    this.passthrough ??= new Passthrough({
+      store: this.store, page: p, deviceDpi: this.dpi, textOnly: this.o.textOnly,
+      state: p.passState ? structuredClone(p.passState) : undefined, skipEjects: p.passPages ? p.passPage : 0,
+    });
+    return this.passthrough;
+  }
+
+  /**
+   * The page is marked: whole-job passthrough ends (XL30 §2.2.1.2.1). Its marks and characters
+   * are kept apart, since a page split by it shows only the part between its ejects.
+   * @returns {void}
+   */
+  endWholeJob() {
+    this.marked = true;
+    const pt = this.passthrough;
+    if (!pt || !this.page.passPages) return;
+    pt.close();
+    this.wholeMarks = pt.interp.marks.splice(0);
+    this.takePassChars();
+    this.wholeChars = this.chars.length;
+  }
+
+  /**
    * Ends an open run of PassThrough blocks and takes the marks of a command it completes.
    * @returns {void}
    */
@@ -1080,14 +1118,15 @@ export class XlInterpreter {
    */
   #passThrough(data, offset) {
     if (!data.length) return;
-    if (this.page.passPages) {
-      // whole-job passthrough (XL30 §2.2.1.2.1): its marks are taken when the page is done
-      this.passthrough ??= new Passthrough({ store: this.store, page: this.page, deviceDpi: this.dpi, textOnly: this.o.textOnly, wholeJob: true });
-      this.passthrough.run(data, offset, this.row, this.gs.cur ?? null);
+    const pt = this.#pass();
+    // whole-job passthrough before the page's first mark (XL30 §2.2.1.2.1): its marks are
+    // taken by endWholeJob(); later data is a snippet drawn in place
+    pt.wholeJob = !this.marked && !!this.page.passPages;
+    if (pt.wholeJob) {
+      pt.run(data, offset, this.row, this.gs.cur ?? null);
       return;
     }
-    this.passthrough ??= new Passthrough({ store: this.store, page: this.page, deviceDpi: this.dpi, textOnly: this.o.textOnly });
-    for (const m of this.passthrough.run(data, offset, this.row, this.gs.cur ?? null)) {
+    for (const m of pt.run(data, offset, this.row, this.gs.cur ?? null)) {
       if (this.depth) m.callRow = this.callRow;
       this.marks.push(m);
     }
@@ -1220,15 +1259,13 @@ export function interpretXlPage(bytes, page, o) {
   const it = new XlInterpreter({ store: o.store, page: xlPage, deviceDpi: o.deviceDpi, textOnly: o.textOnly, jpeg: o.jpeg });
   it.run(scanAll(bytes, page.start, { littleEndian: page.xl?.littleEndian ?? true }), o.firstRow, o.rowAt);
   it.closePass();
-  if (page.passPages && it.passthrough) {
-    // the PCL 5 page this entry shows; the PCL XL marks (all after the passthrough, since it
-    // came before any) belong to the last page only
+  if (page.passPages) {
+    // the PCL 5 page this entry shows; the PCL XL marks and snippets (all after the whole-job
+    // passthrough) belong to the last page only
+    if (!it.marked) it.endWholeJob();
     const last = page.passPage === page.passPages - 1;
-    const pass = it.passthrough.interp;
-    it.marks = [...pass.marks, ...(last ? it.marks : [])];
-    if (!last) it.chars.length = 0;
-    it.passCharCount = 0;
-    it.takePassChars();
+    it.marks = [...(it.wholeMarks ?? []), ...(last ? it.marks : [])];
+    if (!last) it.chars.length = it.wholeChars;
   }
   return it;
 }

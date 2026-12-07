@@ -334,6 +334,78 @@ test('a PassThrough row drawing on two pages maps back to the page asked for', a
   assert.ok(j.findCommands({ page: 2 }).rows.includes(hit.commandRow));
 });
 
+test('a data block split over PassThrough blocks keeps its bytes (XL30 §2.2, TRM 8-28)', async () => {
+  for (const before of [false, true]) {
+    const j = await open(xlSession((w) => {
+      w.beginPage({ size: 'eLetterPaper' });
+      if (before) w.source('brush', 0).source('pen', null).rect([50, 50, 100, 100]);
+      w.attr('Point', 'sint16_xy', [400, 400]).op('SetCursor');
+      w.op('PassThrough').data(`${E}&p3Xa`);
+      w.op('PassThrough').data('bc');
+      w.endPage();
+    }));
+    const glyphs = (await j.displayList(1)).marks.filter((m) => m.t === 'glyph');
+    assert.equal(glyphs.length, 3, String(before));
+  }
+});
+
+test('passthrough after the first PCL XL mark is a snippet: no paper change, no eject (XL30 §2.2.1.2.2)', async () => {
+  const j = await open(xlSession((w) => {
+    w.beginPage({ size: 'eLetterPaper' });
+    w.op('PassThrough').data(R);
+    w.source('brush', 0).source('pen', null).rect([50, 50, 100, 100]);
+    w.attr('Point', 'sint16_xy', [400, 400]).op('SetCursor');
+    w.op('PassThrough').data(`${E}&l26A${R}\f${R}`);
+    w.endPage();
+  }));
+  assert.deepEqual(j.pages().map((p) => p.pageSize), [2]);
+  assert.equal((await marks(j))[0].length, 4);
+});
+
+test('PCL settings of passthrough stay from page to page of a session (XL30 §2.2.2)', async () => {
+  const j = await open(xlSession((w) => {
+    for (const data of [`${E}&u300D${R}`, R]) {
+      w.beginPage({ size: 'eLetterPaper' });
+      w.attr('Point', 'sint16_xy', [400, 400]).op('SetCursor');
+      w.op('PassThrough').data(data);
+      w.endPage();
+    }
+  }));
+  const sizes = [];
+  for (const p of j.pages()) sizes.push((await j.displayList(p.number)).marks.map((m) => [m.w, m.h]));
+  assert.deepEqual(sizes, [[[20, 20]], [[20, 20]]]);
+});
+
+test('whole-job passthrough sets duplex and copies of its pages (XL30 §2.2.1.2.1)', async () => {
+  const run = (cmd) => open(xlSession((w) => {
+    w.beginPage({ size: 'eLetterPaper' });
+    w.op('PassThrough').data(`${cmd}${R}\f${R}`);
+    w.endPage();
+  }));
+  const duplex = await run(`${E}&l1S`);
+  assert.deepEqual(duplex.pages().map((p) => p.duplex), [1, 1]);
+  assert.equal(duplex.sheets().length, 1);
+  assert.deepEqual((await run(`${E}&l3X`)).pages().map((p) => p.copies), [3, 3]);
+});
+
+test('marksOf goes to a page where the command left marks', async () => {
+  const xl = await open(xlSession((w) => {
+    w.beginPage({ size: 'eLetterPaper' });
+    w.op('PassThrough').data(`\f${R}`);
+    w.endPage();
+  }));
+  const hit = await xl.hitTest(2, 155, 180);
+  const res = await xl.marksOf(hit.commandRow);
+  assert.equal(res.page, 2);
+  assert.equal(res.bounds.length, 1);
+  assert.equal((await xl.commandDetail(hit.commandRow)).drawsOn, 2);
+  // a redefined macro: the rows of the first definition draw on page 1 only
+  const pcl = await open(`${EE}${def(1, R)}${E}&f1Y${E}&f2X\f${def(1, `${E}*p300X${R}`)}${E}&f1Y${E}&f2X\f`);
+  const first = await pcl.hitTest(1, 147, 380);
+  const m = await pcl.marksOf(first.commandRow, 2);
+  assert.deepEqual([m.page, m.pages, m.bounds.length], [1, [1], 1]);
+});
+
 test('summary and pages describe the PCL XL parts', async () => {
   const j = await open(boldJob(0));
   const s = j.summary();

@@ -29,15 +29,14 @@ const PAGE_CONTROL = new Set(['&lA', '&lO', '&lS', '&lH', '&lM', '&lG', '&lT', '
 export class Passthrough {
   /**
    * @param {{store: object, page: object, deviceDpi: number, textOnly?: boolean,
-   *   wholeJob?: boolean, index?: boolean, onEject?: (geometry: object) => void}} o The job's
-   *   resources, the PCL XL page entry, the device resolution and text-only mode; for
-   *   whole-job passthrough `wholeJob`, and in the index `index` with `onEject`, called with the
-   *   paper of each page the data ejects.
+   *   wholeJob?: boolean, index?: boolean, onEject?: (geometry: object) => void,
+   *   state?: object, skipEjects?: number}} o The job's resources, the PCL XL page entry, the
+   *   device resolution and text-only mode; `wholeJob` for whole-job passthrough (it can change
+   *   between runs); in the index `index` with `onEject`, called with the page settings of each
+   *   page whole-job data ejects; `state` is the PCL state left by the session's earlier pages
+   *   and `skipEjects` the whole-job ejects to pass over when drawing a later part of a page.
    */
   constructor(o) {
-    // a page split by whole-job passthrough keeps the PCL XL page's paper in `passBase`
-    const p = o.page.passBase ? { ...o.page, ...o.page.passBase } : o.page;
-    this.page = p;
     this.wholeJob = !!o.wholeJob;
     /** @type {Tokenizer|null} Tokenizer of the open run of PassThrough blocks. */
     this.tk = null;
@@ -46,15 +45,35 @@ export class Passthrough {
     this.restOffset = 0;
     this.endOffset = 0;
     this.row = -1;
-    const defaults = { pageSize: p.pageSize ?? 2, orientation: p.orientation ?? 0 };
-    const hooks = o.index ? { onPageEnd: () => o.onEject?.(this.geometry()) } : {};
+    // in the index only whole-job data ejects pages; a snippet's reset does not (XL30 §2.2.1.2.2)
+    const hooks = o.index ? { onPageEnd: () => { if (this.wholeJob) o.onEject?.(this.geometry()); } } : {};
     this.interp = new Interpreter({
-      mode: o.index ? 'index' : 'render', store: o.store, deviceDpi: o.deviceDpi, textOnly: o.textOnly, defaults, hooks,
-      // drawing one page of whole-job passthrough: pass over the pages before it
-      skipEjects: this.wholeJob && !o.index ? o.page.passPage ?? 0 : 0,
+      mode: o.index ? 'index' : 'render', store: o.store, deviceDpi: o.deviceDpi, textOnly: o.textOnly, hooks,
+      state: o.state, defaults: {}, skipEjects: o.skipEjects ?? 0,
     });
-    this.interp.page = p.number;
-    const s = this.interp.s;
+    this.beginPage(o.page, !o.state);
+  }
+
+  /**
+   * Starts a PCL XL page (XL30 §2.2.2): the PCL state stays from the session's earlier pages,
+   * but the page settings, margins and cursor are those of the new page. Its paper and
+   * orientation are also what a reset (Esc E) returns to.
+   * @param {object} page PCL XL page entry.
+   * @param {boolean} [first] The session's first page with PCL data: the PCL unit starts as the
+   *   session's UnitsPerMeasure; later pages keep the unit the PCL data set.
+   * @returns {void}
+   */
+  beginPage(page, first = false) {
+    // a page split by whole-job passthrough keeps the PCL XL page's settings in `passBase`
+    const p = page.passBase ? { ...page, ...page.passBase } : page;
+    this.page = p;
+    const it = this.interp;
+    it.page = p.number;
+    const d = { pageSize: p.pageSize ?? 2, orientation: p.orientation ?? 0, duplex: p.duplex ?? 0, copies: p.copies ?? 1 };
+    Object.assign(it.defaults, d);
+    const s = it.s;
+    Object.assign(s, d);
+    s.side = p.side ?? 0;
     applyFormat(s);
     if (!p.pageSize && p.size) {
       // custom paper: the default offsets of Letter, the size of the XL page
@@ -73,17 +92,18 @@ export class Passthrough {
       s.oriH = s.logH;
       s.rightMargin = s.logW;
     }
-    // PCL unit = UnitsPerMeasure; top margin 1/6 inch (XL30 §2.2.2)
+    // PCL unit = UnitsPerMeasure at first; top margin 1/6 inch on every page (XL30 §2.2.2)
     const units = p.xl?.units?.[0];
-    if (units > 0) s.unit = measureUnit(p.xl.measure ?? 0) / units;
+    if (first && units > 0) s.unit = measureUnit(p.xl.measure ?? 0) / units;
     s.topMargin = U / 6;
     homeCursor(s);
   }
 
   /**
-   * Paper of the PCL 5 page being printed (whole-job passthrough may change it).
-   * @returns {{pageSize: number, orientation: number, size: {width: number, length: number}}}
-   *   Page size code, orientation and size in U.
+   * Settings of the PCL 5 page being printed (whole-job passthrough may change them).
+   * @returns {{pageSize: number, orientation: number, size: {width: number, length: number},
+   *   duplex: number, side: number, copies: number}} Page size code, orientation, size in U,
+   *   duplex mode, side (`Esc&a#G`) and copies.
    */
   geometry() {
     const s = this.interp.s;
@@ -91,6 +111,7 @@ export class Passthrough {
     return {
       pageSize: s.pageSize, orientation: s.orientation,
       size: ps ? { width: ps.width, length: ps.length } : { width: s.physW, length: s.physH },
+      duplex: s.duplex, side: s.side, copies: s.copies,
     };
   }
 
@@ -182,23 +203,24 @@ export class Passthrough {
   #tokenizer() {
     if (this.tk) return this.tk;
     const it = this.interp;
-    const onToken = this.wholeJob
-      // whole-job passthrough: page control, form feeds and resets act as in a PCL 5 job
-      ? (t) => {
-        if (t.kind !== 'uel' && t.kind !== 'pjl') it.token(t, this.row);
-      }
-      : (t) => {
-        if (t.kind === 'param' && PAGE_CONTROL.has(t.entry?.key)) return;
-        if (t.kind === 'uel' || t.kind === 'pjl') return;
-        if (t.kind === 'control' && t.byte === 0x0c) {
-          homeCursor(it.s); // a form feed does not eject the XL page
-          return;
-        }
-        it.done = false;
-        // a reset (Esc E) returns to the defaults, which hold the page's paper and orientation
+    // whole-job passthrough: page control, form feeds and resets act as in a PCL 5 job; a
+    // snippet leaves them out (XL30 §2.2.1.2)
+    const onToken = (t) => {
+      if (t.kind === 'uel' || t.kind === 'pjl') return;
+      if (this.wholeJob) {
         it.token(t, this.row);
-      };
-    this.tk = new Tokenizer(onToken, { keepData: true });
+        return;
+      }
+      if (t.kind === 'param' && PAGE_CONTROL.has(t.entry?.key)) return;
+      if (t.kind === 'control' && t.byte === 0x0c) {
+        homeCursor(it.s); // a form feed does not eject the XL page
+        return;
+      }
+      it.done = false;
+      // a reset (Esc E) returns to the defaults, which hold the page's paper and orientation
+      it.token(t, this.row);
+    };
+    this.tk = new Tokenizer(onToken, { keepData: true, holdData: true });
     this.tk.atStart = false; // PCL 5 data, never a PCL XL stream header
     return this.tk;
   }

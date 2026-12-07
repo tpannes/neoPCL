@@ -72,14 +72,17 @@ export class Tokenizer {
   /**
    * @param {(token: Token) => void} onToken Called for each token. The token object is reused;
    *   copy what you keep.
-   * @param {{startMode?: 'pcl'|'hpgl', keepData?: boolean, xlNeedData?: (opTag: number,
+   * @param {{startMode?: 'pcl'|'hpgl', keepData?: boolean, holdData?: boolean, xlNeedData?: (opTag: number,
    *   length: number) => boolean}} [options] Mode at the start (default PCL); `keepData` keeps
    *   every data block whole (used when drawing a page, whose bytes are all in memory);
-   *   `xlNeedData` decides which PCL XL data blocks are kept while indexing.
+   *   `xlNeedData` decides which PCL XL data blocks are kept while indexing; `holdData` with
+   *   `keepData` waits for the rest of a data block that does not end in the bytes fed so far.
    */
   constructor(onToken, options = {}) {
     this.onToken = onToken;
     this.keepData = options.keepData === true;
+    /** Keep data blocks whole across feeds too (PCL XL PassThrough blocks; see constructor). */
+    this.holdData = options.holdData === true;
     /** @type {'pcl'|'pjl'|'hpgl'|'foreign'|'pclxl'} */
     this.mode = options.startMode ?? 'pcl';
     this.xlNeedData = options.xlNeedData;
@@ -435,7 +438,7 @@ export class Tokenizer {
         fields.dataLength = count;
         const needed = this.keepData || (NEEDED_DATA.has(entry?.dataKind ?? 'text') && count <= MAX_NEEDED);
         if (j + count > n) {
-          if (!final && needed && !this.keepData) {
+          if (!final && needed && (!this.keepData || this.holdData)) {
             // collect the whole block first
             if (partStart === first) return -1;
             this.cont = { param, group };

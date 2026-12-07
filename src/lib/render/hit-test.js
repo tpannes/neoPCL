@@ -66,10 +66,26 @@ export function pageOfRow(ix, row) {
     const p = c.page[row];
     return p >= 1 && p <= ix.pages.length ? p : 0;
   }
+  return macroPages(ix, row)[0] ?? 0;
+}
+
+/**
+ * Pages that run the macro definition a row belongs to: the pages that use that version of the
+ * macro (`macroDefs`), not other definitions with the same ID.
+ * @param {{commands: import('../pcl/command-index.js').CommandIndex, pages: object[], store?: object}} ix Index.
+ * @param {number} row Command row inside a macro body.
+ * @returns {number[]} Page numbers.
+ */
+function macroPages(ix, row) {
+  const c = ix.commands;
   const id = macroIdAt(c, row);
-  if (id === null) return 0;
-  const page = ix.pages.find((p) => p.end > c.offset[row] && [...p.macros].includes(id));
-  return page ? page.number : 0;
+  if (id === null) return [];
+  const at = c.offset[row];
+  const def = ix.store?.list('macro').find(({ id: k, version }) => k === id && version.value?.start <= at && at < version.value?.end);
+  const start = def?.version.value.start;
+  return ix.pages.filter((p) => (start !== undefined && p.macroDefs
+    ? p.macroDefs.includes(start)
+    : p.end > at && [...p.macros].includes(id))).map((p) => p.number);
 }
 
 /**
@@ -86,11 +102,7 @@ export function pagesOfRow(ix, row) {
   const c = ix.commands;
   const at = c.offset[row];
   const out = [first];
-  if ((c.flags[row] & FLAG.inMacro) !== 0 && (c.flags[row] & FLAG.inStream) === 0) {
-    const id = macroIdAt(c, row);
-    for (const p of ix.pages) if (p.number > first && [...p.macros].includes(id)) out.push(p.number);
-    return out;
-  }
+  if ((c.flags[row] & FLAG.inMacro) !== 0 && (c.flags[row] & FLAG.inStream) === 0) return macroPages(ix, row);
   for (let i = first; i < ix.pages.length; i++) {
     const p = ix.pages[i];
     if (p.start > at) break;

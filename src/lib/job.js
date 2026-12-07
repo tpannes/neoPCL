@@ -789,7 +789,7 @@ export class Job {
   /**
    * The marks a command drew (directly or as the call of a macro) (FR-053). A command that draws
    * on several pages (a macro going on after a page eject, PCL XL whole-job passthrough) is shown
-   * on `near` if it draws there, else on its first page.
+   * on `near` if it left marks there, else on the first page where it did.
    * @param {number} row Command row.
    * @param {number} [near] Preferred page (the page being viewed).
    * @returns {Promise<{page: number, pages: number[], bounds: number[][]}|null>} Page shown,
@@ -806,14 +806,22 @@ export class Job {
     }
     const pages = pagesOfRow(this.ix, target);
     if (!pages.length) return null;
-    const page = pages.includes(near) ? near : pages[0];
-    const { marks } = await this.displayList(page);
-    let bounds = marksOfRow(marks, target);
     const range = rasterRange(c, row);
-    if (range && !bounds.length) {
-      bounds = marksOfRow(marks.filter((m) => m.t === 'raster' && m.row >= range.first && m.row <= range.last), marks.find((m) => m.t === 'raster' && m.row >= range.first && m.row <= range.last)?.row ?? -1);
+    const boundsOn = async (n) => {
+      const { marks } = await this.displayList(n);
+      let bounds = marksOfRow(marks, target);
+      if (range && !bounds.length) {
+        bounds = marksOfRow(marks.filter((m) => m.t === 'raster' && m.row >= range.first && m.row <= range.last), marks.find((m) => m.t === 'raster' && m.row >= range.first && m.row <= range.last)?.row ?? -1);
+      }
+      return bounds;
+    };
+    // `near` if the command left marks there, else the first page where it did
+    const order = pages.includes(near) ? [near, ...pages.filter((n) => n !== near)] : pages;
+    for (const page of order) {
+      const bounds = await boundsOn(page);
+      if (bounds.length) return { page, pages, bounds };
     }
-    return { page, pages, bounds };
+    return { page: order[0], pages, bounds: [] };
   }
 
   /**
