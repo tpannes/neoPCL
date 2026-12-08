@@ -163,6 +163,28 @@ function replacementDelta(d, seed) {
 }
 
 /**
+ * Number of rows in a method 5 block (IG 13-19): one per row command, `count` for commands 4
+ * (empty rows) and 5 (repeated seed rows).
+ * @param {Uint8Array} d Block data.
+ * @returns {number} Rows.
+ */
+export function adaptiveRows(d) {
+  let i = 0;
+  let n = 0;
+  while (i + 3 <= d.length) {
+    const cmd = d[i];
+    const count = (d[i + 1] << 8) | d[i + 2];
+    i += 3;
+    if (cmd <= 3) {
+      i += count;
+      n++;
+    } else if (cmd === 4 || cmd === 5) n += count;
+    else break;
+  }
+  return n;
+}
+
+/**
  * Method 5 (adaptive compression, IG 13-19): a block holds several rows, each introduced by a
  * command byte (0–3 = method of the row, 4 = empty rows, 5 = repeat the seed row) and a 16-bit
  * count (data bytes, or number of rows for 4 and 5).

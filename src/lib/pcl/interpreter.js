@@ -30,7 +30,7 @@ import { unicodeTable } from '../fonts/symbol-sets.js';
 import { substituteFile, substituteFont, substituteLabel, isBold, isItalic } from '../fonts/substitutes.js';
 import { decodeCid, componentsToRGB, paletteColor } from '../color/color.js';
 import { shadingPercent, crossHatch, decodeUserPattern, density } from '../color/patterns.js';
-import { decodeRow, decodeAdaptive } from '../raster/decoders.js';
+import { decodeRow, decodeAdaptive, adaptiveRows } from '../raster/decoders.js';
 import { decodeCrd, crdAtResolution, crdStripRows, crdPlaneBytes } from '../raster/crd.js';
 
 /** Deepest macro nesting the reference allows (IG 18.7 rule 2: two levels, three active macros). */
@@ -1322,7 +1322,7 @@ export class Interpreter {
    * @returns {void}
    */
   #configureImageData(t) {
-    if (!t.data) {
+    if (!t.data || t.truncated) {
       this.report('truncated', 'Configure Image Data is cut off', t.offset);
       return;
     }
@@ -1351,7 +1351,7 @@ export class Interpreter {
       resetPalette(s, 1);
       return;
     }
-    if (!t.data) {
+    if (!t.data || t.truncated) {
       this.report('truncated', 'Configure Raster Data is cut off', t.offset);
       return;
     }
@@ -1432,6 +1432,17 @@ export class Interpreter {
   }
 
   /**
+   * True if the data of a raster transfer is needed while indexing: an adaptive (method 5) block
+   * holds a number of rows that only its data tells (IG 13-19).
+   * @param {object|null} entry Registry entry of the command.
+   * @returns {boolean} Needed.
+   */
+  needsRasterData(entry) {
+    if (entry?.key !== '*bW' && entry?.key !== '*bV') return false;
+    return (this.raster ? this.raster.method : this.s.rasterCompression) === 5;
+  }
+
+  /**
    * Opens a raster image for a CRD format 2 configuration: RGB rows at the highest resolution,
    * one seed row per plane slot of a strip (raster/crd.js).
    * @param {boolean} scaled Raster scaling requested.
@@ -1471,6 +1482,9 @@ export class Interpreter {
   #endRaster(at) {
     const r = this.raster;
     if (!r) return;
+    // a CRD strip sent in part is completed with zeros (IG 15-2: also when the raster
+    // resolution changes, which ends raster mode here)
+    if (r.crd && r.plane > 0) this.#crdEndStrip(r);
     this.raster = null;
     const s = this.s;
     s.rasterLeft = 0;
@@ -1492,6 +1506,17 @@ export class Interpreter {
       // one destination size only: the other follows with the shape of the source pixels
       fx = r.destW ? (r.destW * this.k) / r.width : (((r.destH * this.k) / r.rows) * dotX) / r.dot;
       fy = r.destH ? (r.destH * this.k) / r.rows : (fx * r.dot) / dotX;
+    } else if (r.scaled) {
+      // no destination size: scaled isotropically so that the whole image fits between the
+      // raster margin and the right and bottom logical page boundaries (IG 13-22, Color LJ note)
+      const rows = Number.isFinite(r.maxRows) ? r.maxRows : r.rows;
+      const fw = (s.logW - r.x) / (r.width * dotX);
+      const fh = (s.logH - r.y) / (rows * r.dot);
+      const f = Math.min(fw, fh);
+      if (f > 0 && Number.isFinite(f)) {
+        fx *= f;
+        fy *= f;
+      }
     }
     this.marks.push({
       t: 'raster', x: ax, y: ay, q: r.q, fx, fy, width: r.width, height: r.rows, kind: r.kind, stride, data,
@@ -1543,10 +1568,13 @@ export class Interpreter {
       return;
     }
     if (this.indexing || this.textOnly) {
-      if (lastPlane && method !== 5) {
-        r.rows++;
-        s.y += r.dot;
+      if (method === 5) {
+        // every row of the block moves the cursor, also repeated and empty ones (IG 13-19)
+        const n = t.data ? adaptiveRows(t.data) : 1;
+        r.rows = Math.min(r.maxRows, r.rows + n);
+        s.y += n * r.dot;
       } else if (lastPlane) {
+        r.rows++;
         s.y += r.dot;
       }
       return;

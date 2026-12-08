@@ -56,10 +56,12 @@ export function decodeCid(d) {
   const bitsPerPrimary = [d[3], d[4], d[5]];
   const white = [];
   const black = [];
+  // short form defaults (Color TRM 2-17): device RGB has white at the maximum value, device
+  // CMY at 0 (no ink) and black at the maximum
   for (let i = 0; i < 3; i++) {
-    const n = bitsPerPrimary[i] || 8;
-    white.push((1 << n) - 1);
-    black.push(0);
+    const max = (1 << (bitsPerPrimary[i] || 8)) - 1;
+    white.push(space === 1 ? 0 : max);
+    black.push(space === 1 ? max : 0);
   }
   // long form (Color TRM 2-17, 2-18): six signed 16-bit references, the three white
   // references at bytes 6, 8, 10, then the three black references at bytes 12, 14, 16
@@ -88,7 +90,8 @@ export function decodeCid(d) {
 
 /**
  * Converts three color components in the palette's color space to sRGB (IG 14-33 scaling
- * formula: (value − black) × 255 / (white − black)).
+ * formula: (value − black) × 255 / (white − black)). The white and black references give the
+ * direction, so device CMY (white 0, black at the maximum) needs no inversion.
  * @param {object} p Palette.
  * @param {number[]} v Components.
  * @returns {number[]} [r, g, b] 0–255.
@@ -106,7 +109,7 @@ export function componentsToRGB(p, v) {
     const w = p.white?.[i] ?? 255;
     const k = p.black?.[i] ?? 0;
     const scaled = w === k ? 0 : ((v[i] - k) * 255) / (w - k);
-    out[i] = clamp(p.space === 'CMY' ? 255 - scaled : scaled);
+    out[i] = clamp(scaled);
   }
   return out;
 }

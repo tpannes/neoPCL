@@ -28,6 +28,7 @@
  * @property {string} group Inspector group: job, page, cursor, text, font, softfont, symbolset,
  *   macro, raster, area, printmodel, color, hpgl, status, misc, obsolete, control.
  * @property {string|null} dataKind Kind of the data block that follows, or null.
+ * @property {boolean} [absLength] The sign of the value field is ignored for the data length.
  * @property {string} spec Reference section.
  * @property {Record<number,string>} [values] Meaning of enumerated values.
  * @property {string} [unit] Unit of the value.
@@ -197,7 +198,7 @@ const TABLE = [
   ['&bM', 'Monochrome Print Mode', 'color', 'C5TRM 4-18', { values: { 0: 'Print in mixed render algorithm mode', 1: 'Print using gray-scale equivalent' } }],
   ['&bF', 'Finish Mode', 'job', 'CG 2-117', { values: { 0: 'Matte finish', 1: 'Glossy finish' } }],
   ['*dW', 'Palette Configuration', 'color', 'PCLParaphernalia (PCLComplexSeqs.cs)', { dataKind: 'binary', source: 'external' }],
-  ['*gW', 'Configure Raster Data', 'color', 'IG 15-2', { dataKind: 'crd' }],
+  ['*gW', 'Configure Raster Data', 'color', 'IG 15-2', { dataKind: 'crd', absLength: true }],
 
   // Print model and area fill (IG chapter 16)
   ['*lO', 'Logical Operation (ROP3)', 'printmodel', 'IG 16-5'],
@@ -314,6 +315,7 @@ export const REGISTRY = TABLE.map(([key, name, group, spec, opts = {}], id) => (
   name,
   group: opts.group ?? group,
   dataKind: opts.dataKind ?? null,
+  absLength: opts.absLength,
   spec,
   values: opts.values,
   unit: opts.unit,

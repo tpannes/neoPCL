@@ -295,7 +295,8 @@ export function resetPalette(s, mode) {
     bitsPerIndex: mode === 1 ? 1 : mode === -4 ? 4 : 3,
     encoding: 0, // 0 indexed by plane, 1 indexed by pixel, 2 direct by plane, 3 direct by pixel
     bitsPerPrimary: [8, 8, 8],
-    white: [255, 255, 255], black: [0, 0, 0],
+    // CMY palettes (−3, −4) have no ink at 0 (references as for a CID device CMY palette)
+    white: mode < 0 ? [0, 0, 0] : [255, 255, 255], black: mode < 0 ? [255, 255, 255] : [0, 0, 0],
     colors,
     simple: true,
   };

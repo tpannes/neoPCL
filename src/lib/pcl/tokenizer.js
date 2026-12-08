@@ -74,9 +74,10 @@ export class Tokenizer {
    * @param {(token: Token) => void} onToken Called for each token. The token object is reused;
    *   copy what you keep.
    * @param {{startMode?: 'pcl'|'hpgl', keepData?: boolean, holdData?: boolean, xlNeedData?: (opTag: number,
-   *   length: number) => boolean}} [options] Mode at the start (default PCL); `keepData` keeps
-   *   every data block whole (used when drawing a page, whose bytes are all in memory);
-   *   `xlNeedData` decides which PCL XL data blocks are kept while indexing; `holdData` with
+   *   length: number) => boolean, needData?: (entry: object|null) => boolean}} [options] Mode at the
+   *   start (default PCL); `keepData` keeps every data block whole (used when drawing a page, whose
+   *   bytes are all in memory); `xlNeedData` decides which PCL XL data blocks are kept while
+   *   indexing, `needData` which other PCL data blocks; `holdData` with
    *   `keepData` waits for the rest of a data block that does not end in the bytes fed so far.
    */
   constructor(onToken, options = {}) {
@@ -87,6 +88,8 @@ export class Tokenizer {
     /** @type {'pcl'|'pjl'|'hpgl'|'foreign'|'pclxl'} */
     this.mode = options.startMode ?? 'pcl';
     this.xlNeedData = options.xlNeedData;
+    /** Asks whether the data block of a command is needed while indexing (adaptive raster rows). */
+    this.needData = options.needData;
     /** @type {XlScanner|null} Scanner of the current PCL XL part. */
     this.xl = null;
     /** Bytes still to skip of a data block that started in an earlier slice. */
@@ -434,10 +437,11 @@ export class Tokenizer {
         signed: raw.startsWith('+') || raw.startsWith('-'), combined, data: null,
       };
       if (entry?.dataKind || (param === '&' && group === 'p' && term === 'X')) {
-        const count = Math.max(0, Math.trunc(value));
+        // the sign of a CRD value field is ignored (IG 15-2)
+        const count = Math.max(0, Math.trunc(entry?.absLength ? Math.abs(value) : value));
         fields.dataOffset = base + j;
         fields.dataLength = count;
-        const needed = this.keepData || (NEEDED_DATA.has(entry?.dataKind ?? 'text') && count <= MAX_NEEDED);
+        const needed = this.keepData || ((NEEDED_DATA.has(entry?.dataKind ?? 'text') || this.needData?.(entry)) && count <= MAX_NEEDED);
         if (j + count > n) {
           if (!final && needed && (!this.keepData || this.holdData)) {
             // collect the whole block first

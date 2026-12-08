@@ -13,6 +13,7 @@ import { pageSize } from '../pcl/state.js';
 import { residentFont, parseFontHeader } from './fonts.js';
 import { substituteLabel } from '../fonts/substitutes.js';
 import { XlScanner } from './scanner.js';
+import { multiply, apply } from './state.js';
 import { Passthrough } from './passthrough.js';
 
 /** Operators whose embedded data the index keeps (fonts, characters, patterns, streams, passthrough). */
@@ -59,15 +60,22 @@ const BOX_DRAW = new Set(['Rectangle', 'RoundRectangle', 'Ellipse', 'Chord', 'Pi
 const BOX_PATH = new Set(['RectanglePath', 'RoundRectanglePath', 'EllipsePath', 'ArcPath', 'ChordPath', 'PiePath']);
 
 /**
- * Graphics state tracked by the index: what decides whether an operator marks the page. `clip`
- * is a box around the clip region in default page coordinates (null: not known, at most the
- * page); `path` a box around the current path (null with `pathKnown`: empty); `xform` is set
- * once the page coordinate system changed, when boxes are no longer compared.
+ * Graphics state tracked by the index: what decides whether an operator marks the page. Boxes
+ * are kept in the coordinates of the page's default user space: `ctm` maps the current user
+ * space into them (null: not known). `clip` is a box around the clip region (null: not known, at
+ * most the page; an empty box: nothing is drawn); `path` a box around the current path (with
+ * `pathKnown`; null: empty); `cur` the cursor (null: none, undefined: not known).
  * @returns {object} Default state.
  */
 function indexGs() {
-  return { space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false, hasPath: false, path: null, pathKnown: true, clip: null, xform: false, penWidth: 1 };
+  return {
+    space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false, hasPath: false,
+    path: null, pathKnown: true, clip: null, ctm: [1, 0, 0, 1, 0, 0], cur: null, penWidth: 1,
+  };
 }
+
+/** An empty clip region. */
+const EMPTY = Object.freeze([0, 0, -1, -1]);
 
 /**
  * A BoundingBox attribute as [x0, y0, x1, y1] with x0 ≤ x1 and y0 ≤ y1.
@@ -80,11 +88,41 @@ function boxOf(b) {
 }
 
 /**
+ * Box around points.
+ * @param {number[][]} pts Points.
+ * @returns {number[]} Box.
+ */
+function boxOfPoints(pts) {
+  const xs = pts.map((q) => q[0]);
+  const ys = pts.map((q) => q[1]);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+}
+
+/**
+ * A user-space box in default coordinates: the box around its transformed corners.
+ * @param {number[]} m Current transformation.
+ * @param {number[]} b Box.
+ * @returns {number[]} Box.
+ */
+function toDefault(m, b) {
+  return boxOfPoints([[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]].map(([x, y]) => apply(m, x, y)));
+}
+
+/**
+ * True if a box has no area.
+ * @param {number[]} b Box.
+ * @returns {boolean} Empty.
+ */
+function isEmpty(b) {
+  return b[0] >= b[2] || b[1] >= b[3];
+}
+
+/**
  * Union or intersection of two boxes.
  * @param {number[]} a Box.
  * @param {number[]} b Box.
  * @param {boolean} union True for the union.
- * @returns {number[]} Box (an intersection may be empty: x0 > x1 or y0 > y1).
+ * @returns {number[]} Box (an intersection may be empty).
  */
 function combine(a, b, union) {
   const lo = union ? Math.min : Math.max;
@@ -93,27 +131,43 @@ function combine(a, b, union) {
 }
 
 /**
- * True if a painting operator lies wholly outside a known rectangular clip region, so it leaves
- * no mark (XL30 §2.2.1.2.1). Only boxes in default page coordinates are compared; the pen width
- * is added generously for joins and caps.
+ * True if a painting operator leaves no mark because of a known clip region (XL30 §2.2.1.2.1):
+ * nothing is drawn through an empty clip region; a figure or path with a known box is compared
+ * with a box around the clip region, the pen width added generously for joins and caps.
  * @param {string} name Operator name.
  * @param {Record<string, *>} a Attributes.
  * @param {object} g Index graphics state.
  * @returns {boolean} Clipped out.
  */
 export function clippedOut(name, a, g) {
-  if (g.xform || !g.clip) return false;
   const c = g.clip;
-  if (c[0] > c[2] || c[1] > c[3]) return true;
-  const box = BOX_DRAW.has(name) ? boxOf(a.BoundingBox) : name === 'PaintPath' && g.pathKnown ? g.path : null;
+  if (!c) return false;
+  // a stream may set its own clip region
+  if (isEmpty(c)) return name !== 'ExecStream';
+  let box = null;
+  if (BOX_DRAW.has(name)) {
+    const b = boxOf(a.BoundingBox);
+    if (b && g.ctm) box = toDefault(g.ctm, b);
+  } else if (name === 'PaintPath' && g.pathKnown) box = g.path;
   if (!box) return false;
-  const pad = (g.nullPen ? 0 : g.penWidth * 5) + 1;
+  const scale = g.ctm ? Math.max(Math.hypot(g.ctm[0], g.ctm[1]), Math.hypot(g.ctm[2], g.ctm[3])) : 1;
+  const pad = (g.nullPen ? 0 : g.penWidth * scale * 5) + 1;
   return box[2] + pad < c[0] || box[0] - pad > c[2] || box[3] + pad < c[1] || box[1] - pad > c[3];
 }
 
 /**
- * Updates the clip and path boxes of the index graphics state for one operator (before the
- * path is cleared by the operator).
+ * True if an operator leaves the cursor where it is (graphics state settings and path painting).
+ * @param {string} name Operator name.
+ * @returns {boolean} Cursor unchanged.
+ */
+function keepsCursor(name) {
+  return (name.startsWith('Set') && !name.startsWith('SetCursor') && name !== 'SetPathToClip')
+    || name === 'PushGS' || name === 'PopGS' || name === 'PaintPath';
+}
+
+/**
+ * Updates the transformation, clip, path and cursor of the index graphics state for one
+ * operator (before the path is cleared by the operator).
  * @param {string} name Operator name.
  * @param {Record<string, *>} a Attributes.
  * @param {object} g Index graphics state.
@@ -121,36 +175,66 @@ export function clippedOut(name, a, g) {
  */
 function trackGeometry(name, a, g) {
   const interior = num(a.ClipRegion, 0) !== 1;
-  const path = g.pathKnown && g.hasPath ? g.path : null;
+  const path = g.pathKnown ? (g.hasPath ? g.path : EMPTY) : null;
+  const m = g.ctm;
+  const pt = (q) => (m && q && q.length === 2 ? apply(m, q[0], q[1]) : undefined);
   switch (name) {
-    case 'SetPageOrigin': case 'SetPageRotation': case 'SetPageScale': case 'SetPageDefaultCTM':
-      // boxes made in other coordinates cannot be compared any more
-      g.xform = name !== 'SetPageDefaultCTM';
-      g.clip = null;
-      g.pathKnown = false;
+    case 'SetPageDefaultCTM': g.ctm = [1, 0, 0, 1, 0, 0]; break;
+    case 'SetPageOrigin': g.ctm = m && a.PageOrigin ? multiply([1, 0, 0, 1, a.PageOrigin[0], a.PageOrigin[1]], m) : m; break;
+    case 'SetPageRotation': {
+      const t = (num(a.PageAngle, 0) * Math.PI) / 180;
+      g.ctm = m ? multiply([Math.cos(t), Math.sin(t), -Math.sin(t), Math.cos(t), 0, 0], m) : m;
       break;
+    }
+    // a scale from UnitsPerMeasure depends on the session units: not followed
+    case 'SetPageScale': g.ctm = m && a.PageScale ? multiply([a.PageScale[0], 0, 0, a.PageScale[1], 0, 0], m) : null; break;
     case 'SetPenWidth': g.penWidth = Math.abs(num(a.PenWidth, 1)); break;
     case 'SetClipToPage': g.clip = null; break;
     case 'SetClipRectangle': {
       // the interior of the rectangle is intersected with the clip region (XL20 §5.7)
       const box = boxOf(a.BoundingBox);
-      if (interior && box && !g.xform) g.clip = g.clip ? combine(g.clip, box, false) : box;
+      if (interior && box && m) {
+        const d = toDefault(m, box);
+        g.clip = g.clip ? combine(g.clip, d, false) : d;
+      }
       break;
     }
-    case 'SetClipReplace': g.clip = interior && path && !g.xform ? path : null; break;
+    case 'SetClipReplace': g.clip = interior && path ? path : null; break;
     case 'SetClipIntersect':
-      if (interior && path && !g.xform) g.clip = g.clip ? combine(g.clip, path, false) : path;
+      if (interior && path) g.clip = g.clip ? combine(g.clip, path, false) : path;
       break;
     case 'SetDefaultGS': Object.assign(g, { clip: null, penWidth: 1 }); break;
     default: break;
   }
+  // the box a path operator adds, in default coordinates (undefined: not known)
+  let add;
+  let cur = keepsCursor(name) ? g.cur : undefined;
+  if (name === 'SetCursor') cur = pt(a.Point);
+  else if (name === 'SetCursorRel') cur = g.cur && m && a.Point ? [g.cur[0] + m[0] * a.Point[0] + m[2] * a.Point[1], g.cur[1] + m[1] * a.Point[0] + m[3] * a.Point[1]] : undefined;
+  else if (name === 'NewPath') cur = null;
+  else if ((name === 'LinePath' || name === 'LineRelPath' || name === 'BezierPath' || name === 'BezierRelPath') && a.NumberOfPoints === undefined && g.cur && m && a.EndPoint) {
+    const rel = name.endsWith('RelPath');
+    const at = (q) => (rel ? [g.cur[0] + m[0] * q[0] + m[2] * q[1], g.cur[1] + m[1] * q[0] + m[3] * q[1]] : apply(m, q[0], q[1]));
+    const pts = [g.cur, at(a.EndPoint)];
+    if (name.startsWith('Bezier')) {
+      if (!a.ControlPoint1 || !a.ControlPoint2) pts.length = 0;
+      else pts.push(at(a.ControlPoint1), at(a.ControlPoint2));
+    }
+    if (pts.length) {
+      add = boxOfPoints(pts);
+      cur = pts[1];
+    }
+  } else if (BOX_PATH.has(name) && m) {
+    const b = boxOf(a.BoundingBox);
+    if (b) add = toDefault(m, b);
+  } else if (name === 'SetPathToClip' && g.clip) add = g.clip;
+  g.cur = cur;
   if (PATH_ADD.has(name)) {
-    const box = BOX_PATH.has(name) ? boxOf(a.BoundingBox) : name === 'SetPathToClip' ? g.clip : null;
-    if (!box || g.xform || !g.pathKnown) g.pathKnown = false;
-    else g.path = g.hasPath && g.path ? combine(g.path, box, true) : box;
+    if (!add || !g.pathKnown) g.pathKnown = false;
+    else g.path = g.hasPath && g.path ? combine(g.path, add, true) : add;
   } else if (PATH_CLEAR.has(name)) {
     g.path = null;
-    g.pathKnown = !g.xform;
+    g.pathKnown = true;
   }
 }
 

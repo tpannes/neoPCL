@@ -584,12 +584,22 @@ test('a PCL XL rectangle wholly outside the clip region does not end whole-job p
   const outside = await open(page([1000, 1000, 1100, 1100]));
   assert.deepEqual(outside.pages().map((p) => p.pageSize), [26], 'clipped out: the passthrough changes the paper');
   assert.equal((await marks(outside))[0].length, 1, 'only the PCL rectangle');
-  // inside the clip region, or in a changed coordinate system (not compared): a mark
+  // inside the clip region: a mark
   const inside = await open(page([520, 520, 580, 580]));
   assert.deepEqual(inside.pages().map((p) => p.pageSize), [2]);
-  const scaled = await open(page([1000, 1000, 1100, 1100], (w) => w.attr('PageScale', 'real32_xy', [1, 1]).op('SetPageScale')));
-  assert.deepEqual(scaled.pages().map((p) => p.pageSize), [2]);
-  // a path made from a box is compared too; a line path is not
+  // page transformations are followed (an identity scale changes nothing; at half scale the
+  // clip [250, 250, 300, 300] and the rectangle [500, 500, 550, 550] do not meet); a scale from
+  // UnitsPerMeasure is not followed, so the rectangle counts as a mark
+  const scaled = (s, box) => open(page(box, (w) => w.attr('PageScale', 'real32_xy', s).op('SetPageScale')));
+  assert.deepEqual((await scaled([1, 1], [1000, 1000, 1100, 1100])).pages().map((p) => p.pageSize), [26]);
+  assert.deepEqual((await scaled([0.5, 0.5], [1000, 1000, 1100, 1100])).pages().map((p) => p.pageSize), [26]);
+  assert.deepEqual((await scaled([0.5, 0.5], [520, 520, 580, 580])).pages().map((p) => p.pageSize), [2]);
+  const units = await open(page([1000, 1000, 1100, 1100], (w) => w.attr('UnitsPerMeasure', 'real32_xy', [600, 600]).attr('Measure', 'ubyte', 0).op('SetPageScale')));
+  assert.deepEqual(units.pages().map((p) => p.pageSize), [2]);
+  // an empty clip region (replaced by an empty path) lets nothing through
+  const empty = await open(page([520, 520, 580, 580], (w) => w.op('NewPath').attr('ClipRegion', 'ubyte', 0).op('SetClipReplace')));
+  assert.deepEqual(empty.pages().map((p) => p.pageSize), [26]);
+  // paths made from boxes and from lines from the cursor are compared too
   const path = (make) => open(xlSession((w) => {
     w.beginPage({ size: 'eLetterPaper' });
     w.attr('ClipRegion', 'ubyte', 0).attr('BoundingBox', 'uint16_box', [500, 500, 600, 600]).op('SetClipRectangle');
@@ -601,8 +611,10 @@ test('a PCL XL rectangle wholly outside the clip region does not end whole-job p
   }));
   const ellipse = await path((w) => w.attr('BoundingBox', 'uint16_box', [1000, 1000, 1100, 1100]).op('EllipsePath'));
   assert.deepEqual(ellipse.pages().map((p) => p.pageSize), [26]);
-  const line = await path((w) => w.attr('Point', 'sint16_xy', [1000, 1000]).op('SetCursor').attr('EndPoint', 'sint16_xy', [1100, 1100]).op('LinePath'));
-  assert.deepEqual(line.pages().map((p) => p.pageSize), [2]);
+  const line = (from, to) => path((w) => w.attr('Point', 'sint16_xy', from).op('SetCursor').attr('EndPoint', 'sint16_xy', to).op('LinePath'));
+  assert.deepEqual((await line([1000, 1000], [1100, 1100])).pages().map((p) => p.pageSize), [26]);
+  assert.deepEqual((await line([520, 520], [580, 580])).pages().map((p) => p.pageSize), [2]);
+  assert.deepEqual((await line([1000, 1000], [550, 550])).pages().map((p) => p.pageSize), [2], 'a line into the clip region');
 });
 
 test('details of a PCL XL state operator do not search the pages for marks', async () => {

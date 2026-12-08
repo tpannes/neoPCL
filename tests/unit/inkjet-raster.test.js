@@ -170,3 +170,59 @@ test('scaling to a destination width keeps the shape of rectangular CRD source p
   const { raster: tall } = await column(job(mono, cmd('*p', 300, 'x', 300, 'Y'), cmd('*r', 8, 'S'), cmd('*t', 300, 'V'), cmd('*r', 3, 'A'), last(u8(0xff)), esc('*rC'), '\f'), 1);
   assert.deepEqual([tall.width * tall.fx, tall.height * tall.fy], [1000, 250]);
 });
+
+test('device CMY gives the same colors in the short and the long CID form (Color TRM 2-17)', async () => {
+  const short8 = [1, 3, 0, 8, 8, 8];
+  const short1 = [1, 2, 0, 1, 1, 1];
+  const refs = (max) => [0, 0, 0, 0, 0, 0, 0, max, 0, max, 0, max];
+  for (const [form, cid, rows] of [
+    ['short, by pixel', short8, [last(u8(255, 0, 0))]],
+    ['long, by pixel', [...short8, ...refs(255)], [last(u8(255, 0, 0))]],
+    ['short, by plane', short1, [plane(u8(0x80)), plane(u8(0)), last(u8(0))]],
+    ['long, by plane', [...short1, ...refs(1)], [plane(u8(0x80)), plane(u8(0)), last(u8(0))]],
+  ]) {
+    const { column: c } = await column(job(withData('*v', 'W', Uint8Array.from(cid)), cmd('*t', 600, 'R'), cmd('*p', 300, 'x', 300, 'Y'), cmd('*r', 1, 'S'), cmd('*r', 1, 'A'), rows, esc('*rC'), '\f'), 1);
+    assert.deepEqual(c, [CYAN], form);
+  }
+});
+
+test('every row of an adaptive block moves the cursor while searching too (IG 13-19)', async () => {
+  const boxes = [];
+  for (const rows of [
+    [cmd('*b', 5, 'M'), withData('*b', 'W', u8(0, 0, 1, 0xff, 5, 0, 39))],
+    Array.from({ length: 40 }, () => withData('*b', 'W', u8(0xff))),
+  ]) {
+    const j = await openJob(fromBytes(job(cmd('*t', 600, 'R'), cmd('*p', 300, 'x', 900, 'Y'), cmd('*r', 8, 'S'), cmd('*r', 1, 'A'), rows, esc('*rC'), 'HELLO', '\f'), 'a.pcl'));
+    boxes.push((await j.search('hello')).hits[0].bounds);
+    await j.close();
+  }
+  assert.deepEqual(boxes[0], boxes[1]);
+});
+
+test('a CRD strip sent in part is completed when the raster resolution changes (IG 15-2)', async () => {
+  const { column: c } = await column(job(cmy300, start, plane(u8(0xff)), cmd('*t', 300, 'R'), plane(u8(0)), last(u8(0)), esc('*rC'), '\f'), 4);
+  assert.deepEqual(c, [CYAN, CYAN, W, W]);
+});
+
+test('CRD: the sign of the value field is ignored; a cut-off block is logged (IG 15-2)', async () => {
+  const mono = crd([[300, 300, 2]]);
+  const signed = await column(job(bytes(`\x1b*g-${mono.length}W`, mono), start, last(u8(0xff)), esc('*rC'), '\f'), 1);
+  const plain = await column(job(withData('*g', 'W', mono), start, last(u8(0xff)), esc('*rC'), '\f'), 1);
+  assert.deepEqual(signed.marks.map((m) => m.t), ['raster']);
+  assert.deepEqual([signed.raster.width, signed.raster.fx], [plain.raster.width, plain.raster.fx]);
+  const j = await openJob(fromBytes(bytes(esc('E'), `\x1b*g${mono.length + 1}W`, mono), 'cut.pcl'));
+  assert.ok(j.diagnostics().some((d) => d.code === 'truncated'), 'cut-off CRD');
+  await j.close();
+});
+
+test('scaled raster without destination sizes fills the page isotropically (IG 13-22)', async () => {
+  const mono = withData('*g', 'W', crd([[600, 300, 2]]));
+  const j = await openJob(fromBytes(job(mono, cmd('*p', 300, 'x', 300, 'Y'), cmd('*r', 8, 'S'), cmd('*r', 1, 'T'), cmd('*r', 3, 'A'), last(u8(0xff)), esc('*rC'), '\f'), 's.pcl'));
+  const dl = await j.displayList(1);
+  const r = dl.marks.find((m) => m.t === 'raster');
+  const w = r.width * r.fx;
+  const h = r.height * r.fy;
+  assert.equal(w / h, 4, 'shape of 8 × 1 source pixels of 600 × 300 ppi');
+  assert.ok(r.x + w <= dl.width + 1 && w > dl.width / 2, `width ${w} of ${dl.width}`);
+  await j.close();
+});

@@ -152,7 +152,7 @@ export async function buildIndex(source, o = {}) {
     const row = commands.append(KIND[t.kind === 'esc2' ? 'escape2' : t.kind], t.offset, t.length,
       t.entry ? t.entry.id : 0xffff, value, current.number, flags);
     interp.token(t, row);
-  }, { xlNeedData });
+  }, { xlNeedData, needData: (entry) => interp.needsRasterData(entry) });
 
   let pos = 0;
   let carry = new Uint8Array(0);
