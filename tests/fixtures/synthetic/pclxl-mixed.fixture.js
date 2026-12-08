@@ -30,7 +30,8 @@ export const expect = {
   pages: 4,
   errors: 0,
   sheets: 3, // the two PCL XL pages print on one duplex sheet
-  summary: { copies: 2 },
+  // the PCL 5 pages print the PJL copies, the PCL XL pages their PageCopies 1 of EndPage
+  summary: { copies: [2, 1], settings: { copies: 2 } },
   pageDetails: [
     { number: 1, language: 'pcl5' },
     { number: 2, language: 'pclxl' },

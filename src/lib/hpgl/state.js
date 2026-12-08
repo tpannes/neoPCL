@@ -63,6 +63,7 @@ export function createGlState(pf) {
     p2: [0, 0],
     sc: null, // scaling: {type, xmin, xmax, ymin, ymax, left, bottom}
     iw: null, // soft-clip window in plotter units: [x0, y0, x1, y1]
+    iwUser: null, // the window in user units while it follows P1 and P2 (scaling on, TRM 19-29)
     abs: true,
     wu: 0, // 0 metric (mm), 1 relative (% of the P1–P2 diagonal)
     pw: { all: DEFAULT_WIDTH_MM, pens: {} },
@@ -85,6 +86,7 @@ export function createGlState(pf) {
 export function defaultValues(gl) {
   gl.sc = null;
   gl.iw = null;
+  gl.iwUser = null;
   gl.ft = { type: 1, a: 0, b: 0 };
   gl.ac = null;
   gl.la = { cap: 1, join: 1, miter: 5 };
@@ -154,6 +156,7 @@ export function setDefaultScalingPoints(gl, pf) {
 export function frameChanged(gl, pf) {
   setDefaultScalingPoints(gl, pf);
   gl.iw = null;
+  gl.iwUser = null;
   gl.pm = null;
   gl.pen = toRotation(gl.ro, 0, 0, pf);
 }

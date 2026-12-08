@@ -131,7 +131,7 @@ export function jobSummary(job) {
     pages: (macroPages.get(id) ?? []).filter((n) => ix.pages[n - 1]?.macroDefs?.includes(version.definedAt) ?? true),
   }));
   const settings = { ...ix.pjl.settings };
-  const pageCopies = [...new Set(ix.pages.map((p) => p.copies))];
+  const pageCopies = [...new Set(ix.pages.map((p) => p.copies).filter((n) => n !== undefined))];
   return {
     name: job.name,
     size: job.source.size,
@@ -142,7 +142,8 @@ export function jobSummary(job) {
     xlStreams: (ix.xlStreams ?? []).map(({ binding, protocolClass, revision, start, end }) => ({ binding, protocolClass, revision, start, end })),
     pageCount: ix.pages.length,
     sheetCount: job.state === 'rejected' ? 0 : job.sheets().length,
-    copies: settings.copies ?? (pageCopies.length === 1 ? pageCopies[0] : pageCopies.length ? pageCopies : 1),
+    // the copies the pages print with (PJL COPIES is their default, `settings.copies`)
+    copies: pageCopies.length === 1 ? pageCopies[0] : pageCopies.length ? pageCopies : settings.copies ?? 1,
     settings,
     pjlCount: ix.pjl.commands.length,
     commandCount: ix.commands.length,

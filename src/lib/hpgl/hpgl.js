@@ -312,13 +312,26 @@ export class HpglContext {
    */
   #inputWindow(a) {
     const gl = this.gl;
+    gl.iwUser = null;
     if (a.length < 4) {
       gl.iw = null;
       return;
     }
+    // with scaling on the window keeps its user coordinates: a later IP or IR moves it on the
+    // page until an SC binds it to its plotter units (TRM 19-29)
+    if (gl.sc) gl.iwUser = a.slice(0, 4);
+    gl.iw = this.#windowPlu(a);
+  }
+
+  /**
+   * A window given by two corners in user units, in plotter units of the current scaling.
+   * @param {number[]} a x0, y0, x1, y1.
+   * @returns {number[]} x0, y0, x1, y1 (ordered).
+   */
+  #windowPlu(a) {
     const [x0, y0] = this.#toPlu(a[0], a[1]);
     const [x1, y1] = this.#toPlu(a[2], a[3]);
-    gl.iw = [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
+    return [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
   }
 
   /**
@@ -342,6 +355,11 @@ export class HpglContext {
    */
   #scale(a) {
     const gl = this.gl;
+    // SC binds a window given in user units to its plotter units of the scaling so far (TRM 19-29)
+    if (gl.iwUser) {
+      gl.iw = this.#windowPlu(gl.iwUser);
+      gl.iwUser = null;
+    }
     if (a.length < 4) {
       gl.sc = null;
       return;
@@ -424,7 +442,7 @@ export class HpglContext {
     let y0 = Math.max(0, pf.y);
     let x1 = Math.min(s.oriW, pf.x + pf.w);
     let y1 = Math.min(s.oriH, pf.y + pf.h);
-    const iw = this.gl.iw;
+    const iw = this.gl.iwUser ? this.#windowPlu(this.gl.iwUser) : this.gl.iw;
     if (iw) {
       const [ax, ay] = toPage(this.gl, pf, iw[0], iw[1]);
       const [bx, by] = toPage(this.gl, pf, iw[2], iw[3]);
@@ -706,6 +724,7 @@ export class HpglContext {
    */
   #polylineEncoded(data) {
     const gl = this.gl;
+    const marks = [];
     for (const st of decodePE(data)) {
       if (st.pen !== undefined) {
         this.#flushLine();
@@ -722,7 +741,10 @@ export class HpglContext {
       }
       gl.down = !st.up;
       this.#moveTo(x, y, !st.up);
+      if (gl.sm !== null) marks.push(x, y);
     }
+    // SM marks every coordinate of PE too (TRM 22-35)
+    if (marks.length) this.#symbolsAtPlu(marks);
   }
 
   /**
@@ -1456,10 +1478,8 @@ export class HpglContext {
    */
   #symbolsAt(a, abs) {
     const gl = this.gl;
-    const L = gl.label;
-    const saved = [gl.pen.slice(), L.lo];
+    const pts = [];
     let [x, y] = gl.pen;
-    L.lo = 5;
     for (let i = 0; i + 1 < a.length; i += 2) {
       if (abs) [x, y] = this.#toPlu(a[i], a[i + 1]);
       else {
@@ -1467,7 +1487,23 @@ export class HpglContext {
         x += dx;
         y += dy;
       }
-      gl.pen = [x, y];
+      pts.push(x, y);
+    }
+    this.#symbolsAtPlu(pts);
+  }
+
+  /**
+   * Draws the SM symbol centred on points given in plotter units; the pen stays where it is.
+   * @param {number[]} pts x0, y0, x1, y1, … in plotter units.
+   * @returns {void}
+   */
+  #symbolsAtPlu(pts) {
+    const gl = this.gl;
+    const L = gl.label;
+    const saved = [gl.pen.slice(), L.lo];
+    L.lo = 5;
+    for (let i = 0; i + 1 < pts.length; i += 2) {
+      gl.pen = [pts[i], pts[i + 1]];
       this.#label([gl.sm]);
     }
     [gl.pen, L.lo] = saved;

@@ -531,7 +531,8 @@ export class Interpreter {
     }
     switch (key) {
       // ---- job and page control (IG 6, 7)
-      case '&lX': s.copies = Math.max(1, iv); break;
+      // a negative number of copies counts as its absolute value (IG 6-8)
+      case '&lX': s.copies = Math.max(1, Math.abs(iv)); break;
       // values outside 0-2 are ignored (IG 6-4, 6-5)
       case '&lS': s.duplex = iv >= 0 && iv <= 2 ? iv : s.duplex; break;
       case '&aG': if (iv >= 0 && iv <= 2) s.side = iv; break;
@@ -587,8 +588,9 @@ export class Interpreter {
         break;
       }
       case '&lE':
-        // a top margin beyond the logical page length is ignored (IG 7-21)
-        if (iv >= 0 && iv * s.vmi <= s.logH + 1e-6) {
+        // a top margin beyond the logical page length is ignored, as is any value while the
+        // line spacing is 0 (IG 7-21)
+        if (s.vmi > 0 && iv >= 0 && iv * s.vmi <= s.logH + 1e-6) {
           s.topMargin = iv * s.vmi;
           s.textLength = defaultTextLength(s);
         }
@@ -627,7 +629,8 @@ export class Interpreter {
         } else if (iv === 1 && s.posStack.length) [s.x, s.y] = s.posStack.pop();
         break;
       // ---- underline
-      case '&dD': s.underline = iv === 3 ? 3 : 1; break;
+      // 0 fixed, 3 floating; other values are ignored (TRM 8-29)
+      case '&dD': if (iv === 0 || iv === 3) s.underline = iv === 3 ? 3 : 1; break;
       case '&d@': s.underline = 0; break;
       // ---- font selection (IG 9)
       case '(X': this.#selectById(0, iv, t.offset); break;
@@ -1153,7 +1156,8 @@ export class Interpreter {
         if (s.x + w > s.rightMargin + 1e-6) {
           this.#underlineSpan(font, runStartX, s.x, offset);
           s.x = s.leftMargin;
-          this.#lineFeed(offset);
+          // the new line (and page) starts at this character's byte
+          this.#lineFeed((this.depth > 0 ? this.callOffset : offset + i) - 1);
           runStartX = s.x;
         }
       }
@@ -1188,8 +1192,10 @@ export class Interpreter {
 
   /**
    * Underlines a stretch of the current line when underlining is on (TRM 8-29): printed text
-   * and positive horizontal cursor moves are underlined.
-   * @param {object|null} font Current font (gives the underline position and thickness).
+   * and positive horizontal cursor moves are underlined. A fixed underline lies 5 dots below
+   * the baseline and is 3 dots thick (300 dpi dots); a floating one takes the font's position
+   * and thickness.
+   * @param {object|null} font Current font (gives the floating underline position and thickness).
    * @param {number} x0 Start in U.
    * @param {number} x1 End in U.
    * @param {number} offset Offset.
@@ -1197,9 +1203,13 @@ export class Interpreter {
    */
   #underlineSpan(font, x0, x1, offset) {
     const s = this.s;
-    if (!s.underline || this.indexing || this.textOnly || x1 <= x0) return;
-    const pos = font?.underlinePosition ?? 5 * (U / 300);
-    const thick = font?.underlineThickness ?? 3 * (U / 300);
+    if (!s.underline || x1 <= x0) return;
+    // an underline alone prints the page (a later reset or the end of the job ejects it)
+    this.marked = true;
+    if (this.indexing || this.textOnly) return;
+    const floating = s.underline === 3;
+    const pos = (floating ? font?.underlinePosition : null) ?? 5 * (U / 300);
+    const thick = (floating ? font?.underlineThickness : null) ?? 3 * (U / 300);
     this.#rectMark(x0, s.y + pos, x1 - x0, thick, this.#paint(s.patternType, s.patternId, offset));
   }
 

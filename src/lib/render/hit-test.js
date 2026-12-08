@@ -80,14 +80,16 @@ function segmentDistance(px, py, ax, ay, bx, by) {
 }
 
 /**
- * False where a raster or image mark with source transparency has a white pixel: it leaves the
- * page unchanged there (TRM 13-4), so the mark below is the one that shows.
+ * False where a raster, image or bitmap glyph mark with source transparency has a white pixel:
+ * it leaves the page unchanged there (TRM 13-4), so the mark below is the one that shows (the
+ * hole of an "O", say).
  * @param {object} m Mark.
  * @param {number} x Device x.
  * @param {number} y Device y.
  * @returns {boolean} Result.
  */
 function opaqueAt(m, x, y) {
+  if (m.t === 'glyph') return glyphOpaqueAt(m, x, y);
   if ((m.t !== 'raster' && m.t !== 'image') || !m.paint?.st || !m.data) return true;
   const px = x + 0.5;
   const py = y + 0.5;
@@ -101,15 +103,44 @@ function opaqueAt(m, x, y) {
     col = Math.floor((d * (px - e) - c * (py - f)) / det);
     row = Math.floor((a * (py - f) - b * (px - e)) / det);
   } else {
-    // inverse of the quadrant mapping of raster marks (rasterizer `local`)
-    const dx = px - m.x;
-    const dy = py - m.y;
-    const [u, v] = [[dx, dy], [-dy, dx], [-dx, -dy], [dy, -dx]][m.q & 3];
+    const [u, v] = localOf(m, px, py);
     col = Math.floor(u / m.fx);
     row = Math.floor(v / m.fy);
   }
   if (col < 0 || row < 0 || col >= m.width || row >= m.height) return true;
   return !isWhite(pixelOf(m, col, row));
+}
+
+/**
+ * Local position of a device point in a mark placed by quarter turns (inverse of the
+ * rasterizer's `local`).
+ * @param {object} m Mark with `x`, `y` and `q`.
+ * @param {number} px Device x.
+ * @param {number} py Device y.
+ * @returns {number[]} u, v.
+ */
+function localOf(m, px, py) {
+  const dx = px - m.x;
+  const dy = py - m.y;
+  return [[dx, dy], [-dy, dx], [-dx, -dy], [dy, -dx]][m.q & 3];
+}
+
+/**
+ * True where a bitmap glyph prints: on a set bit, or anywhere in its cell when the source is
+ * opaque (its zero bits are then painted white).
+ * @param {object} m Glyph mark.
+ * @param {number} x Device x.
+ * @param {number} y Device y.
+ * @returns {boolean} Result.
+ */
+function glyphOpaqueAt(m, x, y) {
+  const g = m.g;
+  if (!m.paint?.st || !g?.bits) return true;
+  const [u, v] = localOf(m, x + 0.5, y + 0.5);
+  const col = Math.floor(u / m.f - g.left);
+  const row = Math.floor(v / m.f + g.top);
+  if (col < 0 || row < 0 || col >= g.width || row >= g.height) return false;
+  return ((g.bits[row * g.stride + (col >> 3)] >> (7 - (col & 7))) & 1) === 1;
 }
 
 /**
@@ -153,18 +184,32 @@ export function pageOfRow(ix, row) {
   if (row < 0 || row >= c.length) return 0;
   if ((c.flags[row] & FLAG.inStream) !== 0 && ix.xlStreamDefs) {
     // a row inside a PCL XL stream definition draws on the first page that runs the stream
-    let k = row;
-    while (k >= 0 && !ix.xlStreamDefs.has(k) && row - k < 1000000) k--;
-    const name = ix.xlStreamDefs.get(k);
-    if (name === undefined) return 0;
-    const page = ix.pages.find((p) => p.end > c.offset[row] && p.streams?.includes(name));
-    return page ? page.number : 0;
+    return streamPages(ix, row)[0] ?? 0;
   }
   if ((c.flags[row] & FLAG.inMacro) === 0) {
     const p = c.page[row];
     return p >= 1 && p <= ix.pages.length ? p : 0;
   }
   return macroPages(ix, row)[0] ?? 0;
+}
+
+/**
+ * Pages that run the PCL XL stream definition a row belongs to: pages after the definition that
+ * execute a stream of its name, up to the next definition of that name.
+ * @param {{commands: import('../pcl/command-index.js').CommandIndex, pages: object[], xlStreamDefs: Map<number, string>}} ix Index.
+ * @param {number} row Command row inside a stream definition.
+ * @returns {number[]} Page numbers.
+ */
+function streamPages(ix, row) {
+  const c = ix.commands;
+  let k = row;
+  while (k >= 0 && !ix.xlStreamDefs.has(k) && row - k < 1000000) k--;
+  const name = ix.xlStreamDefs.get(k);
+  if (name === undefined) return [];
+  let next = Infinity;
+  for (const [r, n] of ix.xlStreamDefs) if (n === name && r > k && c.offset[r] < next) next = c.offset[r];
+  const at = c.offset[row];
+  return ix.pages.filter((p) => p.end > at && p.streams?.includes(name) && p.start < next).map((p) => p.number);
 }
 
 /**
@@ -200,7 +245,8 @@ export function pagesOfRow(ix, row) {
   const c = ix.commands;
   const at = c.offset[row];
   const out = [first];
-  if ((c.flags[row] & FLAG.inMacro) !== 0 && (c.flags[row] & FLAG.inStream) === 0) return macroPages(ix, row);
+  if ((c.flags[row] & FLAG.inStream) !== 0 && ix.xlStreamDefs) return streamPages(ix, row);
+  if ((c.flags[row] & FLAG.inMacro) !== 0) return macroPages(ix, row);
   for (let i = first; i < ix.pages.length; i++) {
     const p = ix.pages[i];
     if (p.start > at) break;

@@ -798,7 +798,11 @@ export class XlInterpreter {
     const f = im.f;
     const brush = this.gs.brush;
     // with a null brush a ROP using the paint leaves the image without effect (XL20 p. 125)
-    if (brush.kind === 'null' && usesTexture(this.gs.rop)) return;
+    // (the source data keeps its inspector preview)
+    if (brush.kind === 'null' && usesTexture(this.gs.rop)) {
+      this.hidden.push({ width: f.width, height: f.height, kind: f.kind, stride: f.stride, data: im.px, palette: f.outPalette, row: im.row });
+      return;
+    }
     const paint = brush.kind === 'null' ? this.#paintOf([0, 0, 0]) : this.#paintOf(brush.color, brush.texture ?? null);
     this.#placePixels(im.matrix, { width: f.width, height: f.height, kind: f.kind, stride: f.stride, data: im.px, palette: f.outPalette }, paint, im.row);
   }
@@ -974,8 +978,9 @@ export class XlInterpreter {
     const charDev = multiply(m, lin); // user character space → device (linear)
     let p = gs.cur ?? apply(gs.ctm, 0, 0);
     const polys = [];
-    const brush = gs.brush.kind === 'null' ? null : gs.brush.color;
-    const paint = brush && !this.o.textOnly ? { ...this.#paintOf(brush), st: true } : null;
+    const brush = gs.brush.kind === 'null' ? null : gs.brush;
+    // a raster pattern brush stays a pattern under the character's black pixels (XL20 p. 123)
+    const paint = brush && !this.o.textOnly ? { ...this.#paintOf(brush.color, brush.texture ?? null), st: true } : null;
     const firstChar = this.chars.length;
     let table = null;
     if (font.kind === 'resident') {

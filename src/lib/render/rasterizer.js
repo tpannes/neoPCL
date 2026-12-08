@@ -389,9 +389,12 @@ function patternTexels(ctx, p) {
   const t = p.texels;
   if (!t || !p.ref || !p.axes) return null;
   const per = 1 / ctx.scale;
-  // pattern pixels smaller than an output pixel blend into their average; larger ones are drawn
-  // at any zoom, sampled at most four times each way
-  if (per > PATTERN_DOTS && !(p.dots >= per)) return null;
+  // pattern pixels smaller than an output pixel each way blend into their average; pixels that
+  // are larger along their rows or columns are drawn at any zoom (a flat stripe stays a
+  // stripe), sampled at most four times each way
+  const [a0, a1, a2, a3] = p.axes;
+  const side = Math.max(Math.hypot(a0, a1), Math.hypot(a2, a3));
+  if (per > PATTERN_DOTS && !(side >= per)) return null;
   const m = Math.min(4, Math.max(1, Math.ceil(per))); // samples each way
   const step = per / m;
   const [rx, ry] = p.ref;
