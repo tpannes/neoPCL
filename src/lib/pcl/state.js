@@ -16,33 +16,59 @@ import { createGlState, defaultPictureFrame, frameChanged } from '../hpgl/state.
 export const U = 7200;
 
 /**
- * Physical page sizes and logical page dimensions in dots at 300 dpi, portrait.
- * [width, length, logical width, left offset]. Source: PCL 5 Comparison Guide, figure 1-1
- * (p. 1-37), which repeats the tables of the PCL 5 TRM.
+ * Page sizes of `Esc&l#A` (IG 7-4/7-5): [code, name, width, length, unit], portrait, in inches
+ * ('in') or millimetres ('mm'). 16K (17), JIS Executive (18), 8K (19) and the 3" x 5" card (78)
+ * are later HP sizes that the IG does not list; their dimensions are taken from PCLParaphernalia
+ * (public domain, PCLPaperSizes.cs).
  */
-const PAGE_TABLE = {
-  1: ['Executive', 2175, 3150, 2025, 75],
-  2: ['Letter', 2550, 3300, 2400, 75],
-  3: ['Legal', 2550, 4200, 2400, 75],
-  6: ['Ledger', 3300, 5100, 3150, 75],
-  25: ['A5', 1748, 2480, 1606, 71],
-  26: ['A4', 2480, 3507, 2338, 71],
-  27: ['A3', 3507, 4960, 3365, 71],
-  45: ['JIS B5', 2149, 3035, 2007, 71],
-  46: ['JIS B4', 3035, 4299, 2893, 71],
-  71: ['Hagaki', 1181, 1748, 1039, 71],
-  72: ['Oufuku-Hagaki', 1748, 2362, 1606, 71],
-  80: ['Monarch', 1162, 2250, 1012, 75],
-  81: ['Com-10', 1237, 2850, 1087, 75],
-  90: ['DL', 1299, 2598, 1157, 71],
-  91: ['C5', 1913, 2704, 1771, 71],
-  100: ['B5 envelope', 2078, 2952, 1936, 71],
-};
+const PAGE_SIZES = [
+  [1, 'Executive', 7.25, 10.5, 'in'], [2, 'Letter', 8.5, 11, 'in'], [3, 'Legal', 8.5, 14, 'in'],
+  [4, 'US EDP', 11, 14, 'in'], [5, 'European EDP', 12, 14, 'in'], [6, 'Ledger', 11, 17, 'in'],
+  [7, 'US Government Letter', 8, 10, 'in'], [8, 'US Government Legal', 8, 13, 'in'], [9, 'Folio', 8.3, 13, 'in'],
+  [10, 'Foolscap', 8.5, 13, 'in'], [11, 'Ledger', 11, 17, 'in'], [12, 'ANSI C', 17, 22, 'in'],
+  [13, 'ANSI D', 22, 34, 'in'], [14, 'ANSI E', 34, 44, 'in'], [15, 'Statement', 5.5, 8.5, 'in'],
+  [17, '16K', 7.75, 10.75, 'in'], [18, 'JIS Executive', 216, 330, 'mm'], [19, '8K', 10.75, 15.5, 'in'],
+  [20, 'A10', 26, 37, 'mm'], [21, 'A9', 37, 52, 'mm'], [22, 'A8', 52, 74, 'mm'], [23, 'A7', 74, 105, 'mm'],
+  [24, 'A6', 105, 148, 'mm'], [25, 'A5', 148, 210, 'mm'], [26, 'A4', 210, 297, 'mm'], [27, 'A3', 297, 420, 'mm'],
+  [28, 'A2', 420, 594, 'mm'], [29, 'A1', 594, 841, 'mm'], [30, 'A0', 841, 1189, 'mm'], [31, '2A0', 1189, 1682, 'mm'],
+  [32, '4A0', 1682, 2378, 'mm'],
+  [40, 'JIS B10', 32, 45, 'mm'], [41, 'JIS B9', 45, 64, 'mm'], [42, 'JIS B8', 64, 91, 'mm'], [43, 'JIS B7', 91, 128, 'mm'],
+  [44, 'JIS B6', 128, 182, 'mm'], [45, 'JIS B5', 182, 257, 'mm'], [46, 'JIS B4', 257, 364, 'mm'],
+  [47, 'JIS B3', 364, 515, 'mm'], [48, 'JIS B2', 515, 728, 'mm'], [49, 'JIS B1', 728, 1030, 'mm'],
+  [50, 'JIS B0', 1030, 1456, 'mm'],
+  [60, 'ISO B10', 31, 44, 'mm'], [61, 'ISO B9', 44, 62, 'mm'], [62, 'ISO B8', 62, 88, 'mm'], [63, 'ISO B7', 88, 125, 'mm'],
+  [64, 'ISO B6', 125, 176, 'mm'], [65, 'ISO B5', 176, 250, 'mm'], [66, 'ISO B4', 250, 353, 'mm'],
+  [67, 'ISO B3', 353, 500, 'mm'], [68, 'ISO B2', 500, 707, 'mm'], [69, 'ISO B1', 707, 1000, 'mm'],
+  [70, 'ISO B0', 1000, 1414, 'mm'],
+  [71, 'Hagaki', 100, 148, 'mm'], [72, 'Oufuku-Hagaki', 148, 200, 'mm'], [73, 'A6 card', 105, 148, 'mm'],
+  [74, 'Index card 4x6', 4, 6, 'in'], [75, 'Index card 5x8', 5, 8, 'in'], [78, 'Index card 3x5', 3, 5, 'in'],
+  [80, 'Monarch', 3.875, 7.5, 'in'], [81, 'Com-10', 4.125, 9.5, 'in'], [82, 'Catalog 1', 6, 9, 'in'],
+  [90, 'DL', 110, 220, 'mm'], [91, 'C5', 162, 229, 'mm'], [92, 'C6', 114, 162, 'mm'], [93, 'C4', 229, 324, 'mm'],
+  [100, 'B5 envelope', 176, 250, 'mm'], [102, 'Com-9', 3.875, 8.875, 'in'], [103, 'Com-11', 4.5, 10.375, 'in'],
+  [104, 'Letter envelope', 8.5, 11, 'in'], [105, 'US C5', 6.5, 9.5, 'in'], [106, 'Postfix', 114, 229, 'mm'],
+  [109, 'Baronial 5.5', 4.375, 5.75, 'in'], [110, 'Japanese Long #3', 120, 235, 'mm'],
+  [111, 'Japanese Long #4', 90, 205, 'mm'],
+];
+
+/**
+ * Physical page sizes and logical page dimensions in dots at 300 dpi, portrait:
+ * code -> [name, width, length, logical width, left offset]. LaserJets inset the logical page by
+ * 1/4" on each side for US sizes and by 6 mm (71 dots) for metric sizes (IG 7-6 device note);
+ * the values of the common sizes match the PCL 5 Comparison Guide, figure 1-1 (p. 1-37).
+ */
+const PAGE_TABLE = Object.fromEntries(PAGE_SIZES.map(([code, name, w, l, unit]) => {
+  const dots = (v) => Math.floor((unit === 'mm' ? v / 25.4 : v) * 300 + 1e-9);
+  const offset = unit === 'mm' ? 71 : 75;
+  return [code, [name, dots(w), dots(l), dots(w) - 2 * offset, offset]];
+}));
+
+/** Page size codes whose dimensions come from Custom Paper Width/Length (IG 7-5: custom, custom envelope, custom card). */
+export const CUSTOM_PAGE_SIZES = Object.freeze([101, 107, 108]);
 
 /**
  * Left offset of the logical page in landscape orientation, in dots at 300 dpi: 60 for
- * US sizes, 59 for ISO/JIS sizes (PCL 5 TRM, table "Landscape logical page"; source: oracle
- * for sizes the comparison guide does not list).
+ * US sizes, 59 for ISO/JIS sizes (PCL 5 TRM, table "Landscape logical page"; IG 7-6 device note:
+ * physical length - 2/5" or - 10 mm).
  * @param {number} portraitOffset Left offset in portrait, in dots at 300 dpi.
  * @returns {number} Offset in landscape, in dots at 300 dpi.
  */
@@ -52,15 +78,23 @@ function landscapeOffset(portraitOffset) {
 
 /**
  * Describes a page size.
- * @param {number} code Page size code (`Esc&l#A`).
+ * @param {number} code Page size code (`Esc&l#A`); the sign (mounting position) is ignored.
+ * @param {{width: number, length: number}|null} [custom] Size in U for the custom codes
+ *   (101, 107, 108), from Custom Paper Width/Length or the current page.
  * @returns {{code: number, name: string, width: number, length: number, logicalWidth: number,
  *   offset: number}|null} Size in U (portrait), or null if the code is unknown.
  */
-export function pageSize(code) {
-  const e = PAGE_TABLE[code];
-  if (!e) return null;
+export function pageSize(code, custom = null) {
+  const c = Math.abs(code);
   const k = U / 300;
-  return { code, name: e[0], width: e[1] * k, length: e[2] * k, logicalWidth: e[3] * k, offset: e[4] * k };
+  if (CUSTOM_PAGE_SIZES.includes(c)) {
+    if (!custom || !(custom.width > 0) || !(custom.length > 0)) return null;
+    const offset = 75 * k;
+    return { code: c, name: 'Custom', width: custom.width, length: custom.length, logicalWidth: Math.max(0, custom.width - 2 * offset), offset };
+  }
+  const e = PAGE_TABLE[c];
+  if (!e) return null;
+  return { code: c, name: e[0], width: e[1] * k, length: e[2] * k, logicalWidth: e[3] * k, offset: e[4] * k };
 }
 
 /** Page size codes for PJL PAPER names. */
@@ -79,6 +113,7 @@ export function createState(defaults = {}) {
   const s = {
     // page format
     pageSize: defaults.pageSize ?? 26, // printer default when the job sets none: A4 (European printers)
+    customSize: null, // {width, length} in U from Esc&f#I / Esc&f#J, for the custom page sizes
     orientation: defaults.orientation ?? 0, // 0 portrait, 1 landscape, 2 reverse portrait, 3 reverse landscape
     printDirection: 0, // degrees counter-clockwise (Esc&a#P), relative to the orientation
     paperSource: 1,
@@ -154,7 +189,9 @@ export function createState(defaults = {}) {
  * @returns {void}
  */
 export function applyFormat(s) {
-  const p = pageSize(s.pageSize) ?? pageSize(2);
+  // a custom size without Custom Paper Width/Length keeps the current physical page
+  const custom = s.customSize ?? (s.physW > 0 ? { width: s.physW, length: s.physH } : null);
+  const p = pageSize(s.pageSize, custom) ?? pageSize(2);
   s.physW = p.width;
   s.physH = p.length;
   const landscape = (s.orientation & 1) === 1;

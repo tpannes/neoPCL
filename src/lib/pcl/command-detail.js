@@ -72,11 +72,16 @@ export function decodeCommand(c, row, bytes, store) {
   };
 
   if (e.dataKind) {
-    const length = Math.max(0, Math.trunc(value ?? 0));
-    const head = c.size[row] - length;
+    // the sign of a CRD length is ignored (IG 15-2), as in the tokenizer
+    const declared = Math.max(0, Math.trunc(e.absLength ? Math.abs(value ?? 0) : value ?? 0));
+    const truncated = (c.flags[row] & FLAG.truncated) !== 0;
+    // a block cut off by the end of the job starts after the terminator of its escape sequence
+    const head = truncated ? headerLength(bytes) : c.size[row] - declared;
+    const length = Math.max(0, Math.min(declared, c.size[row] - head));
     out.dataBlock = { offset: c.offset[row] + head, length };
     f('Data bytes', length);
-    const data = bytes.subarray(head);
+    if (length < declared) f('Declared length', declared);
+    const data = bytes.subarray(head, head + length);
     decodeData(e.dataKind, data, c, row, store, out, f, link);
   }
 
@@ -328,4 +333,14 @@ export function rasterRange(c, row) {
     }
   }
   return start < 0 ? null : { start, first, last };
+}
+
+/**
+ * Length of the escape sequence part of a row: up to and including its upper-case terminator.
+ * @param {Uint8Array} bytes Bytes of the row.
+ * @returns {number} Bytes before the data block.
+ */
+function headerLength(bytes) {
+  for (let i = 0; i < bytes.length; i++) if (bytes[i] >= 0x40 && bytes[i] <= 0x5e) return i + 1;
+  return bytes.length;
 }

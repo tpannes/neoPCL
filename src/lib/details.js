@@ -164,7 +164,7 @@ export function pageFacts(job, p) {
   if (p.language === 'pclxl') return xlPageFacts(job, p);
   const ix = job.ix;
   const n = p.number;
-  const size = pageSize(p.pageSize);
+  const size = p.size ?? pageSize(p.pageSize);
   const sheet = job.sheets().find((s) => s.front === n || s.back === n);
   const fonts = p.fonts.map((id) => {
     const v = ix.store.version('font', id, p.end - 1) ?? ix.store.list('font').filter((x) => x.id === id).pop()?.version;

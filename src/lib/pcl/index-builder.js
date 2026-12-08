@@ -11,7 +11,7 @@ import { Tokenizer } from './tokenizer.js';
 import { CommandIndex, KIND, FLAG } from './command-index.js';
 import { ResourceStore } from './resource-store.js';
 import { Interpreter } from './interpreter.js';
-import { snapshot } from './state.js';
+import { snapshot, CUSTOM_PAGE_SIZES } from './state.js';
 import { PjlState } from '../pjl/pjl.js';
 import { DiagnosticList } from '../diagnostics.js';
 import { XlIndexer, xlNeedData } from '../pclxl/xl-index.js';
@@ -83,6 +83,8 @@ export async function buildIndex(source, o = {}) {
       const page = {
         ...current, end, reason, duplex: s.duplex, side: s.side, copies: s.copies,
         pageSize: s.pageSize, orientation: s.orientation, paperSource: s.paperSource, unit: s.unit, rasterRes: s.rasterRes,
+        // custom sizes (Esc&f#I/J) are not in the size table: the page keeps its own
+        ...(CUSTOM_PAGE_SIZES.includes(s.pageSize) ? { size: { code: s.pageSize, name: 'Custom', width: s.physW, length: s.physH } } : {}),
         fonts: [...interp.pageFonts], macros: [...interp.pageMacros], macroDefs: [...interp.pageMacroDefs],
       };
       pages.push(page);

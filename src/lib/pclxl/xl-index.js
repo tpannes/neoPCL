@@ -300,6 +300,8 @@ export class XlIndexer {
     this.pass = null;
     this.lastMedia = null;
     this.lastOrientation = 0;
+    this.lastSource = null; // MediaSource of the last BeginPage that had one (XL20 p. 48)
+    this.lastDuplexMode = null; // DuplexPageMode in effect: null simplex, else the binding
     this.font = null;
     this.charFont = null;
     this.charCode = null;
@@ -780,19 +782,26 @@ export class XlIndexer {
     let orientation = a.Orientation !== undefined ? num(a.Orientation, 0) : this.lastOrientation;
     if (orientation > 3) orientation = d.orientation ?? 0;
     this.lastOrientation = orientation;
-    const { duplex, side } = duplexOf({ duplexMode: a.DuplexPageMode, duplexSide: a.DuplexPageSide, simplex: a.SimplexPageMode !== undefined });
+    // without MediaSource, DuplexPageMode or SimplexPageMode the page keeps the media source and
+    // the simplex/duplex configuration of the last BeginPage that set them (XL20 pp. 48-49)
+    if (a.MediaSource !== undefined) this.lastSource = num(a.MediaSource, 0);
+    if (a.SimplexPageMode !== undefined) this.lastDuplexMode = null;
+    else if (a.DuplexPageMode !== undefined) this.lastDuplexMode = num(a.DuplexPageMode, 0);
+    const source = this.lastSource;
+    const duplexMode = this.lastDuplexMode;
+    const { duplex, side } = duplexOf({ duplexMode: duplexMode ?? undefined, duplexSide: a.DuplexPageSide });
     const ses = this.session ?? { start: e.offset, measure: 0, units: [600, 600], dataOrg: null };
     this.gs = [indexGs()];
     this.page = {
       number: this.o.nextPageNumber(), start: e.offset, end: e.offset + e.length, language: 'pclxl', snapshot: null, defaults: { ...d },
       duplex, side, copies: d.copies ?? 1, pageSize: media.code, orientation, size: { width: media.width, length: media.length },
-      paperSource: num(a.MediaSource, 0), unit: 0, rasterRes: 0, markAt: null, fontNames: new Set(), streams: new Set(), macros: [],
+      paperSource: source ?? 0, unit: 0, rasterRes: 0, markAt: null, fontNames: new Set(), streams: new Set(), macros: [],
       xl: {
         stream: this.streams.length - 1, littleEndian: this.stream?.littleEndian ?? true, protocolClass: this.stream?.protocolClass ?? 0,
         revision: this.stream?.revision ?? 0, binding: this.stream?.binding ?? 'binary-low', sessionStart: ses.start, measure: ses.measure,
         units: [...ses.units], dataOrg: ses.dataOrg, mediaName: media.name, custom: !!a.CustomMediaSize,
-        mediaSource: a.MediaSource !== undefined ? num(a.MediaSource, 0) : null, mediaType: a.MediaType ? str(a.MediaType) : null,
-        duplexMode: a.DuplexPageMode !== undefined ? num(a.DuplexPageMode, 0) : null, duplexSide: a.DuplexPageSide !== undefined ? num(a.DuplexPageSide, 0) : null,
+        mediaSource: source, mediaType: a.MediaType ? str(a.MediaType) : null,
+        duplexMode, duplexSide: a.DuplexPageSide !== undefined ? num(a.DuplexPageSide, 0) : null,
       },
     };
   }

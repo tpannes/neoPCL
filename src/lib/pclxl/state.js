@@ -161,5 +161,8 @@ export function defaultState(ctm, pageClip) {
  * @returns {object} Copy.
  */
 export function pushState(gs) {
-  return { ...gs, cursor: gs.cursor.slice(), path: gs.path.map((p) => ({ pts: p.pts.slice(), closed: p.closed })) };
+  const path = gs.path.map((p) => ({ pts: p.pts.slice(), closed: p.closed }));
+  // a path copied from the clip stays recognizable in the pushed state
+  const pathClip = gs.pathClip?.path === gs.path ? { ...gs.pathClip, path } : null;
+  return { ...gs, cursor: gs.cursor.slice(), path, pathClip };
 }

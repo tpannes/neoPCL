@@ -310,6 +310,7 @@
     "diag.missingGlyph": "Zeichen fehlt in der Schrift",
     "diag.fontSubstituted": "Schrift ersetzt",
     "diag.unsupportedFontFormat": "Schriftformat nicht unterstützt",
+    "diag.unsupportedSymbolSet": "Zeichensatz unbekannt",
     "diag.hpglUnsupported": "HP-GL/2-Befehl nicht gezeichnet",
     "diag.unsupportedLanguage": "Druckersprache nicht unterstützt",
     "diag.notPcl": "Kein PCL-Inhalt",

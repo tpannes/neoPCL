@@ -358,17 +358,33 @@ export class XlInterpreter {
       }
       case 'SetClipReplace':
       case 'SetClipIntersect': {
-        const polys = fillPolygons(gs.path);
         const exterior = num(a.ClipRegion, 0) === 1;
         this.#checkClipMode(exterior, at);
-        this.#clipPart(polys, gs.clipMode === 1 ? 'evenodd' : 'nonzero', exterior, name === 'SetClipReplace');
+        const copy = gs.pathClip && gs.pathClip.path === gs.path && gs.pathClip.sig === pathSignature(gs.path) ? gs.pathClip.clip : null;
+        if (copy && !exterior) {
+          // the path is still the copy of a clip (SetPathToClip): its area is that clip exactly
+          const base = name === 'SetClipReplace' ? { rect: gs.pageClip, parts: null } : gs.clip;
+          const r = copy.rect;
+          const b = base.rect;
+          gs.clip = {
+            rect: [Math.max(r[0], b[0]), Math.max(r[1], b[1]), Math.min(r[2], b[2]), Math.min(r[3], b[3])],
+            parts: base.parts || copy.parts ? [...(base.parts ?? []), ...(copy.parts ?? [])] : null,
+          };
+        } else this.#clipPart(fillPolygons(gs.path), gs.clipMode === 1 ? 'evenodd' : 'nonzero', exterior, name === 'SetClipReplace');
         gs.path = [];
+        gs.pathClip = null;
         break;
       }
       case 'SetPathToClip': {
+        // the path takes the area of the clip (XL20 p. 118): the rectangle, or the interior path
+        // clips cut to the rectangle; exterior clips cannot be expressed as a path and are left out
         const r = gs.clip.rect;
-        gs.path = [{ pts: [r[0], r[1], r[2], r[1], r[2], r[3], r[0], r[3]], closed: true }];
-        for (const p of gs.clip.parts ?? []) if (!p.exterior) for (const poly of p.polys) gs.path.push({ pts: Array.from(poly), closed: true });
+        const inner = (gs.clip.parts ?? []).filter((p) => !p.exterior);
+        gs.path = inner.length
+          ? inner.flatMap((p) => p.polys.map((poly) => clipToRect(poly, r))).filter((pts) => pts.length >= 6).map((pts) => ({ pts, closed: true }))
+          : [{ pts: [r[0], r[1], r[2], r[1], r[2], r[3], r[0], r[3]], closed: true }];
+        gs.cur = null;
+        gs.pathClip = { clip: gs.clip, path: gs.path, sig: pathSignature(gs.path) };
         break;
       }
       // ------------------------------------------------------------------- paths (XL20 §7.2)
@@ -1287,3 +1303,43 @@ export function interpretXlPage(bytes, page, o) {
   return it;
 }
 
+/**
+ * Size of a path, to tell whether it changed since it was copied from the clip.
+ * @param {{pts: number[]}[]} path Path.
+ * @returns {string} Signature: subpath count and point counts.
+ */
+function pathSignature(path) {
+  return path.map((p) => p.pts.length).join(',');
+}
+
+/**
+ * Cuts a polygon to a rectangle (Sutherland-Hodgman against the four edges).
+ * @param {ArrayLike<number>} poly Polygon, flat [x, y, …].
+ * @param {number[]} r Rectangle [x0, y0, x1, y1].
+ * @returns {number[]} The polygon inside the rectangle (empty if none).
+ */
+function clipToRect(poly, r) {
+  let pts = Array.from(poly);
+  const edges = [[0, r[0], 1], [0, r[2], -1], [1, r[1], 1], [1, r[3], -1]];
+  for (const [axis, v, dir] of edges) {
+    const out = [];
+    const n = pts.length / 2;
+    for (let i = 0; i < n; i++) {
+      const ax = pts[2 * i];
+      const ay = pts[2 * i + 1];
+      const j = (i + 1) % n;
+      const bx = pts[2 * j];
+      const by = pts[2 * j + 1];
+      const da = ((axis ? ay : ax) - v) * dir;
+      const db = ((axis ? by : bx) - v) * dir;
+      if (da >= 0) out.push(ax, ay);
+      if ((da >= 0) !== (db >= 0)) {
+        const t = da / (da - db);
+        out.push(ax + (bx - ax) * t, ay + (by - ay) * t);
+      }
+    }
+    pts = out;
+    if (!pts.length) break;
+  }
+  return pts;
+}

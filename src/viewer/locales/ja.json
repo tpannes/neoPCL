@@ -310,6 +310,7 @@
     "diag.missingGlyph": "フォントに文字がありません",
     "diag.fontSubstituted": "フォントを代替",
     "diag.unsupportedFontFormat": "未対応のフォント形式",
+    "diag.unsupportedSymbolSet": "不明なシンボルセット",
     "diag.hpglUnsupported": "描画されない HP-GL/2 命令",
     "diag.unsupportedLanguage": "未対応のプリンター言語",
     "diag.notPcl": "PCL の内容がありません",

@@ -310,6 +310,7 @@
     "diag.missingGlyph": "字体中缺少字符",
     "diag.fontSubstituted": "字体已替换",
     "diag.unsupportedFontFormat": "不支持的字体格式",
+    "diag.unsupportedSymbolSet": "未知的符号集",
     "diag.hpglUnsupported": "未绘制的 HP-GL/2 指令",
     "diag.unsupportedLanguage": "不支持的打印机语言",
     "diag.notPcl": "无 PCL 内容",

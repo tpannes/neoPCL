@@ -17,12 +17,12 @@
  * (fonts), 13 (raster), 14 (color), 16 (print model and area fill), 18 (macros).
  */
 
-import { createState, applyFormat, homeCursor, resetPalette, U, PJL_PAPER, fromDirection, toDirection, setPrintDirection } from './state.js';
+import { createState, applyFormat, homeCursor, resetPalette, U, PJL_PAPER, pageSize, CUSTOM_PAGE_SIZES, fromDirection, toDirection, setPrintDirection } from './state.js';
 import { HpglContext } from '../hpgl/hpgl.js';
 import { frameChanged } from '../hpgl/state.js';
 import { Tokenizer } from './tokenizer.js';
 import { parsePjlLine, environmentVariables, misqualifiedVariables } from '../pjl/pjl.js';
-import { decodeFontHeader, SoftFont } from '../fonts/soft-font.js';
+import { decodeFontHeader, SoftFont, symbolSetName } from '../fonts/soft-font.js';
 import { BitmapTextFont, ScalableTextFont, trueTypeSoftFont } from '../fonts/text-font.js';
 import { chooseFont } from '../fonts/selection.js';
 import { typefaceInfo } from '../fonts/typefaces.js';
@@ -528,13 +528,17 @@ export class Interpreter {
       case '&aG': s.side = iv; break;
       case '&uD': if (v > 0) s.unit = U / v; break;
       case '&lA':
-        if (this.#knownPageSize(iv)) {
+        // the sign selects the mounting position (IG 7-4); one-position devices ignore it
+        if (this.#knownPageSize(Math.abs(iv))) {
           s.overlay = null; // IG 18.7 rule 5
-          s.pageSize = iv;
+          s.pageSize = Math.abs(iv);
           applyFormat(s);
           homeCursor(s);
         } else this.report('unsupportedValue', `Unknown page size ${iv}`, t.offset, { key: `pagesize${iv}` });
         break;
+      // custom paper size in decipoints, used by the custom page sizes (PCLParaphernalia)
+      case '&fI': if (v > 0) s.customSize = { width: v * (U / 720), length: s.customSize?.length ?? s.physH }; break;
+      case '&fJ': if (v > 0) s.customSize = { width: s.customSize?.width ?? s.physW, length: v * (U / 720) }; break;
       case '&lP':
         if (iv > 0) {
           const len = iv * s.vmi;
@@ -745,7 +749,7 @@ export class Interpreter {
    * @returns {boolean} Known.
    */
   #knownPageSize(code) {
-    return Object.values(PJL_PAPER).includes(code) || code === 100 || code === 71 || code === 72;
+    return pageSize(code) !== null || CUSTOM_PAGE_SIZES.includes(code);
   }
 
   /**
@@ -906,6 +910,7 @@ export class Interpreter {
     // number): text codes go through the selected symbol set to the downloaded characters
     const unicode = unicodeTable(sel.symbolSet);
     const unbound = h.symbolSet === 56 || h.fontType >= 10;
+    if (unbound && !unicode) this.#unknownSymbolSet(sel.symbolSet, 'character codes are used as Unicode', at);
     const codeToGid = unbound && unicode
       ? (code, a) => (unicode[code] === 0xffff ? null : tt.codeToGid(unicode[code], a))
       : tt.codeToGid;
@@ -913,6 +918,19 @@ export class Interpreter {
       ttf: tt.ttf, source: 'soft', id: soft.id, fixed: h.spacing === 0, height: sel.height, pitch: sel.pitch,
       unicode, codeToGid, dpi: this.dpi, U, name: h.name?.trim() || `Font ID ${soft.id}`, symbolSet: h.symbolSet,
     });
+  }
+
+  /**
+   * Reports a symbol set without a Unicode table: its characters cannot be mapped to the glyphs
+   * of a substitute or unbound font.
+   * @param {number} value Symbol set value.
+   * @param {string} fallback What is done instead (English, for the message).
+   * @param {number} at Offset.
+   * @returns {void}
+   */
+  #unknownSymbolSet(value, fallback, at) {
+    const id = symbolSetName(value);
+    this.report('unsupportedSymbolSet', `Symbol set ${id} is not known; ${fallback}`, at, { key: `ss${value}`, params: { symbolSet: id } });
   }
 
   /**
@@ -947,6 +965,7 @@ export class Interpreter {
         key: `sub${key}`, params: { typeface: sel.typeface, name: r.typefaceName, substitute: substituteLabel(file), bold, italic },
       });
     }
+    if (this.indexing && !unicodeTable(sel.symbolSet)) this.#unknownSymbolSet(sel.symbolSet, 'Roman-8 is used instead', at);
     const ttf = user?.ttf ?? this.fontEnv.face(file);
     return new ScalableTextFont({
       ttf, source: user ? 'user' : 'substitute', id: null, fixed: c.spacing === 0, height: sel.height, pitch: sel.pitch,

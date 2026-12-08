@@ -12,7 +12,8 @@
  * (PCL 5 Comparison Guide). Commands that no HP reference at hand describes, but that printers
  * implement with a data block, are taken from PCLParaphernalia (public domain, file
  * PCLComplexSeqs.cs) and marked `source: 'external'`: without them the data block would be
- * read as PCL.
+ * read as PCL. The same applies to Custom Paper Width/Length (`Esc&f#I`, `Esc&f#J`), which the
+ * custom page sizes of `Esc&l#A` need.
  *
  * Keys: a parameterized sequence `Esc&l2A` has the key "&lA" (parameterized character, group
  * character, upper-case parameter character); `Esc(#X` has "(X"; two-character sequences like
@@ -36,9 +37,19 @@
  */
 
 const PAGE_SIZES = {
-  1: 'Executive', 2: 'Letter', 3: 'Legal', 6: 'Ledger', 25: 'A5', 26: 'A4', 27: 'A3', 45: 'JIS B5',
-  46: 'JIS B4', 71: 'Hagaki postcard', 72: 'Oufuku-Hagaki', 80: 'Monarch envelope', 81: 'Commercial 10 envelope',
-  90: 'DL envelope', 91: 'C5 envelope', 100: 'B5 envelope', 101: 'Custom',
+  1: 'Executive', 2: 'Letter', 3: 'Legal', 4: 'US EDP', 5: 'European EDP', 6: 'Ledger', 7: 'US Government Letter',
+  8: 'US Government Legal', 9: 'Folio', 10: 'Foolscap', 11: 'Ledger', 12: 'ANSI C', 13: 'ANSI D', 14: 'ANSI E',
+  15: 'Statement', 17: '16K', 18: 'JIS Executive', 19: '8K', 20: 'A10', 21: 'A9', 22: 'A8', 23: 'A7', 24: 'A6',
+  25: 'A5', 26: 'A4', 27: 'A3', 28: 'A2', 29: 'A1', 30: 'A0', 31: '2A0', 32: '4A0', 40: 'JIS B10', 41: 'JIS B9',
+  42: 'JIS B8', 43: 'JIS B7', 44: 'JIS B6', 45: 'JIS B5', 46: 'JIS B4', 47: 'JIS B3', 48: 'JIS B2', 49: 'JIS B1',
+  50: 'JIS B0', 60: 'ISO B10', 61: 'ISO B9', 62: 'ISO B8', 63: 'ISO B7', 64: 'ISO B6', 65: 'ISO B5', 66: 'ISO B4',
+  67: 'ISO B3', 68: 'ISO B2', 69: 'ISO B1', 70: 'ISO B0', 71: 'Hagaki postcard', 72: 'Oufuku-Hagaki',
+  73: 'A6 card', 74: 'Index card 4x6', 75: 'Index card 5x8', 78: 'Index card 3x5', 80: 'Monarch envelope',
+  81: 'Commercial 10 envelope', 82: 'Catalog 1 envelope', 90: 'DL envelope', 91: 'C5 envelope', 92: 'C6 envelope',
+  93: 'C4 envelope', 100: 'B5 envelope', 101: 'Custom', 102: 'Commercial 9 envelope', 103: 'Commercial 11 envelope',
+  104: 'Letter envelope', 105: 'US C5 envelope', 106: 'Postfix envelope', 107: 'Custom envelope', 108: 'Custom card',
+  109: 'Baronial 5.5 envelope', 110: 'Japanese Long #3 envelope', 111: 'Japanese Long #4 envelope',
+  [-81]: 'Commercial 10 envelope, widthwise', [-90]: 'DL envelope, widthwise',
 };
 
 /** Raw table: [key, name, group, spec, options]. */
@@ -89,6 +100,8 @@ const TABLE = [
   ['&lP', 'Page Length', 'page', 'IG 7-3', { unit: 'lines' }],
   ['&fF', 'Media Eject Length', 'page', 'IG 7-6'],
   ['&fG', 'Page Width', 'page', 'IG 7-7'],
+  ['&fI', 'Custom Paper Width', 'page', 'PCLParaphernalia (PCLComplexSeqs.cs)', { unit: 'decipoints', source: 'external' }],
+  ['&fJ', 'Custom Paper Length', 'page', 'PCLParaphernalia (PCLComplexSeqs.cs)', { unit: 'decipoints', source: 'external' }],
   ['&lO', 'Orientation', 'page', 'IG 7-11', { values: { 0: 'Portrait', 1: 'Landscape', 2: 'Reverse portrait', 3: 'Reverse landscape' } }],
   ['&aP', 'Print Direction', 'page', 'IG 7-12', { unit: 'degrees' }],
   ['&cT', 'Text Path Direction', 'page', 'IG 7-16'],

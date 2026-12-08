@@ -310,6 +310,7 @@
     "diag.missingGlyph": "Teken ontbreekt in lettertype",
     "diag.fontSubstituted": "Lettertype vervangen",
     "diag.unsupportedFontFormat": "Lettertype-indeling niet ondersteund",
+    "diag.unsupportedSymbolSet": "Onbekende symboolset",
     "diag.hpglUnsupported": "HP-GL/2-instructie niet getekend",
     "diag.unsupportedLanguage": "Printertaal niet ondersteund",
     "diag.notPcl": "Geen PCL-inhoud",

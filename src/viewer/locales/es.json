@@ -310,6 +310,7 @@
     "diag.missingGlyph": "Carácter ausente en la fuente",
     "diag.fontSubstituted": "Fuente sustituida",
     "diag.unsupportedFontFormat": "Formato de fuente no compatible",
+    "diag.unsupportedSymbolSet": "Juego de símbolos desconocido",
     "diag.hpglUnsupported": "Instrucción HP-GL/2 no dibujada",
     "diag.unsupportedLanguage": "Lenguaje de impresora no compatible",
     "diag.notPcl": "Sin contenido PCL",

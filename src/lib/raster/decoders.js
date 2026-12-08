@@ -163,12 +163,14 @@ function replacementDelta(d, seed) {
 }
 
 /**
- * Number of rows in a method 5 block (IG 13-19): one per row command, `count` for commands 4
- * (empty rows) and 5 (repeated seed rows).
+ * Number of rows in a method 5 block (IG 13-18/13-19): one per row command, `count` for commands
+ * 4 (empty rows) and 5 (repeated seed rows); a block shorter than three bytes still moves the
+ * cursor by one row.
  * @param {Uint8Array} d Block data.
  * @returns {number} Rows.
  */
 export function adaptiveRows(d) {
+  if (d.length < 3) return 1;
   let i = 0;
   let n = 0;
   while (i + 3 <= d.length) {
@@ -185,15 +187,23 @@ export function adaptiveRows(d) {
 }
 
 /**
- * Method 5 (adaptive compression, IG 13-19): a block holds several rows, each introduced by a
- * command byte (0–3 = method of the row, 4 = empty rows, 5 = repeat the seed row) and a 16-bit
- * count (data bytes, or number of rows for 4 and 5).
+ * Method 5 (adaptive compression, IG 13-18/13-19): a block holds several rows, each introduced by
+ * a command byte (0–3 = method of the row, 4 = empty rows, 5 = repeat the seed row) and a 16-bit
+ * count (data bytes, or number of rows for 4 and 5). The usage guidelines of IG 13-18 apply:
+ * a block shorter than three bytes moves the cursor by one row; method 1 rows of odd length are
+ * skipped and rows of length 0 zero the seed; a method 2 row of length 1 zeroes the seed; method 3
+ * rows of length 0 or 1 repeat the seed; empty and duplicate rows with a count of 0 only zero the
+ * seed; an unknown command byte zeroes the seed and skips the rest of the block.
  * @param {Uint8Array} d Block data.
  * @param {Uint8Array} seed Seed row; updated.
- * @param {(row: Uint8Array) => void} onRow Called with the seed row after every decoded row.
+ * @param {(row: Uint8Array) => void} onRow Called with the row after every decoded row.
  * @returns {void}
  */
 export function decodeAdaptive(d, seed, onRow) {
+  if (d.length < 3) {
+    onRow(new Uint8Array(seed.length));
+    return;
+  }
   let i = 0;
   while (i + 3 <= d.length) {
     const cmd = d[i];
@@ -201,15 +211,25 @@ export function decodeAdaptive(d, seed, onRow) {
     i += 3;
     if (cmd <= 3) {
       const end = Math.min(d.length, i + count);
-      decodeRow(cmd, d.subarray(i, end), seed);
+      const n = end - i;
+      if (cmd === 1 && n % 2 === 1) onRow(new Uint8Array(seed.length)); // skipped, seed unchanged
+      else if ((cmd === 1 && n === 0) || (cmd === 2 && n === 1)) {
+        seed.fill(0);
+        onRow(seed);
+      } else if (cmd === 3 && n <= 1) onRow(seed);
+      else {
+        decodeRow(cmd, d.subarray(i, end), seed);
+        onRow(seed);
+      }
       i = end;
-      onRow(seed);
     } else if (cmd === 4) {
       seed.fill(0);
       for (let k = 0; k < count; k++) onRow(seed);
     } else if (cmd === 5) {
+      if (count === 0) seed.fill(0);
       for (let k = 0; k < count; k++) onRow(seed);
     } else {
+      seed.fill(0);
       return;
     }
   }

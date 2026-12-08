@@ -310,6 +310,7 @@
     "diag.missingGlyph": "Caractère absent de la police",
     "diag.fontSubstituted": "Police remplacée",
     "diag.unsupportedFontFormat": "Format de police non pris en charge",
+    "diag.unsupportedSymbolSet": "Jeu de symboles inconnu",
     "diag.hpglUnsupported": "Instruction HP-GL/2 non dessinée",
     "diag.unsupportedLanguage": "Langage d’imprimante non pris en charge",
     "diag.notPcl": "Aucun contenu PCL",
