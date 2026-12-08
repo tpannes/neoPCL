@@ -99,6 +99,10 @@ export class Interpreter {
     this.macroEntry = null;
     /** Page ejects so far inside the outermost running macro (index mode). */
     this.macroEjects = 0;
+    /** Transparent print data being printed while indexing (a page may end inside it). */
+    this.dataToken = null;
+    /** Pending proportional overstrike after a backspace: {prevX, prevAdv, at} in U. */
+    this.overstrike = null;
     /** @type {Array<[number, number]>} Running macros (not overlays): ID and definition offset. */
     this.activeMacros = [];
     /** Page ejects to pass over (render mode, see InterpreterOptions). */
@@ -275,6 +279,10 @@ export class Interpreter {
       end = this.callEnd;
       nextStart = this.callOffset;
       resume = { state: this.macroEntry, skipEjects: ++this.macroEjects };
+    } else if (this.dataToken && this.indexing) {
+      end = this.dataToken.end;
+      nextStart = this.dataToken.start;
+      resume = { state: this.dataToken.entry, skipEjects: ++this.dataToken.ejects };
     }
     const skipped = !this.indexing && this.skipEjects > 0;
     if (!skipped) this.hooks.onPageEnd?.({ end, reason, marked: this.marked });
@@ -455,12 +463,26 @@ export class Interpreter {
         if (s.lineTermination === 2 || s.lineTermination === 3) s.x = s.leftMargin;
         this.#eject(offset + 1, offset + 1, 'ff');
         break;
-      case 0x08: // BS
-        s.x = Math.max(s.leftMargin, s.x - (this.lastAdvance || s.hmi));
+      case 0x08: { // BS (TRM 6-9)
+        // beyond the right margin it goes just left of it
+        const from = s.x > s.rightMargin ? s.rightMargin : s.x;
+        const back = this.lastAdvance || s.hmi;
+        // with a proportional font a single backspace centres the next character on the last
+        // one and returns to where it was; a second one just moves back again
+        const font = this.overstrike ? null : this.#currentFont(offset);
+        this.overstrike = font && !font.fixed && from === s.x && from - back >= s.leftMargin ? { prevX: from, prevAdv: back, at: from - back } : null;
+        if (s.x > s.leftMargin) s.x = Math.max(s.leftMargin, from - back);
         break;
-      case 0x09: { // HT: next tab stop every 8 columns from the left margin
+      }
+      case 0x09: { // HT (TRM 6-9): next tab stop every 8 columns from the left margin, at most
+        // to the right margin; the move is underlined like other moves to the right
         const tab = 8 * s.hmi;
-        if (tab > 0) s.x = s.leftMargin + (Math.floor((s.x - s.leftMargin) / tab) + 1) * tab;
+        if (tab > 0) {
+          const x0 = s.x;
+          s.x = s.leftMargin + (Math.floor((s.x - s.leftMargin) / tab) + 1) * tab;
+          if (x0 <= s.rightMargin && s.x > s.rightMargin) s.x = s.rightMargin;
+          if (s.underline && s.x > x0) this.#underlineSpan(this.#currentFont(offset), x0, s.x, offset);
+        }
         break;
       }
       case 0x0e: s.activeFont = 1; break; // SO
@@ -607,8 +629,22 @@ export class Interpreter {
         }
         break;
       case '&lL': s.perforationSkip = iv === 1; break;
-      case '&aL': s.leftMargin = Math.max(0, Math.min(s.logW, iv * s.hmi)); if (s.x < s.leftMargin) s.x = s.leftMargin; break;
-      case '&aM': s.rightMargin = Math.max(0, Math.min(s.logW, (iv + 1) * s.hmi)); break;
+      // a left margin right of the right margin, or a right margin left of the left margin, is
+      // ignored; the cursor moves inside the new margins (IG 7-20)
+      case '&aL': {
+        const m = Math.max(0, Math.min(s.logW, iv * s.hmi));
+        if (m > s.rightMargin) break;
+        s.leftMargin = m;
+        if (s.x < m) s.x = m;
+        break;
+      }
+      case '&aM': {
+        const m = Math.max(0, Math.min(s.logW, (iv + 1) * s.hmi));
+        if (m < s.leftMargin) break;
+        s.rightMargin = m;
+        if (s.x > m) s.x = m;
+        break;
+      }
       case '&lC': s.vmi = Math.max(0, v) * (U / 48); break;
       // 0 lines per inch selects the default of 6 (IG 7-15); 0 VMI is set with Esc&l0C
       case '&lD': if (v > 0) s.vmi = U / v; else if (v === 0) s.vmi = U / 6; break;
@@ -674,8 +710,14 @@ export class Interpreter {
         if (t.truncated) this.report('truncated', `Transparent print data is cut off: ${t.dataLength} bytes announced`, t.offset);
         // offsets of the characters are those of the data bytes, after the command (a wrap that
         // ends the page starts the next one at a data byte)
+        // a wrap may end the page inside the data, whose bytes are characters only after the
+        // command: the next page is drawn by running the command again from its start, passing
+        // over the earlier ejects (like a macro)
+        this.dataToken = this.indexing && this.depth === 0 && this.s.wrap
+          ? { start: t.offset, end: t.offset + t.length, entry: structuredClone(this.s), ejects: 0 } : null;
         if (t.data) this.#text(t.data, 0, t.data.length, t.dataOffset ?? t.offset, true);
         else if (t.bytes) this.#text(t.bytes, t.start, t.dataLength, t.dataOffset ?? t.offset, true);
+        this.dataToken = null;
         break;
       case '&pW':
         this.#endRasterImplicit(t.offset);
@@ -1150,6 +1192,7 @@ export class Interpreter {
     const q = this.#quarterTurns();
     const paint = this.indexing ? null : this.#paint(s.patternType, s.patternId, offset);
     let runStartX = s.x;
+    if (!this.indexing && !this.textOnly) this.#noteLineFont(font);
     for (let i = 0; i < length; i++) {
       const c = bytes[start + i];
       if (!transparent && !font.printable(c)) continue;
@@ -1181,6 +1224,17 @@ export class Interpreter {
         adv = advances ? advances[i] : font.fixed ? s.hmi : dx;
         if (c !== 0x20) this.marked = true;
       }
+      // the character after a single proportional backspace is centred on the last one, and the
+      // cursor returns to where it was before the backspace (TRM 6-9)
+      let back = null;
+      const os = this.overstrike;
+      if (os) {
+        this.overstrike = null;
+        if (!advances && Math.abs(s.x - os.at) < 1e-6) {
+          s.x = os.prevX - (os.prevAdv + adv) / 2;
+          back = os.prevX;
+        }
+      }
       if (this.textOnly && dx !== null) this.#collectChar(font, c, adv);
       if (!this.indexing && !this.textOnly && dx !== null) {
         const g = font.glyph(c, at);
@@ -1194,7 +1248,8 @@ export class Interpreter {
         }
       }
       s.x += adv;
-      this.lastAdvance = adv;
+      if (back !== null) s.x = back;
+      else this.lastAdvance = adv;
     }
     if (!advances) this.#underlineSpan(font, runStartX, s.x, offset);
   }
@@ -1221,8 +1276,21 @@ export class Interpreter {
       this.#rectMark(x0, s.y + 5 * (U / 300), x1 - x0, 3 * (U / 300), paint);
       return;
     }
-    // floating: the whole line takes the lowest underline of the fonts printed on it, so earlier
-    // parts of the line move down when a later font's underline lies deeper
+    // floating: the whole line takes the lowest underline of the fonts printed on it
+    const line = this.#noteLineFont(font);
+    this.#rectMark(x0, s.y + line.pos, x1 - x0, line.thick, paint);
+    line.spans.push({ mark: this.marks[this.marks.length - 1], x0, w: x1 - x0 });
+  }
+
+  /**
+   * Notes a font printed on the current line for the floating underline (TRM 8-29): the line's
+   * underline lies at the lowest underline position of its fonts, underlined or not, and the
+   * parts drawn so far move down when a later font's underline lies deeper.
+   * @param {object|null} font Font.
+   * @returns {{y: number, pos: number, thick: number, marks: object[], spans: object[]}} The line.
+   */
+  #noteLineFont(font) {
+    const s = this.s;
     const pos = font?.underlinePosition ?? 5 * (U / 300);
     const thick = font?.underlineThickness ?? 3 * (U / 300);
     let line = this.underlineLine;
@@ -1234,8 +1302,7 @@ export class Interpreter {
       line.thick = thick;
       for (const sp of line.spans) Object.assign(sp.mark, this.#rectGeometry(sp.x0, line.y + pos, sp.w, thick));
     }
-    this.#rectMark(x0, s.y + line.pos, x1 - x0, line.thick, paint);
-    line.spans.push({ mark: this.marks[this.marks.length - 1], x0, w: x1 - x0 });
+    return line;
   }
 
   /**

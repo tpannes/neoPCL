@@ -157,6 +157,7 @@
     "export.start": "Export",
     "export.cancel": "Cancel",
     "export.progress": "Exporting page {page} of {count} …",
+    "export.failed": "Export failed: {message}",
     "error.open": "{name} could not be opened: {message}",
     "error.workerFailed": "The viewer's background process failed: {message}",
     "orientation.portrait": "portrait",

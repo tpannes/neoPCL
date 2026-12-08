@@ -157,6 +157,7 @@
     "export.start": "Exporteren",
     "export.cancel": "Annuleren",
     "export.progress": "Pagina {page} van {count} wordt geëxporteerd …",
+    "export.failed": "Exporteren mislukt: {message}",
     "error.open": "{name} kon niet worden geopend: {message}",
     "error.workerFailed": "Het achtergrondproces van de viewer is mislukt: {message}",
     "orientation.portrait": "staand",

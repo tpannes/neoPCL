@@ -157,6 +157,7 @@
     "export.start": "エクスポート",
     "export.cancel": "キャンセル",
     "export.progress": "{count} ページ中 {page} ページ目をエクスポート中 …",
+    "export.failed": "エクスポートに失敗しました: {message}",
     "error.open": "{name} を開けませんでした: {message}",
     "error.workerFailed": "ビューアーのバックグラウンド処理が失敗しました: {message}",
     "orientation.portrait": "縦",

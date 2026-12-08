@@ -32,8 +32,8 @@ export const MARKING = new Set(['PaintPath', 'Rectangle', 'RoundRectangle', 'Ell
 const PATH_PAINT = new Set(['PaintPath', 'Rectangle', 'RoundRectangle', 'Ellipse', 'Chord', 'Pie']);
 
 /**
- * True if an operator marks the page: drawing with a null pen and a null brush (text: a null
- * brush) or painting an empty path leaves no mark, so whole-job passthrough may still follow (XL30 §2.2.1.2.1).
+ * True if an operator marks the page: drawing with a null pen and a null brush (text and scan
+ * lines: a null brush; the caller passes a null brush only when the ROP uses the paint) or painting an empty path leaves no mark, so whole-job passthrough may still follow (XL30 §2.2.1.2.1).
  * @param {string} name Operator name.
  * @param {boolean} nullPen The pen is null.
  * @param {boolean} nullBrush The brush is null.
@@ -42,7 +42,7 @@ const PATH_PAINT = new Set(['PaintPath', 'Rectangle', 'RoundRectangle', 'Ellipse
  */
 export function marksPage(name, nullPen, nullBrush, hasPath = true) {
   if (!MARKING.has(name)) return false;
-  if (name === 'Text') return !nullBrush;
+  if (name === 'Text' || name === 'ScanLineRel') return !nullBrush;
   // PaintPath with no current path paints nothing (XL20 §7.2)
   if (name === 'PaintPath' && !hasPath) return false;
   if (PATH_PAINT.has(name)) return !nullPen || !nullBrush;
@@ -50,7 +50,7 @@ export function marksPage(name, nullPen, nullBrush, hasPath = true) {
 }
 
 /** Operators that start at the current cursor (App. K CurrentCursorUndefined after NewPath). */
-const CURSOR_OPS = new Set(['SetCursorRel', 'LinePath', 'LineRelPath', 'BezierPath', 'BezierRelPath']);
+const CURSOR_OPS = new Set(['SetCursorRel', 'LinePath', 'LineRelPath', 'BezierPath', 'BezierRelPath', 'Text', 'TextPath']);
 
 /** Operators that add to the current path. */
 const PATH_ADD = new Set(['LinePath', 'LineRelPath', 'BezierPath', 'BezierRelPath', 'ArcPath', 'ChordPath', 'PiePath', 'EllipsePath',
@@ -501,6 +501,10 @@ export class XlIndexer {
     /** Color space stack for raster patterns (the pattern keeps its palette). */
     this.gs = [indexGs()];
     this.reported = new Set();
+    /** Between BeginScan and EndScan. */
+    this.inScan = false;
+    /** The image begun last is ignored (no current cursor). */
+    this.imageIgnored = false;
     this.lastOpRow = -1;
     /** Data length announced by the last operator (FontHeaderLength, CharDataSize, StreamDataLength). */
     this.declared = null;
@@ -641,16 +645,26 @@ export class XlIndexer {
     if (op.name !== 'PassThrough') this.pass?.close();
     const g = this.gs.at(-1);
     // NewPath leaves no current cursor until a new subpath starts (XL20 p. 83, App. K)
-    if (CURSOR_OPS.has(op.name) && g.noCursor) {
+    // (an image placed at the cursor too: BeginImage without DestinationBox)
+    const noCursor = g.noCursor && (CURSOR_OPS.has(op.name) || (op.name === 'BeginImage' && !a.DestinationBox));
+    if (noCursor) {
       this.#report('xlSequence', `CurrentCursorUndefined: ${op.name} after NewPath has no current cursor; the operator is ignored`, at, { key: `nocur${at}`, commandRow: row });
     }
+    if (op.name === 'BeginImage') this.imageIgnored = noCursor;
+    // scan lines belong between BeginScan and EndScan (XL20 pp. 190-195)
+    if (op.name === 'BeginScan') this.inScan = true;
+    else if (op.name === 'EndScan') this.inScan = false;
+    const strayScan = op.name === 'ScanLineRel' && !this.inScan;
+    if (strayScan) {
+      this.#report('xlSequence', 'IllegalOperatorSequence: ScanLineRel outside BeginScan … EndScan; the operator is ignored', at, { key: `scan${at}`, commandRow: row });
+    }
     if (op.name === 'NewPath') g.noCursor = true;
-    else if (op.name === 'SetCursor' || (PATH_ADD.has(op.name) && !(CURSOR_OPS.has(op.name) && g.noCursor))) g.noCursor = false;
-    // an image painted with a null brush and a ROP using the paint has no effect (XL20 p. 125)
-    // (text too); with a ROP of the source alone the characters still print (XL20 p. 123)
+    else if (op.name === 'SetCursor' || (PATH_ADD.has(op.name) && !noCursor)) g.noCursor = false;
+    // a null brush leaves out what a ROP using the paint would draw: images, text and fills have
+    // no effect then (XL20 p. 125); with a ROP of the source alone they still print (XL20 p. 123)
     const paintRop = ((g.rop >> 4) & 0x0f) !== (g.rop & 0x0f);
-    const noEffect = op.name === 'ReadImage' && g.nullBrush && paintRop;
-    const nullBrush = op.name === 'Text' ? g.nullBrush && paintRop : g.nullBrush;
+    const noEffect = (op.name === 'ReadImage' && (this.imageIgnored || (g.nullBrush && paintRop))) || noCursor || strayScan;
+    const nullBrush = g.nullBrush && paintRop;
     if (this.page && !this.page.marked && !noEffect && marksPage(op.name, g.nullPen, nullBrush, g.hasPath) && !clippedOut(op.name, a, g)) {
       // the interpreter ends whole-job passthrough at the same operator
       this.page.marked = true;

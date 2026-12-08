@@ -157,6 +157,7 @@
     "export.start": "Esporta",
     "export.cancel": "Annulla",
     "export.progress": "Esportazione della pagina {page} di {count} …",
+    "export.failed": "Esportazione non riuscita: {message}",
     "error.open": "Impossibile aprire {name}: {message}",
     "error.workerFailed": "Il processo in background del visualizzatore non è riuscito: {message}",
     "orientation.portrait": "verticale",

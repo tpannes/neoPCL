@@ -157,6 +157,7 @@
     "export.start": "导出",
     "export.cancel": "取消",
     "export.progress": "正在导出第 {page} 页，共 {count} 页 …",
+    "export.failed": "导出失败：{message}",
     "error.open": "无法打开 {name}：{message}",
     "error.workerFailed": "查看器的后台进程失败：{message}",
     "orientation.portrait": "纵向",

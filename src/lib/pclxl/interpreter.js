@@ -25,7 +25,7 @@ import {
 } from './paths.js';
 import { imageFormat, newPixels, decodeBlock, averageColor, pixelColors, blockProblems, coverageProblem } from './images.js';
 import { ClipRegion } from '../render/clip-region.js';
-import { usesTexture } from '../render/rasterizer.js';
+import { usesTexture, markBounds } from '../render/rasterizer.js';
 import { U } from '../pcl/state.js';
 import { parseFontHeader, parseChar, XlTrueType, residentFont } from './fonts.js';
 import { charKey, marksPage, patternVersion } from './xl-index.js';
@@ -192,7 +192,7 @@ export class XlInterpreter {
    */
   #firstMark(name, at) {
     const markAt = this.page?.markAt;
-    if (markAt === undefined) return marksPage(name, this.gs.pen.kind === 'null', this.gs.brush.kind === 'null', this.gs.path.length > 0);
+    if (markAt === undefined) return marksPage(name, this.gs.pen.kind === 'null', !this.#fillSource(), this.gs.path.length > 0);
     return markAt !== null && at >= markAt;
   }
 
@@ -452,6 +452,11 @@ export class XlInterpreter {
         break;
       // ---------------------------------------------------------------- images (XL20 §7.5)
       case 'BeginImage':
+        // an image at the cursor needs one (CurrentCursorUndefined, App. K)
+        if (!a.DestinationBox && gs.noCursor && !gs.cur) {
+          this.image = null;
+          break;
+        }
         this.#beginImage(a, e);
         break;
       case 'EndImage':
@@ -494,6 +499,7 @@ export class XlInterpreter {
         break;
       case 'Text':
       case 'TextPath':
+        if (gs.noCursor && !gs.cur) break; // CurrentCursorUndefined (App. K)
         this.#text(a, at, name === 'TextPath');
         break;
       // ------------------------------------------------------------ streams (XL20 §5.11)
@@ -645,13 +651,25 @@ export class XlInterpreter {
   }
 
   /**
+   * What fills, scan lines and text paint with: the brush; with a null brush the black source
+   * region itself when the ROP does not use the paint, else nothing (XL20 pp. 123-125).
+   * @returns {import('./state.js').Source|{kind: string, color: number[], texture: null}|null} Source.
+   */
+  #fillSource() {
+    const gs = this.gs;
+    if (gs.brush.kind !== 'null') return gs.brush;
+    return usesTexture(gs.rop) ? null : { kind: 'color', color: [0, 0, 0], texture: null };
+  }
+
+  /**
    * PaintPath (XL20 §7.2): fills the current path with the brush, then strokes it with the pen.
    * @returns {void}
    */
   #paint() {
     const gs = this.gs;
+    const fill = this.#fillSource();
     // characters of TextPath become page text once their path is painted
-    if (gs.pathChars?.path === gs.path && (gs.brush.kind !== 'null' || gs.pen.kind !== 'null')) {
+    if (gs.pathChars?.path === gs.path && (fill || gs.pen.kind !== 'null')) {
       this.#keepVisibleChars(gs.pathChars.chars);
       gs.pathChars = null;
     }
@@ -659,10 +677,10 @@ export class XlInterpreter {
     // a path that is still the copy of a clip (SetPathToClip) has exactly the clip's area with
     // either fill rule (XL20 p. 118): its box is filled, cut to the copied region
     const copy = gs.pathClip && gs.pathClip.path === gs.path && gs.pathClip.sig === pathSignature(gs.path) ? gs.pathClip.clip : null;
-    if (gs.brush.kind !== 'null' && copy) {
+    if (fill && copy) {
       const r = copy.rect;
-      this.#pathMark([[r[0], r[1], r[2], r[1], r[2], r[3], r[0], r[3]]], 'nonzero', gs.brush, 1, copy);
-    } else if (gs.brush.kind !== 'null') this.#pathMark(fillPolygons(gs.path), gs.fillMode === 1 ? 'evenodd' : 'nonzero', gs.brush, 1);
+      this.#pathMark([[r[0], r[1], r[2], r[1], r[2], r[3], r[0], r[3]]], 'nonzero', fill, 1, copy);
+    } else if (fill) this.#pathMark(fillPolygons(gs.path), gs.fillMode === 1 ? 'evenodd' : 'nonzero', fill, 1);
     if (gs.pen.kind !== 'null') {
       const { polys, minW } = strokePolygons(gs);
       // strokes take only ROP 0, 160, 170, 240, 250 and 255; any other is drawn as 240 (XL20 p. 125)
@@ -852,7 +870,9 @@ export class XlInterpreter {
    */
   #scanLines(a, data) {
     const gs = this.gs;
-    if (this.o.textOnly || gs.brush.kind === 'null') return;
+    // outside BeginScan … EndScan the operator is ignored (reported by the index)
+    const fill = this.#fillSource();
+    if (this.o.textOnly || !fill || !this.scan) return;
     const lines = num(a.NumberOfScanLines, 1);
     const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
     const le = this.dataLe;
@@ -882,7 +902,7 @@ export class XlInterpreter {
         polys.push(poly);
       }
     }
-    this.#pathMark(polys, 'nonzero', gs.brush, 1);
+    this.#pathMark(polys, 'nonzero', fill, 1);
   }
 
   /**
@@ -964,7 +984,10 @@ export class XlInterpreter {
     for (const [name, arr] of [['XSpacingData', xs], ['YSpacingData', ys]]) {
       if (arr && arr.length !== codes.length) this.report('xlAttribute', `IllegalArraySize: ${name} has ${arr.length} value(s) for ${codes.length} character(s)`, at);
     }
-    const t = (gs.charAngle * Math.PI) / 180;
+    // CharAngle and CharShear apply to outline fonts only (XL20 pp. 94, 96): bitmap characters
+    // stay upright and unsheared
+    const bitmap = font.kind === 'bitmap';
+    const t = bitmap ? 0 : (gs.charAngle * Math.PI) / 180;
     let scale = gs.charScale;
     // bitmap characters cannot be scaled (XL20 p. 196, App. K BadFontData): they are drawn unscaled
     if (font.kind === 'bitmap' && (scale[0] !== 1 || scale[1] !== 1)) {
@@ -972,7 +995,7 @@ export class XlInterpreter {
       scale = [1, 1];
     }
     let m = [scale[0], 0, 0, scale[1], 0, 0];
-    m = multiply(m, [1, gs.charShear[1], gs.charShear[0], 1, 0, 0]);
+    if (!bitmap) m = multiply(m, [1, gs.charShear[1], gs.charShear[0], 1, 0, 0]);
     m = multiply(m, [Math.cos(t), Math.sin(t), -Math.sin(t), Math.cos(t), 0, 0]);
     const lin = [gs.ctm[0], gs.ctm[1], gs.ctm[2], gs.ctm[3], 0, 0];
     const charDev = multiply(m, lin); // user character space → device (linear)
@@ -980,7 +1003,7 @@ export class XlInterpreter {
     const polys = [];
     // the characters are the source: a null brush leaves them out only with a ROP that uses the
     // paint (XL20 pp. 123-125); a raster pattern brush stays a pattern under their black pixels
-    const brush = gs.brush.kind !== 'null' ? gs.brush : usesTexture(gs.rop) ? null : { color: [0, 0, 0], texture: null };
+    const brush = this.#fillSource();
     const paint = brush && !this.o.textOnly ? { ...this.#paintOf(brush.color, brush.texture ?? null), st: true } : null;
     const firstChar = this.chars.length;
     let table = null;
@@ -1078,22 +1101,31 @@ export class XlInterpreter {
   #pclText(codes, a, at, toPath) {
     const gs = this.gs;
     if (toPath) this.report('xlFeatureIgnored', 'TextPath with a PCL 5 font draws the text instead of adding it to the path', at);
-    if (gs.brush.kind === 'null') return;
+    // the characters are XL text: drawn with the brush (or the source alone, see #fillSource),
+    // the ROP and the clip of the XL graphics state, and they move the cursor only by
+    // XSpacingData and YSpacingData, an omitted one by 0 (XL20 p. 197, XL30 §2.3)
+    const fill = this.#fillSource();
+    if (!fill) return;
     const xs = a.XSpacingData ? Array.from(a.XSpacingData) : null;
     const ys = a.YSpacingData ? Array.from(a.YSpacingData) : null;
     const pt = this.#pass();
     pt.wholeJob = false;
-    const r = pt.text(gs.font.pcl, codes, gs.cur ?? null, (i, p, pcl) => {
-      if (!xs && !ys) return pcl;
+    const r = pt.text(gs.font.pcl, codes, gs.cur ?? null, (i, p) => {
       const v = applyVector(gs.ctm, xs?.[i] ?? 0, ys?.[i] ?? 0);
       return [p[0] + v[0], p[1] + v[1]];
     }, at, this.row);
+    const { clip, region } = this.#clipFields();
+    const paint = { ...this.#paintOf(fill.color, fill.texture ?? null), st: true };
     for (const m of r.marks) {
       if (this.depth) m.callRow = this.callRow;
-      this.marks.push(m);
+      if (!intersectBox(markBounds(m), clip, region)) continue;
+      if (m.t === 'glyph') m.paint = paint;
+      this.marks.push(Object.assign(m, { clip, region }));
     }
     gs.cur = r.cursor;
+    const before = this.chars.length;
     this.#passChars();
+    this.#keepVisibleChars(this.chars.splice(before));
   }
 
   /**

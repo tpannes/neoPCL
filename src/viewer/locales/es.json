@@ -157,6 +157,7 @@
     "export.start": "Exportar",
     "export.cancel": "Cancelar",
     "export.progress": "Exportando la página {page} de {count} …",
+    "export.failed": "La exportación ha fallado: {message}",
     "error.open": "No se pudo abrir {name}: {message}",
     "error.workerFailed": "El proceso en segundo plano del visor falló: {message}",
     "orientation.portrait": "vertical",

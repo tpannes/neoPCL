@@ -157,6 +157,7 @@
     "export.start": "Exporter",
     "export.cancel": "Annuler",
     "export.progress": "Export de la page {page} sur {count} …",
+    "export.failed": "Échec de l’export : {message}",
     "error.open": "Impossible d’ouvrir {name} : {message}",
     "error.workerFailed": "Le processus d’arrière-plan de la visionneuse a échoué : {message}",
     "orientation.portrait": "portrait",

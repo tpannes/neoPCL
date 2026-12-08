@@ -303,6 +303,9 @@ export class HpglContext {
     gl.p1 = pt(a[0], a[1]);
     // with only P1 given, P2 keeps its distance to P1
     gl.p2 = a.length >= 4 ? pt(a[2], a[3]) : [gl.p1[0] + d[0], gl.p1[1] + d[1]];
+    // P2 cannot share a coordinate with P1: it moves 1 plotter unit on (TRM 19-24, 19-27)
+    if (gl.p2[0] === gl.p1[0]) gl.p2[0] += 1;
+    if (gl.p2[1] === gl.p1[1]) gl.p2[1] += 1;
   }
 
   /**

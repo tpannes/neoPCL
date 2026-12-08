@@ -157,6 +157,7 @@
     "export.start": "Exportieren",
     "export.cancel": "Abbrechen",
     "export.progress": "Seite {page} von {count} wird exportiert …",
+    "export.failed": "Export fehlgeschlagen: {message}",
     "error.open": "{name} konnte nicht geöffnet werden: {message}",
     "error.workerFailed": "Der Hintergrundprozess des Viewers ist ausgefallen: {message}",
     "orientation.portrait": "Hochformat",

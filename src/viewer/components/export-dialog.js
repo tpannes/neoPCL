@@ -29,7 +29,7 @@ export class ExportDialog {
     this.dpi.value = '150';
     this.progress = el('p', { className: 'muted' });
     this.startBtn = el('button', { className: 'btn primary', i18n: 'export.start', attrs: { type: 'button' }, on: { click: () => this.#run() } });
-    const cancel = el('button', { className: 'btn', i18n: 'export.cancel', attrs: { type: 'button' }, on: { click: () => { this.cancelled = true; this.element.close(); } } });
+    const cancel = el('button', { className: 'btn', i18n: 'export.cancel', attrs: { type: 'button' }, on: { click: () => this.element.close() } });
     this.element = el('dialog', {},
       el('h2', { i18n: 'export.title' }),
       el('div', { className: 'row' }, this.which, this.range),
@@ -37,6 +37,9 @@ export class ExportDialog {
       el('div', { className: 'row' }, el('label', { i18n: 'export.dpi' }), this.dpi),
       this.progress,
       el('div', { className: 'actions' }, cancel, this.startBtn));
+    // closing the dialog (Cancel, Escape or a finished export) ends the running export
+    this.runId = 0;
+    this.element.addEventListener('close', () => { this.runId++; });
   }
 
   /**
@@ -75,31 +78,42 @@ export class ExportDialog {
   }
 
   /**
-   * Runs the export.
+   * Runs the export. Every run has its own id; cancelling or starting another run makes the
+   * answers of this one stale, so they offer no download and do not touch the dialog.
    * @returns {Promise<void>} Done.
    */
   async #run() {
     const pages = this.#pages();
     if (!pages.length) return;
-    this.cancelled = false;
+    const run = ++this.runId;
+    const live = () => this.runId === run;
     this.startBtn.disabled = true;
     const dpi = Number(this.dpi.value);
     const base = this.job.name.replace(/\.[^.]+$/, '');
-    if (this.format.value === 'pdf') {
-      this.progress.textContent = t('export.progress', { page: 1, count: pages.length });
-      const bytes = await this.client.request({ method: 'job.exportPdf', args: [this.jobId, pages, { dpi }], priority: 'normal' });
-      if (!this.cancelled) download(new Blob([bytes], { type: 'application/pdf' }), `${base}.pdf`);
-    } else {
-      for (let i = 0; i < pages.length && !this.cancelled; i++) {
-        this.progress.textContent = t('export.progress', { page: i + 1, count: pages.length });
-        const img = await this.client.request({ method: 'job.renderPage', args: [this.jobId, pages[i], { dpi }], priority: 'normal' });
-        const canvas = new OffscreenCanvas(img.width, img.height);
-        canvas.getContext('2d').putImageData(new ImageData(img.pixels, img.width, img.height), 0, 0);
-        const blob = await canvas.convertToBlob({ type: 'image/png' });
-        download(blob, `${base}-page${String(pages[i]).padStart(3, '0')}.png`);
+    try {
+      if (this.format.value === 'pdf') {
+        this.progress.textContent = t('export.progress', { page: 1, count: pages.length });
+        const bytes = await this.client.request({ method: 'job.exportPdf', args: [this.jobId, pages, { dpi }], priority: 'normal' });
+        if (!live()) return;
+        download(new Blob([bytes], { type: 'application/pdf' }), `${base}.pdf`);
+      } else {
+        for (let i = 0; i < pages.length; i++) {
+          if (!live()) return;
+          this.progress.textContent = t('export.progress', { page: i + 1, count: pages.length });
+          const img = await this.client.request({ method: 'job.renderPage', args: [this.jobId, pages[i], { dpi }], priority: 'normal' });
+          if (!live()) return;
+          const canvas = new OffscreenCanvas(img.width, img.height);
+          canvas.getContext('2d').putImageData(new ImageData(img.pixels, img.width, img.height), 0, 0);
+          const blob = await canvas.convertToBlob({ type: 'image/png' });
+          if (!live()) return;
+          download(blob, `${base}-page${String(pages[i]).padStart(3, '0')}.png`);
+        }
       }
+      this.element.close();
+    } catch (err) {
+      if (live()) this.progress.textContent = t('export.failed', { message: err?.message ?? String(err) });
+    } finally {
+      if (live()) this.startBtn.disabled = false;
     }
-    this.startBtn.disabled = false;
-    if (!this.cancelled) this.element.close();
   }
 }
