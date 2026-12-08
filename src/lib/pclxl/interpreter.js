@@ -978,8 +978,9 @@ export class XlInterpreter {
     const charDev = multiply(m, lin); // user character space → device (linear)
     let p = gs.cur ?? apply(gs.ctm, 0, 0);
     const polys = [];
-    const brush = gs.brush.kind === 'null' ? null : gs.brush;
-    // a raster pattern brush stays a pattern under the character's black pixels (XL20 p. 123)
+    // the characters are the source: a null brush leaves them out only with a ROP that uses the
+    // paint (XL20 pp. 123-125); a raster pattern brush stays a pattern under their black pixels
+    const brush = gs.brush.kind !== 'null' ? gs.brush : usesTexture(gs.rop) ? null : { color: [0, 0, 0], texture: null };
     const paint = brush && !this.o.textOnly ? { ...this.#paintOf(brush.color, brush.texture ?? null), st: true } : null;
     const firstChar = this.chars.length;
     let table = null;
@@ -1060,7 +1061,7 @@ export class XlInterpreter {
     }
     if (toPath) {
       for (const poly of polys) gs.path.push({ pts: poly, closed: true });
-    } else if (brush) this.#pathMark(polys, 'nonzero', gs.brush, 1);
+    } else if (brush) this.#pathMark(polys, 'nonzero', brush, 1);
   }
 
   /**

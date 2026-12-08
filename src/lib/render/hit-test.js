@@ -247,9 +247,11 @@ export function pagesOfRow(ix, row) {
   const out = [first];
   if ((c.flags[row] & FLAG.inStream) !== 0 && ix.xlStreamDefs) return streamPages(ix, row);
   if ((c.flags[row] & FLAG.inMacro) !== 0) return macroPages(ix, row);
+  // a command's bytes may reach into later pages (text that wraps onto the next page)
+  const last = at + Math.max(1, c.size[row]);
   for (let i = first; i < ix.pages.length; i++) {
     const p = ix.pages[i];
-    if (p.start > at) break;
+    if (p.start >= last) break;
     if (at < p.end) out.push(p.number);
   }
   return out;

@@ -73,6 +73,8 @@ export class Interpreter {
     this.textOnly = !!o.textOnly;
     /** Printed characters (text-only mode): {f, code, lx, ly, adv, box: [x0, y0, x1, y1]}. */
     this.chars = [];
+    /** Floating underline of the current line: its position and the marks drawn so far. */
+    this.underlineLine = null;
     /** Fonts of the printed characters (text-only mode): textInfo objects, index = `f`. */
     this.textFonts = [];
     this.textFontIndex = new Map();
@@ -262,6 +264,7 @@ export class Interpreter {
    */
   #eject(end, nextStart, reason) {
     this.#endRaster(end);
+    this.underlineLine = null;
     const s = this.s;
     // look the overlay up just before the page end: a reset at `end` deletes temporary macros
     if (s.overlay !== null && !this.inOverlay) this.#runMacro(s.overlay, Math.max(0, (this.depth > 0 ? this.callOffset : end - 1)), this.row, 'overlay');
@@ -669,8 +672,10 @@ export class Interpreter {
         this.#endRasterImplicit(t.offset);
         // the bytes there are printed; the missing rest is reported (TRM 8-28)
         if (t.truncated) this.report('truncated', `Transparent print data is cut off: ${t.dataLength} bytes announced`, t.offset);
-        if (t.data) this.#text(t.data, 0, t.data.length, t.offset, true);
-        else if (t.bytes) this.#text(t.bytes, t.start, t.dataLength, t.offset, true);
+        // offsets of the characters are those of the data bytes, after the command (a wrap that
+        // ends the page starts the next one at a data byte)
+        if (t.data) this.#text(t.data, 0, t.data.length, t.dataOffset ?? t.offset, true);
+        else if (t.bytes) this.#text(t.bytes, t.start, t.dataLength, t.dataOffset ?? t.offset, true);
         break;
       case '&pW':
         this.#endRasterImplicit(t.offset);
@@ -1158,6 +1163,10 @@ export class Interpreter {
           s.x = s.leftMargin;
           // the new line (and page) starts at this character's byte
           this.#lineFeed((this.depth > 0 ? this.callOffset : offset + i) - 1);
+          // the page is drawn: the rest of the text belongs to the next one
+          if (this.done) return;
+          // a new page uses the font too
+          if (font.id !== null && font.id !== undefined) this.pageFonts.add(font.id);
           runStartX = s.x;
         }
       }
@@ -1207,10 +1216,40 @@ export class Interpreter {
     // an underline alone prints the page (a later reset or the end of the job ejects it)
     this.marked = true;
     if (this.indexing || this.textOnly) return;
-    const floating = s.underline === 3;
-    const pos = (floating ? font?.underlinePosition : null) ?? 5 * (U / 300);
-    const thick = (floating ? font?.underlineThickness : null) ?? 3 * (U / 300);
-    this.#rectMark(x0, s.y + pos, x1 - x0, thick, this.#paint(s.patternType, s.patternId, offset));
+    const paint = this.#paint(s.patternType, s.patternId, offset);
+    if (s.underline !== 3) {
+      this.#rectMark(x0, s.y + 5 * (U / 300), x1 - x0, 3 * (U / 300), paint);
+      return;
+    }
+    // floating: the whole line takes the lowest underline of the fonts printed on it, so earlier
+    // parts of the line move down when a later font's underline lies deeper
+    const pos = font?.underlinePosition ?? 5 * (U / 300);
+    const thick = font?.underlineThickness ?? 3 * (U / 300);
+    let line = this.underlineLine;
+    if (!line || line.y !== s.y || line.marks !== this.marks) {
+      line = this.underlineLine = { y: s.y, pos, thick, marks: this.marks, spans: [] };
+    }
+    if (pos > line.pos) {
+      line.pos = pos;
+      line.thick = thick;
+      for (const sp of line.spans) Object.assign(sp.mark, this.#rectGeometry(sp.x0, line.y + pos, sp.w, thick));
+    }
+    this.#rectMark(x0, s.y + line.pos, x1 - x0, line.thick, paint);
+    line.spans.push({ mark: this.marks[this.marks.length - 1], x0, w: x1 - x0 });
+  }
+
+  /**
+   * Device geometry of a rectangle given in logical page units.
+   * @param {number} lx Left.
+   * @param {number} ly Top.
+   * @param {number} w Width.
+   * @param {number} h Height.
+   * @returns {{x: number, y: number, w: number, h: number}} Device rectangle.
+   */
+  #rectGeometry(lx, ly, w, h) {
+    const [ax, ay] = this.toDevice(lx, ly);
+    const [bx, by] = this.toDevice(lx + w, ly + h);
+    return { x: Math.min(ax, bx), y: Math.min(ay, by), w: Math.abs(bx - ax), h: Math.abs(by - ay) };
   }
 
   /**
@@ -1355,12 +1394,7 @@ export class Interpreter {
    * @returns {void}
    */
   #rectMark(lx, ly, w, h, paint) {
-    const [ax, ay] = this.toDevice(lx, ly);
-    const [bx, by] = this.toDevice(lx + w, ly + h);
-    this.marks.push({
-      t: 'rect', x: Math.min(ax, bx), y: Math.min(ay, by), w: Math.abs(bx - ax), h: Math.abs(by - ay),
-      paint, row: this.row, callRow: this.callRow,
-    });
+    this.marks.push({ t: 'rect', ...this.#rectGeometry(lx, ly, w, h), paint, row: this.row, callRow: this.callRow });
   }
 
   /**

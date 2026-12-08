@@ -728,6 +728,8 @@ export class HpglContext {
     for (const st of decodePE(data)) {
       if (st.pen !== undefined) {
         this.#flushLine();
+        // symbols so far are drawn with the pen of their points
+        if (marks.length) this.#symbolsAtPlu(marks.splice(0));
         gl.sp = Math.max(0, Math.trunc(st.pen));
         continue;
       }

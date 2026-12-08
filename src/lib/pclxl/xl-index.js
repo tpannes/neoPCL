@@ -647,8 +647,11 @@ export class XlIndexer {
     if (op.name === 'NewPath') g.noCursor = true;
     else if (op.name === 'SetCursor' || (PATH_ADD.has(op.name) && !(CURSOR_OPS.has(op.name) && g.noCursor))) g.noCursor = false;
     // an image painted with a null brush and a ROP using the paint has no effect (XL20 p. 125)
-    const noEffect = op.name === 'ReadImage' && g.nullBrush && ((g.rop >> 4) & 0x0f) !== (g.rop & 0x0f);
-    if (this.page && !this.page.marked && !noEffect && marksPage(op.name, g.nullPen, g.nullBrush, g.hasPath) && !clippedOut(op.name, a, g)) {
+    // (text too); with a ROP of the source alone the characters still print (XL20 p. 123)
+    const paintRop = ((g.rop >> 4) & 0x0f) !== (g.rop & 0x0f);
+    const noEffect = op.name === 'ReadImage' && g.nullBrush && paintRop;
+    const nullBrush = op.name === 'Text' ? g.nullBrush && paintRop : g.nullBrush;
+    if (this.page && !this.page.marked && !noEffect && marksPage(op.name, g.nullPen, nullBrush, g.hasPath) && !clippedOut(op.name, a, g)) {
       // the interpreter ends whole-job passthrough at the same operator
       this.page.marked = true;
       this.page.markAt = at;
