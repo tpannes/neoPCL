@@ -116,13 +116,15 @@ export class Job {
     let open = null;
     for (const p of this.ix.pages) {
       const dup = p.duplex || 0;
-      const sameFormat = open && open.pageSize === p.pageSize;
+      // custom sizes share one code: they are compared by their dimensions (XL20 p. 54)
+      const sameFormat = open && open.pageSize === p.pageSize
+        && (!p.size || !open.size || (Math.abs(p.size.width - open.size.width) < 1 && Math.abs(p.size.length - open.size.length) < 1));
       if (dup && open && open.back === null && open.duplex === dup && sameFormat && p.side !== 1) {
         open.back = p.number;
         open = null;
         continue;
       }
-      const sheet = { number: out.length + 1, front: null, back: null, duplex: dup, pageSize: p.pageSize };
+      const sheet = { number: out.length + 1, front: null, back: null, duplex: dup, pageSize: p.pageSize, size: p.size };
       if (dup && p.side === 2) {
         sheet.back = p.number;
         open = null;
@@ -132,7 +134,7 @@ export class Job {
       }
       out.push(sheet);
     }
-    return out.map(({ pageSize: _ps, ...s }) => s);
+    return out.map(({ pageSize: _ps, size: _sz, ...s }) => s);
   }
 
   /**

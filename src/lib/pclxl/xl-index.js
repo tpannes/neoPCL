@@ -131,6 +131,28 @@ function combine(a, b, union) {
 }
 
 /**
+ * A box less the part another box covers, if the rest is a box: the other box covers the whole
+ * box, or spans it in one direction and covers one of its sides.
+ * @param {number[]} c Box.
+ * @param {number[]} x Box to remove.
+ * @returns {number[]} The rest (possibly empty), or the box itself when the rest is not a box.
+ */
+function cutBox(c, x) {
+  const spansX = x[0] <= c[0] && x[2] >= c[2];
+  const spansY = x[1] <= c[1] && x[3] >= c[3];
+  if (spansX && spansY) return [c[0], c[1], c[0], c[1]];
+  if (spansY) {
+    if (x[0] <= c[0] && x[2] > c[0]) return [x[2], c[1], c[2], c[3]];
+    if (x[2] >= c[2] && x[0] < c[2]) return [c[0], c[1], x[0], c[3]];
+  }
+  if (spansX) {
+    if (x[1] <= c[1] && x[3] > c[1]) return [c[0], x[3], c[2], c[3]];
+    if (x[3] >= c[3] && x[1] < c[3]) return [c[0], c[1], c[2], x[1]];
+  }
+  return c;
+}
+
+/**
  * True if a painting operator leaves no mark because of a known clip region (XL30 §2.2.1.2.1):
  * nothing is drawn through an empty clip region; a figure or path with a known box is compared
  * with a box around the clip region, the pen width added generously for joins and caps.
@@ -196,6 +218,10 @@ function trackGeometry(name, a, g) {
       if (interior && box && m) {
         const d = toDefault(m, box);
         g.clip = g.clip ? combine(g.clip, d, false) : d;
+      } else if (!interior && box && m && g.clip && ((m[1] === 0 && m[2] === 0) || (m[0] === 0 && m[3] === 0))) {
+        // the exterior of an upright rectangle removes the part of the clip box it covers, when
+        // what is left is a box again (a rotated rectangle is not followed)
+        g.clip = cutBox(g.clip, toDefault(m, box));
       }
       break;
     }
@@ -302,6 +328,7 @@ export class XlIndexer {
     this.lastOrientation = 0;
     this.lastSource = null; // MediaSource of the last BeginPage that had one (XL20 p. 48)
     this.lastDuplexMode = null; // DuplexPageMode in effect: null simplex, else the binding
+    this.lastMediaType = null; // MediaType in effect ('' = plain paper)
     this.font = null;
     this.charFont = null;
     this.charCode = null;
@@ -443,6 +470,10 @@ export class XlIndexer {
       case 'BeginSession':
         if (this.stream) this.stream.sessions++;
         this.session = { start: at, measure: num(a.Measure, 0), units: Array.isArray(a.UnitsPerMeasure) ? [...a.UnitsPerMeasure] : [600, 600], dataOrg: null };
+        // media type, source and duplex settings of BeginPage last until the session ends (XL20 p. 48)
+        this.lastMediaType = null;
+        this.lastSource = null;
+        this.lastDuplexMode = null;
         // error reports to the host or on an error page (XL20 App. E, F): a viewer has no
         // printer to answer them (FR-081)
         if (num(a.ErrorReport, 0) !== 0 && !this.reported.has('ErrorReport')) {
@@ -773,7 +804,8 @@ export class XlIndexer {
     if (!media && a.MediaSize !== undefined && num(a.MediaSize, -1) !== 96) {
       this.#report('xlAttribute', `IllegalAttributeValue: unknown MediaSize ${typeof a.MediaSize === 'number' ? a.MediaSize : str(a.MediaSize)}`, e.offset, { severity: 'warning' });
     }
-    if (!media) media = this.lastMedia;
+    if (media) media = { ...media, custom: !!a.CustomMediaSize };
+    else media = this.lastMedia;
     if (!media) {
       const s = pageSize(d.pageSize ?? 26) ?? pageSize(26);
       media = { code: s.code, name: s.name, width: s.width, length: s.length };
@@ -789,7 +821,9 @@ export class XlIndexer {
     else if (a.DuplexPageMode !== undefined) this.lastDuplexMode = num(a.DuplexPageMode, 0);
     const source = this.lastSource;
     const duplexMode = this.lastDuplexMode;
-    const { duplex, side } = duplexOf({ duplexMode: duplexMode ?? undefined, duplexSide: a.DuplexPageSide });
+    const { duplex, side } = duplexOf({ duplexMode: duplexMode ?? undefined, duplexSide: a.DuplexPageSide, orientation });
+    if (a.MediaType !== undefined) this.lastMediaType = str(a.MediaType);
+    const mediaType = this.lastMediaType;
     const ses = this.session ?? { start: e.offset, measure: 0, units: [600, 600], dataOrg: null };
     this.gs = [indexGs()];
     this.page = {
@@ -799,8 +833,8 @@ export class XlIndexer {
       xl: {
         stream: this.streams.length - 1, littleEndian: this.stream?.littleEndian ?? true, protocolClass: this.stream?.protocolClass ?? 0,
         revision: this.stream?.revision ?? 0, binding: this.stream?.binding ?? 'binary-low', sessionStart: ses.start, measure: ses.measure,
-        units: [...ses.units], dataOrg: ses.dataOrg, mediaName: media.name, custom: !!a.CustomMediaSize,
-        mediaSource: source, mediaType: a.MediaType ? str(a.MediaType) : null,
+        units: [...ses.units], dataOrg: ses.dataOrg, mediaName: media.name, custom: !!media.custom,
+        mediaSource: source, mediaType,
         duplexMode, duplexSide: a.DuplexPageSide !== undefined ? num(a.DuplexPageSide, 0) : null,
       },
     };

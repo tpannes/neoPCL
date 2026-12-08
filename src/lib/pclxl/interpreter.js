@@ -376,13 +376,17 @@ export class XlInterpreter {
         break;
       }
       case 'SetPathToClip': {
-        // the path takes the area of the clip (XL20 p. 118): the rectangle, or the interior path
-        // clips cut to the rectangle; exterior clips cannot be expressed as a path and are left out
+        // the path takes the area of the clip (XL20 p. 118): the interior path clips cut to the
+        // rectangle (or the rectangle itself), with the exterior clips as holes turning the other
+        // way, so the path has the clip's area with either fill rule
         const r = gs.clip.rect;
-        const inner = (gs.clip.parts ?? []).filter((p) => !p.exterior);
-        gs.path = inner.length
-          ? inner.flatMap((p) => p.polys.map((poly) => clipToRect(poly, r))).filter((pts) => pts.length >= 6).map((pts) => ({ pts, closed: true }))
-          : [{ pts: [r[0], r[1], r[2], r[1], r[2], r[3], r[0], r[3]], closed: true }];
+        const parts = gs.clip.parts ?? [];
+        const cut = (p) => p.polys.map((poly) => clipToRect(poly, r)).filter((pts) => pts.length >= 6);
+        const inner = parts.filter((p) => !p.exterior).flatMap(cut);
+        const outer = inner.length ? inner : [[r[0], r[1], r[2], r[1], r[2], r[3], r[0], r[3]]];
+        const sign = Math.sign(signedArea(outer[0])) || 1;
+        const holes = parts.filter((p) => p.exterior).flatMap(cut).map((pts) => (Math.sign(signedArea(pts)) === sign ? reversed(pts) : pts));
+        gs.path = [...outer, ...holes].map((pts) => ({ pts, closed: true }));
         gs.cur = null;
         gs.pathClip = { clip: gs.clip, path: gs.path, sig: pathSignature(gs.path) };
         break;
@@ -1310,6 +1314,31 @@ export function interpretXlPage(bytes, page, o) {
  */
 function pathSignature(path) {
   return path.map((p) => p.pts.length).join(',');
+}
+
+/**
+ * Twice the signed area of a polygon (shoelace formula).
+ * @param {number[]} pts Polygon, flat [x, y, …].
+ * @returns {number} Signed area × 2.
+ */
+function signedArea(pts) {
+  let a = 0;
+  for (let i = 0, n = pts.length; i < n; i += 2) {
+    const j = (i + 2) % n;
+    a += pts[i] * pts[j + 1] - pts[j] * pts[i + 1];
+  }
+  return a;
+}
+
+/**
+ * A polygon with its points in reverse order.
+ * @param {number[]} pts Polygon, flat [x, y, …].
+ * @returns {number[]} Reversed polygon.
+ */
+function reversed(pts) {
+  const out = [];
+  for (let i = pts.length - 2; i >= 0; i -= 2) out.push(pts[i], pts[i + 1]);
+  return out;
 }
 
 /**

@@ -68,11 +68,14 @@ export function measureUnit(measure) {
 /**
  * Duplex mode of a page in PCL 5 terms (0 simplex, 1 long edge, 2 short edge) and the side
  * (0 next, 1 front, 2 back): eDuplexVerticalBinding binds the long edge of a portrait page
- * (book), eDuplexHorizontalBinding the short edge (tablet) (XL20 App. G, §5.3).
- * @param {{duplexMode?: number, duplexSide?: number, simplex?: boolean}} p BeginPage values.
+ * (book) and the short edge of a landscape page, eDuplexHorizontalBinding the other edge
+ * (XL20 App. G, §5.3, p. 54).
+ * @param {{duplexMode?: number, duplexSide?: number, simplex?: boolean, orientation?: number}} p
+ *   BeginPage values; orientation 1 and 3 are landscape.
  * @returns {{duplex: number, side: number}} Duplex and side.
  */
 export function duplexOf(p) {
   if (p.duplexMode === undefined || p.simplex) return { duplex: 0, side: 0 };
-  return { duplex: p.duplexMode === 1 ? 1 : 2, side: p.duplexSide === 1 ? 2 : p.duplexSide === 0 ? 1 : 0 };
+  const longEdge = (p.duplexMode === 1) !== ((p.orientation ?? 0) % 2 === 1);
+  return { duplex: longEdge ? 1 : 2, side: p.duplexSide === 1 ? 2 : p.duplexSide === 0 ? 1 : 0 };
 }

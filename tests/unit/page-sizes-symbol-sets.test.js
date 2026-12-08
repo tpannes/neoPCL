@@ -115,3 +115,14 @@ test('a symbol set without a table is reported once and printed as Roman-8', asy
   assert.match((await j.pageText(1)).text, /abcdef/);
   await j.close();
 });
+
+test('Commercial-9 and Commercial-11 envelopes have the millimetre sizes of IG 7-5', async () => {
+  for (const [code, w, l] of [[102, 98, 225], [103, 114, 264]]) {
+    const j = await open(cmd('&l', code, 'A'), 'x');
+    const p = j.pages()[0];
+    assert.equal(p.widthDots, Math.floor((w / 25.4) * 300) * 2);
+    assert.equal(p.heightDots, Math.floor((l / 25.4) * 300) * 2);
+    assert.deepEqual([j.pageDetails(1).size.widthMm, j.pageDetails(1).size.heightMm], [w, l]);
+    await j.close();
+  }
+});
