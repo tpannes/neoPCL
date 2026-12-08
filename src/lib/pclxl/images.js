@@ -140,13 +140,34 @@ function putRow(f, src, s0, out, y) {
  *   Block attributes.
  * @param {Uint8Array} data Block data (may be shorter than needed if truncated).
  * @param {Uint8Array} out Pixel buffer.
- * @param {{seed?: Uint8Array}} st Decoding state across blocks (delta row seed).
+ * @param {{seed?: Uint8Array, next?: number}} st Decoding state across blocks (delta row seed,
+ *   the line the next block must start at).
  * @param {{width: number, height: number, pixels: Uint8ClampedArray}|null} [jpeg] Decoded JPEG
  *   pixels of this block (CompressMode eJPEGCompression).
- * @returns {{rows: number, complete: boolean, unsupported?: boolean}} Rows decoded and whether the data
- *   was long enough.
+ * @returns {{rows: number, complete: boolean, unsupported?: boolean, expectedStart: number}} Complete
+ *   rows decoded, whether the data was long enough (a delta row shorter than its byte count is not), and
+ *   the line this block had to start at (XL20 ReadImage: 0, then the line after the last block).
  */
 export function decodeBlock(f, a, data, out, st, jpeg = null) {
+  const r = decodeRows(f, a, data, out, st, jpeg);
+  const start = a.StartLine ?? 0;
+  const expectedStart = st.next ?? 0;
+  st.next = start + Math.max(0, Math.min(a.BlockHeight ?? f.height, f.height - start));
+  return { ...r, expectedStart };
+}
+
+/**
+ * Decodes the rows of one block (see decodeBlock).
+ * @param {ImageFormat} f Format.
+ * @param {{StartLine?: number, BlockHeight?: number, CompressMode?: number, PadBytesMultiple?: number}} a
+ *   Block attributes.
+ * @param {Uint8Array} data Block data.
+ * @param {Uint8Array} out Pixel buffer.
+ * @param {{seed?: Uint8Array}} st Decoding state.
+ * @param {{width: number, height: number, pixels: Uint8ClampedArray}|null} jpeg Decoded JPEG pixels.
+ * @returns {{rows: number, complete: boolean, unsupported?: boolean}} Rows decoded and completeness.
+ */
+function decodeRows(f, a, data, out, st, jpeg) {
   const start = a.StartLine ?? 0;
   const count = Math.max(0, Math.min(a.BlockHeight ?? f.height, f.height - start));
   const mode = a.CompressMode ?? 0;
@@ -169,9 +190,11 @@ export function decodeBlock(f, a, data, out, st, jpeg = null) {
     if (!st.seed || st.seed.length !== f.rowBytes) st.seed = new Uint8Array(f.rowBytes);
     let p = 0;
     let rows = 0;
+    let short = false;
     while (rows < count && p + 2 <= data.length) {
       const n = data[p] | (data[p + 1] << 8);
       p += 2;
+      if (p + n > data.length) short = true;
       if (n > 0) {
         decodeRow(3, data.subarray(p, Math.min(data.length, p + n)), st.seed);
         p += n;
@@ -179,7 +202,7 @@ export function decodeBlock(f, a, data, out, st, jpeg = null) {
       putRow(f, st.seed, 0, out, start + rows);
       rows++;
     }
-    return { rows, complete: rows === count };
+    return { rows: short ? rows - 1 : rows, complete: rows === count && !short };
   }
   if (mode === 2) {
     if (!jpeg) return { rows: 0, complete: false };

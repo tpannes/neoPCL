@@ -229,13 +229,16 @@ function xlPageFacts(job, p) {
     // whole-job passthrough may select a PCL paper source (`Esc&l#H`, XL30 §2.2.1.2.1)
     ...(pclSource !== null
       ? { paperSource: pclSource, paperSourceName: SOURCES[pclSource] ?? `Tray ${pclSource}` }
-      : { paperSource: src, paperSourceName: enumValueName('MediaSource', src) ?? `MediaSource ${src}` }),
+      // eDefaultSource is the printer's default tray: the job's PJL MEDIASOURCE when it sets one
+      : { paperSource: src, paperSourceName: (src === 0 && ix.pjl.settings.mediaSource) || (enumValueName('MediaSource', src) ?? `MediaSource ${src}`) }),
     resolution: { pjl: ix.pjl.settings.resolution, unitsPerInch: null, raster: null },
     xl: {
       protocol: `${x.protocolClass}.${x.revision}`,
       binding: x.binding,
       units: `${x.units[0]} × ${x.units[1]} / ${MEASURES[x.measure] ?? 'inch'}`,
       mediaType: x.mediaType,
+      mediaDestination: x.mediaDestination === null || x.mediaDestination === undefined ? null
+        : typeof x.mediaDestination === 'number' ? enumValueName('MediaDestination', x.mediaDestination) ?? `MediaDestination ${x.mediaDestination}` : x.mediaDestination,
       duplexBinding: x.duplexMode === null ? null : enumValueName('DuplexPageMode', x.duplexMode),
     },
     fonts: p.fonts.map((name) => ({ id: name.trim(), name: name.trim() })),

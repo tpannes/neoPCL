@@ -119,8 +119,10 @@ export class Job {
       // custom sizes share one code: they are compared by their dimensions (XL20 p. 54)
       const sameFormat = open && open.pageSize === p.pageSize
         && (!p.size || !open.size || (Math.abs(p.size.width - open.size.width) < 1 && Math.abs(p.size.length - open.size.length) < 1));
-      // a PCL XL back side with another media source or type starts a new sheet (XL20 pp. 53-54)
-      const sameMedia = !open || !p.xl || !open.xl || (p.xl.mediaSource === open.xl.mediaSource && (p.xl.mediaType ?? '') === (open.xl.mediaType ?? ''));
+      // a PCL XL back side with another media source or type starts a new sheet (XL20 pp. 53-54);
+      // the same goes for another output bin, and a sheet does not continue into the next session
+      const sameMedia = !open || !p.xl || !open.xl || (p.xl.mediaSource === open.xl.mediaSource && (p.xl.mediaType ?? '') === (open.xl.mediaType ?? '')
+        && (p.xl.mediaDestination ?? 0) === (open.xl.mediaDestination ?? 0) && p.xl.sessionStart === open.xl.sessionStart);
       if (dup && open && open.back === null && open.duplex === dup && sameFormat && sameMedia && p.side !== 1) {
         open.back = p.number;
         open = null;

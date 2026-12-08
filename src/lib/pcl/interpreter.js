@@ -297,7 +297,9 @@ export class Interpreter {
     // a form feed keeps the horizontal position (IG 5-5, 5-7); line termination modes 2 and 3
     // have already moved it to the left margin
     if (reason !== 'ff' && reason !== 'lf') s.x = s.leftMargin;
-    s.y = s.topMargin + 0.75 * s.vmi;
+    // text that runs off the page with perforation skip off goes on at the top of the next
+    // page: the top margin is ignored (IG 7-22)
+    s.y = (reason === 'lf' && !s.perforationSkip ? 0 : s.topMargin) + 0.75 * s.vmi;
     s.side = 0;
     if (!skipped) this.hooks.onPageStart?.({ start: nextStart, resume });
   }
@@ -518,7 +520,8 @@ export class Interpreter {
     if (this.raster && !RASTER_MODE_KEYS.has(key)) this.#endRasterImplicit(t.offset);
     const v = t.value;
     const iv = Math.trunc(v);
-    if (CONDITIONAL_EJECT.has(key) && this.marked && !(key === '&lH' && iv === 0) && this.depth === 0) {
+    // only a value the command accepts ejects the page: ignored values change nothing (IG 7-4)
+    if (CONDITIONAL_EJECT.has(key) && this.marked && !(key === '&lH' && iv === 0) && this.depth === 0 && this.#formatAccepted(key, iv)) {
       this.#eject(t.offset, t.offset, 'format');
     }
     switch (key) {
@@ -540,9 +543,9 @@ export class Interpreter {
       case '&fI': if (v > 0) s.customSize = { width: v * (U / 720), length: s.customSize?.length ?? s.physH }; break;
       case '&fJ': if (v > 0) s.customSize = { width: s.customSize?.width ?? s.physW, length: v * (U / 720) }; break;
       case '&lP':
-        if (iv > 0) {
-          const len = iv * s.vmi;
-          const match = [2, 3, 26, 1, 6, 27, 25].find((c) => Math.abs((createState({ pageSize: c }).physH) - len) < U / 4);
+        if (iv >= 0) {
+          // 0 selects the operator setting: the job's default paper (IG 7-3)
+          const match = iv === 0 ? this.defaults.pageSize ?? 26 : this.#pageLengthSize(iv);
           if (match) {
             s.overlay = null;
             s.pageSize = match;
@@ -559,7 +562,11 @@ export class Interpreter {
           homeCursor(s);
         }
         break;
-      case '&lH': if (iv === 0 && this.marked) this.#eject(t.offset + t.length, t.offset + t.length, 'paper'); else s.paperSource = iv; break;
+      // 0 prints the current page without changing the source (IG 7-8)
+      case '&lH':
+        if (iv !== 0) s.paperSource = iv;
+        else if (this.marked) this.#eject(t.offset + t.length, t.offset + t.length, 'paper');
+        break;
       case '&aP': {
         // only multiples of 90° are defined (IG 7-12); other values are ignored
         const dir = ((iv % 360) + 360) % 360;
@@ -572,10 +579,17 @@ export class Interpreter {
       case '&lE':
         if (iv >= 0) {
           s.topMargin = iv * s.vmi;
-          s.textLength = Math.max(1, Math.floor((s.logH - s.topMargin - U / 2) / s.vmi));
+          s.textLength = defaultTextLength(s);
         }
         break;
-      case '&lF': if (iv > 0) s.textLength = iv; break;
+      case '&lF':
+        // 0 defaults the text length; a length beyond the logical page is ignored, as is any
+        // value while the line spacing is 0 (IG 7-21)
+        if (s.vmi > 0 && iv >= 0) {
+          if (iv === 0) s.textLength = defaultTextLength(s);
+          else if (iv * s.vmi <= s.logH - s.topMargin + 1e-6) s.textLength = iv;
+        }
+        break;
       case '&lL': s.perforationSkip = iv === 1; break;
       case '&aL': s.leftMargin = Math.max(0, Math.min(s.logW, iv * s.hmi)); if (s.x < s.leftMargin) s.x = s.leftMargin; break;
       case '&aM': s.rightMargin = Math.max(0, Math.min(s.logW, (iv + 1) * s.hmi)); break;
@@ -741,6 +755,30 @@ export class Interpreter {
       default:
         break; // known command without effect on the page image (status, configuration, …)
     }
+  }
+
+  /**
+   * True if a page format command takes its value, so that it ejects a marked page: unknown page
+   * sizes, orientations and page lengths are ignored (IG 7-3, 7-4, 7-10).
+   * @param {string} key Command key.
+   * @param {number} iv Value.
+   * @returns {boolean} Accepted.
+   */
+  #formatAccepted(key, iv) {
+    if (key === '&lA') return this.#knownPageSize(Math.abs(iv));
+    if (key === '&lO') return iv >= 0 && iv <= 3;
+    if (key === '&lP') return iv === 0 || (iv > 0 && this.#pageLengthSize(iv) !== null);
+    return true;
+  }
+
+  /**
+   * Page size whose length is a number of lines at the current line spacing (IG 7-3).
+   * @param {number} lines Lines.
+   * @returns {number|null} Page size code, or null if no common size has that length.
+   */
+  #pageLengthSize(lines) {
+    const len = lines * this.s.vmi;
+    return [2, 3, 26, 1, 6, 27, 25].find((c) => Math.abs((createState({ pageSize: c }).physH) - len) < U / 4) ?? null;
   }
 
   /**
@@ -1875,4 +1913,16 @@ function round2(v) {
  */
 function symbolSetValue(raw, term) {
   return Math.trunc(Number(raw) || 0) * 32 + (term.charCodeAt(0) - 64);
+}
+
+/**
+ * Default text length in lines: the logical page less the top margin and 1/2 inch, or less the
+ * top margin alone when that is negative (IG 7-21).
+ * @param {object} s State.
+ * @returns {number} Lines.
+ */
+function defaultTextLength(s) {
+  if (!(s.vmi > 0)) return s.textLength;
+  const lines = Math.floor((s.logH - s.topMargin - U / 2) / s.vmi);
+  return Math.max(1, lines >= 0 ? lines : Math.floor((s.logH - s.topMargin) / s.vmi));
 }

@@ -19,11 +19,23 @@ import { macroIdAt } from '../pcl/command-detail.js';
 export function hitTest(marks, x, y) {
   for (let i = marks.length - 1; i >= 0; i--) {
     const b = markBounds(marks[i]);
-    if (x >= b[0] && x < b[2] && y >= b[1] && y < b[3] && insideImage(marks[i], x, y)) {
+    if (x >= b[0] && x < b[2] && y >= b[1] && y < b[3] && insideImage(marks[i], x, y) && insideClip(marks[i], x, y)) {
       return { commandRow: marks[i].row, macroCallRow: marks[i].callRow >= 0 ? marks[i].callRow : null, bounds: b };
     }
   }
   return null;
+}
+
+/**
+ * True unless the mark has a path clip region (PCL XL) that leaves the point out, e.g. a hole
+ * cut by an exterior clip.
+ * @param {object} m Mark.
+ * @param {number} x Device x.
+ * @param {number} y Device y.
+ * @returns {boolean} Result.
+ */
+function insideClip(m, x, y) {
+  return typeof m.region?.contains !== 'function' || m.region.contains(x + 0.5, y + 0.5);
 }
 
 /**

@@ -386,7 +386,16 @@ export class XlInterpreter {
         const r = gs.clip.rect;
         const parts = gs.clip.parts ?? [];
         const cut = (p) => (p.polys ?? []).map((poly) => clipToRect(poly, r)).filter((pts) => pts.length >= 6);
-        const inner = parts.filter((p) => !p.exterior).flatMap(cut);
+        const interiors = parts.filter((p) => !p.exterior).map(cut);
+        // several interior clips intersect: convex single polygons are cut to one another, so the
+        // path is the overlap and not the union of the clips
+        let inner = interiors.flat();
+        if (interiors.length > 1 && interiors.every((polys) => polys.length === 1 && convex(polys[0]))) {
+          let common = interiors[0][0];
+          for (const [poly] of interiors.slice(1)) common = common.length ? clipToConvex(common, poly) : common;
+          inner = common.length >= 6 ? [common] : [];
+          if (!inner.length) inner = [[r[0], r[1], r[0], r[1], r[0], r[1]]];
+        }
         const outer = inner.length ? inner : [[r[0], r[1], r[2], r[1], r[2], r[3], r[0], r[3]]];
         const sign = Math.sign(signedArea(outer[0])) || 1;
         const holes = parts.filter((p) => p.exterior).flatMap(cut).map((pts) => (Math.sign(signedArea(pts)) === sign ? reversed(pts) : pts));
@@ -728,7 +737,13 @@ export class XlInterpreter {
       if (!jpeg) this.report('jpegDecode', 'A JPEG image block could not be decoded', e?.offset ?? im.at);
     }
     const r = decodeBlock(im.f, a, data, im.px, im.st, jpeg);
+    const at = e?.dataOffset ?? e?.offset ?? im.at;
+    const start = num(a.StartLine, 0);
+    // blocks follow each other from line 0 (XL20 ReadImage); the rows are still placed where they say
+    if (start !== r.expectedStart) this.report('xlAttribute', `IllegalAttributeValue: StartLine ${start}, expected ${r.expectedStart}`, e?.offset ?? im.at);
     if (r.unsupported) this.report('xlAttribute', `IllegalAttributeValue: CompressMode ${num(a.CompressMode, 0)}`, e?.offset ?? im.at);
+    // the rows that were complete are kept (FR-061)
+    else if (!r.complete && !(num(a.CompressMode, 0) === 2 && !jpeg)) this.report('truncated', `MissingData: image block has ${r.rows} complete row(s) of ${num(a.BlockHeight, 0)}`, at);
   }
 
   /**
@@ -1343,6 +1358,64 @@ function reversed(pts) {
   const out = [];
   for (let i = pts.length - 2; i >= 0; i -= 2) out.push(pts[i], pts[i + 1]);
   return out;
+}
+
+/**
+ * True if a polygon is convex (all turns in one direction; collinear points allowed).
+ * @param {ArrayLike<number>} pts Polygon, flat [x, y, …].
+ * @returns {boolean} Convex.
+ */
+function convex(pts) {
+  const n = pts.length / 2;
+  let sign = 0;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const k = (i + 2) % n;
+    const cross = (pts[2 * j] - pts[2 * i]) * (pts[2 * k + 1] - pts[2 * j + 1]) - (pts[2 * j + 1] - pts[2 * i + 1]) * (pts[2 * k] - pts[2 * j]);
+    if (Math.abs(cross) < 1e-9) continue;
+    if (sign && Math.sign(cross) !== sign) return false;
+    sign = Math.sign(cross);
+  }
+  return true;
+}
+
+/**
+ * Cuts a polygon to a convex polygon (Sutherland-Hodgman against each of its edges).
+ * @param {ArrayLike<number>} poly Polygon, flat [x, y, …].
+ * @param {ArrayLike<number>} clipPoly Convex polygon, flat [x, y, …], either direction.
+ * @returns {number[]} The part of the polygon inside the convex polygon (empty if none).
+ */
+function clipToConvex(poly, clipPoly) {
+  let pts = Array.from(poly);
+  const m = clipPoly.length / 2;
+  const dir = Math.sign(signedArea(clipPoly)) || 1;
+  for (let e = 0; e < m && pts.length; e++) {
+    const cx = clipPoly[2 * e];
+    const cy = clipPoly[2 * e + 1];
+    const ex = clipPoly[2 * ((e + 1) % m)] - cx;
+    const ey = clipPoly[2 * ((e + 1) % m) + 1] - cy;
+    if (!ex && !ey) continue;
+    // positive: on the inner side of the edge
+    const side = (x, y) => dir * (ex * (y - cy) - ey * (x - cx));
+    const out = [];
+    const n = pts.length / 2;
+    for (let i = 0; i < n; i++) {
+      const ax = pts[2 * i];
+      const ay = pts[2 * i + 1];
+      const j = (i + 1) % n;
+      const bx = pts[2 * j];
+      const by = pts[2 * j + 1];
+      const da = side(ax, ay);
+      const db = side(bx, by);
+      if (da >= 0) out.push(ax, ay);
+      if ((da >= 0) !== (db >= 0)) {
+        const t = da / (da - db);
+        out.push(ax + (bx - ax) * t, ay + (by - ay) * t);
+      }
+    }
+    pts = out;
+  }
+  return pts;
 }
 
 /**

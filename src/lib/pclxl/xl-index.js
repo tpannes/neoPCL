@@ -70,7 +70,7 @@ const BOX_PATH = new Set(['RectanglePath', 'RoundRectanglePath', 'EllipsePath', 
 function indexGs() {
   return {
     space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false, hasPath: false,
-    path: null, pathKnown: true, clip: null, holes: [], ctm: [1, 0, 0, 1, 0, 0], cur: null, penWidth: 1,
+    path: null, pathKnown: true, pathRect: false, image: null, clip: null, holes: [], ctm: [1, 0, 0, 1, 0, 0], cur: null, penWidth: 1,
   };
 }
 
@@ -171,12 +171,31 @@ export function clippedOut(name, a, g) {
     const b = boxOf(a.BoundingBox);
     if (b && g.ctm) box = toDefault(g.ctm, b);
   } else if (name === 'PaintPath' && g.pathKnown) box = g.path;
+  else if (name === 'ReadImage') box = g.image ?? null;
   if (!box) return false;
   const scale = g.ctm ? Math.max(Math.hypot(g.ctm[0], g.ctm[1]), Math.hypot(g.ctm[2], g.ctm[3])) : 1;
   const pad = (g.nullPen ? 0 : g.penWidth * scale * 5) + 1;
   if (c && (box[2] + pad < c[0] || box[0] - pad > c[2] || box[3] + pad < c[1] || box[1] - pad > c[3])) return true;
   // a figure inside a rectangle cut out of the clip region leaves no mark either
   return (g.holes ?? []).some((h) => box[0] - pad >= h[0] && box[2] + pad <= h[2] && box[1] - pad >= h[1] && box[3] + pad <= h[3]);
+}
+
+/**
+ * Box of an image in default coordinates (XL20 §7.5): its top left corner is at the cursor and it
+ * is scaled to DestinationSize (user units, the source size if omitted), or fills DestinationBox.
+ * @param {Record<string, *>} a BeginImage attributes.
+ * @param {number[]|null|undefined} cur Cursor in default coordinates (undefined: not known).
+ * @param {number[]|null} m Transformation from user units (null: not known).
+ * @returns {number[]|null} Box, or null if not known.
+ */
+function imageBox(a, cur, m) {
+  if (!m) return null;
+  if (Array.isArray(a.DestinationBox) && a.DestinationBox.length === 4) return toDefault(m, boxOf(a.DestinationBox) ?? a.DestinationBox);
+  const size = Array.isArray(a.DestinationSize) ? a.DestinationSize : [num(a.SourceWidth, 0), num(a.SourceHeight, 0)];
+  if (!cur) return null;
+  const far = [cur[0] + m[0] * size[0] + m[2] * size[1], cur[1] + m[1] * size[0] + m[3] * size[1]];
+  const corners = [cur, far, [cur[0] + m[0] * size[0], cur[1] + m[1] * size[0]], [cur[0] + m[2] * size[1], cur[1] + m[3] * size[1]]];
+  return boxOfPoints(corners);
 }
 
 /**
@@ -230,11 +249,20 @@ function trackGeometry(name, a, g) {
       }
       break;
     }
-    case 'SetClipReplace': g.clip = interior && path ? path : null; g.holes = []; break;
+    case 'SetClipReplace':
+      g.clip = interior && path ? path : null;
+      // the outside of a single upright rectangle path is a hole in the page (XL20 §5.7)
+      g.holes = !interior && g.pathRect && path ? [path] : [];
+      break;
     case 'SetClipIntersect':
       if (interior && path) g.clip = g.clip ? combine(g.clip, path, false) : path;
+      else if (!interior && g.pathRect && path) {
+        if (g.clip) g.clip = cutBox(g.clip, path);
+        g.holes = [...(g.holes ?? []), path];
+      }
       break;
     case 'SetDefaultGS': Object.assign(g, { clip: null, holes: [], penWidth: 1 }); break;
+    case 'BeginImage': g.image = imageBox(a, g.cur, m); break;
     default: break;
   }
   // the box a path operator adds, in default coordinates (undefined: not known)
@@ -260,6 +288,10 @@ function trackGeometry(name, a, g) {
     if (b) add = toDefault(m, b);
   } else if (name === 'SetPathToClip' && g.clip) add = g.clip;
   g.cur = cur;
+  // the path is exactly one upright rectangle (its box is its area)
+  const upright = m && ((m[1] === 0 && m[2] === 0) || (m[0] === 0 && m[3] === 0));
+  if (PATH_ADD.has(name)) g.pathRect = name === 'RectanglePath' && !g.hasPath && !!upright && !!add;
+  else if (PATH_CLEAR.has(name)) g.pathRect = false;
   if (PATH_ADD.has(name)) {
     if (!add || !g.pathKnown) g.pathKnown = false;
     else g.path = g.hasPath && g.path ? combine(g.path, add, true) : add;
@@ -334,6 +366,7 @@ export class XlIndexer {
     this.lastSource = null; // MediaSource of the last BeginPage that had one (XL20 p. 48)
     this.lastDuplexMode = undefined; // DuplexPageMode in effect: undefined not set, null simplex, else the binding
     this.lastMediaType = null; // MediaType in effect ('' = plain paper)
+    this.lastDestination = null; // MediaDestination in effect (XL20 p. 48)
     this.font = null;
     this.charFont = null;
     this.charCode = null;
@@ -478,6 +511,7 @@ export class XlIndexer {
         // media type, source and duplex settings of BeginPage last until the session ends (XL20 p. 48)
         this.lastMediaType = null;
         this.lastSource = null;
+        this.lastDestination = null;
         this.lastDuplexMode = undefined;
         // error reports to the host or on an error page (XL20 App. E, F): a viewer has no
         // printer to answer them (FR-081)
@@ -828,6 +862,8 @@ export class XlIndexer {
     const source = this.lastSource;
     const duplexMode = this.lastDuplexMode ?? null;
     if (a.MediaType !== undefined) this.lastMediaType = str(a.MediaType);
+    // the output bin is kept like the media source (XL20 p. 48)
+    if (a.MediaDestination !== undefined) this.lastDestination = typeof a.MediaDestination === 'number' ? a.MediaDestination : str(a.MediaDestination);
     const mediaType = this.lastMediaType;
     let { duplex, side } = duplexOf({ duplexMode: duplexMode ?? undefined, duplexSide: a.DuplexPageSide, orientation });
     // before any BeginPage of the session set simplex or duplex, the device default applies: the
@@ -848,7 +884,7 @@ export class XlIndexer {
         stream: this.streams.length - 1, littleEndian: this.stream?.littleEndian ?? true, protocolClass: this.stream?.protocolClass ?? 0,
         revision: this.stream?.revision ?? 0, binding: this.stream?.binding ?? 'binary-low', sessionStart: ses.start, measure: ses.measure,
         units: [...ses.units], dataOrg: ses.dataOrg, mediaName: media.name, custom: !!media.custom,
-        mediaSource: source, mediaType,
+        mediaSource: source, mediaType, mediaDestination: this.lastDestination ?? null,
         duplexMode, duplexSide: a.DuplexPageSide !== undefined ? num(a.DuplexPageSide, 0) : null,
       },
     };

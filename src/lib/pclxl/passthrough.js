@@ -92,6 +92,8 @@ export class Passthrough {
     this.page = p;
     const it = this.interp;
     it.page = p.number;
+    // the PCL XL page ejected the earlier page with its PCL marks: the new page is unmarked
+    it.marked = false;
     const d = { pageSize: p.pageSize ?? 2, orientation: p.orientation ?? 0, duplex: p.duplex ?? 0, copies: p.copies ?? 1 };
     // the paper source is the PCL XL page's until the PCL data selects one (`Esc&l#H`): PCL and
     // PCL XL number their sources differently
