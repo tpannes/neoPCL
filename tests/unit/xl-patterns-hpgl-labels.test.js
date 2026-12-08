@@ -61,9 +61,12 @@ async function row(j, x, y, width) {
 test('an XL raster pattern is tiled with its pixels from PatternOrigin and its average shows when zoomed out', async () => {
   await inspect(checkerJob(null), async (j) => {
     assert.equal(await row(j, 500, 520, 40), `${'#'.repeat(10)}${'.'.repeat(10)}`.repeat(2));
-    // at 75 dpi one output pixel covers 8 device dots of either color
-    const far = (await j.renderPage(1, { dpi: 75, region: { x: 64, y: 66, width: 1, height: 1 } })).pixels;
+    // at 50 dpi one output pixel (12 dots) is larger than a pattern pixel (10 dots): the average
+    // shows; at 75 dpi (8 dots) the pattern pixels stay
+    const far = (await j.renderPage(1, { dpi: 50, region: { x: 43, y: 43, width: 1, height: 1 } })).pixels;
     assert.equal(far[0], 128);
+    const near = (await j.renderPage(1, { dpi: 75, region: { x: 64, y: 66, width: 1, height: 1 } })).pixels;
+    assert.equal(near[0], 255);
     assert.deepEqual(j.diagnostics(), []);
   });
   await inspect(checkerJob([10, 0]), async (j) => {

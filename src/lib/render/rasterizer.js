@@ -69,6 +69,15 @@ export function rop3(code, s, t, d) {
 }
 
 /**
+ * True if a ROP3 result depends on the texture (the paint operand).
+ * @param {number} code ROP3 code.
+ * @returns {boolean} Uses T.
+ */
+export function usesTexture(code) {
+  return ((code >> 4) & 0x0f) !== (code & 0x0f);
+}
+
+/**
  * True if a ROP3 result does not depend on the destination.
  * @param {number} code ROP3 code.
  * @returns {boolean} Independent of D.
@@ -380,8 +389,10 @@ function patternTexels(ctx, p) {
   const t = p.texels;
   if (!t || !p.ref || !p.axes) return null;
   const per = 1 / ctx.scale;
-  if (per > PATTERN_DOTS) return null;
-  const m = Math.max(1, Math.ceil(per)); // samples each way, one per device dot
+  // pattern pixels smaller than an output pixel blend into their average; larger ones are drawn
+  // at any zoom, sampled at most four times each way
+  if (per > PATTERN_DOTS && !(p.dots >= per)) return null;
+  const m = Math.min(4, Math.max(1, Math.ceil(per))); // samples each way
   const step = per / m;
   const [rx, ry] = p.ref;
   const [ax, ay, bx, by] = p.axes;
@@ -678,7 +689,7 @@ function rowRange(m, v0, fy, h, ctx, band) {
  * @param {number[]} c Color.
  * @returns {boolean} White.
  */
-function isWhite(c) {
+export function isWhite(c) {
   return c[0] === 255 && c[1] === 255 && c[2] === 255;
 }
 
@@ -734,7 +745,7 @@ function drawRaster(m, deposit, ctx, band) {
  * @param {number} v Row.
  * @returns {number[]} RGB.
  */
-function pixelOf(m, u, v) {
+export function pixelOf(m, u, v) {
   if (m.kind === 'bits') {
     const bit = (m.data[v * m.stride + (u >> 3)] >> (7 - (u & 7))) & 1;
     const pal = m.palette ?? [[255, 255, 255], [0, 0, 0]];

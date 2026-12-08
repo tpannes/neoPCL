@@ -28,7 +28,7 @@ import { chooseFont } from '../fonts/selection.js';
 import { typefaceInfo } from '../fonts/typefaces.js';
 import { unicodeTable } from '../fonts/symbol-sets.js';
 import { substituteFile, substituteFont, substituteLabel, isBold, isItalic } from '../fonts/substitutes.js';
-import { decodeCid, componentsToRGB, paletteColor } from '../color/color.js';
+import { decodeCid, componentsToRGB, pixelToRGB, paletteColor } from '../color/color.js';
 import { shadingPercent, crossHatch, decodeUserPattern, density } from '../color/patterns.js';
 import { decodeRow, decodeAdaptive, adaptiveRows } from '../raster/decoders.js';
 import { decodeCrd, crdAtResolution, crdStripRows, crdPlaneBytes } from '../raster/crd.js';
@@ -353,9 +353,11 @@ export class Interpreter {
     const s = this.s;
     const k = this.k;
     const x = s.logX + lx;
-    // registration offsets move the image right and down on the physical page (IG 6-6)
-    const rx = (s.registration?.[0] ?? 0) * k;
-    const ry = (s.registration?.[1] ?? 0) * k;
+    // registration offsets move the image right and down on the physical page (IG 6-6); on the
+    // back of a sheet they move it left with long-edge binding and up with short-edge binding
+    // (TRM 4-7, 4-8)
+    const rx = (s.registration?.[0] ?? 0) * k * (this.backSide && s.duplex === 1 ? -1 : 1);
+    const ry = (s.registration?.[1] ?? 0) * k * (this.backSide && s.duplex === 2 ? -1 : 1);
     switch (s.orientation & 3) {
       case 1: return [ly * k + rx, (s.physH - x) * k + ry];
       case 2: return [(s.physW - x) * k + rx, (s.physH - ly) * k + ry];
@@ -585,7 +587,8 @@ export class Interpreter {
         break;
       }
       case '&lE':
-        if (iv >= 0) {
+        // a top margin beyond the logical page length is ignored (IG 7-21)
+        if (iv >= 0 && iv * s.vmi <= s.logH + 1e-6) {
           s.topMargin = iv * s.vmi;
           s.textLength = defaultTextLength(s);
         }
@@ -680,6 +683,7 @@ export class Interpreter {
           if (s.crd) s.crd = crdAtResolution(s.crd, v);
         }
         break;
+      // an explicit 0 is kept apart from a size never set: raster data then prints nothing (IG 13-8)
       case '*rS': s.rasterSrcW = Math.max(0, iv); break;
       case '*rT': s.rasterSrcH = Math.max(0, iv); break;
       case '*rF': s.rasterPresentation = iv === 3 ? 3 : 0; break;
@@ -738,15 +742,26 @@ export class Interpreter {
         break;
       case '&pI': s.paletteCtlId = iv; break;
       case '&pS':
+        // the active palette stays in the store; an unknown ID or the active one is ignored
+        // (Color TRM 3-7)
+        if (iv < 0 || iv > 32767 || iv === s.paletteId || !s.savedPalettes[iv]) break;
         s.savedPalettes[s.paletteId] = s.palette;
-        if (s.savedPalettes[iv]) s.palette = s.savedPalettes[iv];
-        else resetPalette(s, 1);
+        s.palette = s.savedPalettes[iv];
+        delete s.savedPalettes[iv];
         s.paletteId = iv;
         break;
       case '&pC':
-        if (iv === 0) s.savedPalettes = {};
-        else if (iv === 1) delete s.savedPalettes[s.paletteCtlId];
-        else if (iv === 2) s.savedPalettes[s.paletteCtlId] = structuredClone(s.palette);
+        // Palette Control (Color TRM 3-9): 0 deletes the store and the active palette, 1 the
+        // stack, 2 the palette of the control ID, 6 copies the active palette to the control ID
+        if (iv === 0) {
+          s.savedPalettes = {};
+          resetPalette(s, 1);
+          s.paletteId = 0;
+        } else if (iv === 1) s.paletteStack = [];
+        else if (iv === 2) {
+          if (s.paletteCtlId === s.paletteId) resetPalette(s, 1);
+          else delete s.savedPalettes[s.paletteCtlId];
+        } else if (iv === 6 && s.paletteCtlId !== s.paletteId) s.savedPalettes[s.paletteCtlId] = structuredClone(s.palette);
         break;
       // ---- HP-GL/2 and the picture frame (TRM 18)
       case '%B': this.hpgl.enter(iv); break;
@@ -808,11 +823,12 @@ export class Interpreter {
    */
   #moveX(t, d) {
     const s = this.s;
-    this.#endUnderline(t.offset);
+    const x0 = s.x;
     s.x = t.signed ? s.x + d : d;
     if (s.x < 0) s.x = 0;
     if (s.x > s.logW) s.x = s.logW;
-    this.#beginUnderline();
+    // a move to the right while underlining is underlined (TRM 8-29)
+    if (s.underline && s.x > x0) this.#underlineSpan(this.#currentFont(t.offset), x0, s.x, t.offset);
   }
 
   /**
@@ -823,10 +839,8 @@ export class Interpreter {
    */
   #moveY(t, d) {
     const s = this.s;
-    this.#endUnderline(t.offset);
     s.y = t.signed ? s.y + d : s.topMargin + d;
     this.#clampY();
-    this.#beginUnderline();
   }
 
   /**
@@ -1127,11 +1141,22 @@ export class Interpreter {
     this.#fontHmi(font, at);
     const q = this.#quarterTurns();
     const paint = this.indexing ? null : this.#paint(s.patternType, s.patternId, offset);
-    const runStartX = s.x;
+    let runStartX = s.x;
     for (let i = 0; i < length; i++) {
       const c = bytes[start + i];
       if (!transparent && !font.printable(c)) continue;
       const dx = font.advanceU(c, at);
+      // end-of-line wrap (TRM 24-12): a character that would pass the right margin goes to the
+      // next line (CR + LF first)
+      if (s.wrap && !advances && s.x > s.leftMargin) {
+        const w = advances ? advances[i] : dx === null || font.fixed ? s.hmi : dx;
+        if (s.x + w > s.rightMargin + 1e-6) {
+          this.#underlineSpan(font, runStartX, s.x, offset);
+          s.x = s.leftMargin;
+          this.#lineFeed(offset);
+          runStartX = s.x;
+        }
+      }
       let adv;
       if (dx === null) {
         if (this.indexing && c !== 0x20 && font.loaded) {
@@ -1158,10 +1183,24 @@ export class Interpreter {
       s.x += adv;
       this.lastAdvance = adv;
     }
-    if (s.underline && !advances && !this.indexing && s.x > runStartX) {
-      const pos = font.underlinePosition ?? 5 * (U / 300);
-      this.#rectMark(runStartX, s.y + pos, s.x - runStartX, font.underlineThickness, this.#paint(s.patternType, s.patternId, offset));
-    }
+    if (!advances) this.#underlineSpan(font, runStartX, s.x, offset);
+  }
+
+  /**
+   * Underlines a stretch of the current line when underlining is on (TRM 8-29): printed text
+   * and positive horizontal cursor moves are underlined.
+   * @param {object|null} font Current font (gives the underline position and thickness).
+   * @param {number} x0 Start in U.
+   * @param {number} x1 End in U.
+   * @param {number} offset Offset.
+   * @returns {void}
+   */
+  #underlineSpan(font, x0, x1, offset) {
+    const s = this.s;
+    if (!s.underline || this.indexing || this.textOnly || x1 <= x0) return;
+    const pos = font?.underlinePosition ?? 5 * (U / 300);
+    const thick = font?.underlineThickness ?? 3 * (U / 300);
+    this.#rectMark(x0, s.y + pos, x1 - x0, thick, this.#paint(s.patternType, s.patternId, offset));
   }
 
   /**
@@ -1197,8 +1236,8 @@ export class Interpreter {
    * @param {object} font Label font (a text font with `textInfo`).
    * @param {number} code Character code.
    * @param {number[]} box Device box of the character cell.
-   * @param {number} x Device x of the character origin.
-   * @param {number} y Device y of the character origin (baseline).
+   * @param {number} x Position of the character origin along the label's baseline (device dots).
+   * @param {number} y Position of the baseline across it (device dots).
    * @param {number} adv Advance in device dots.
    * @param {number} h Height in device dots.
    * @returns {void}
@@ -1263,12 +1302,6 @@ export class Interpreter {
       if (w) s.hmi = w;
     }
   }
-
-  /** Underline bookkeeping for cursor moves (drawn per text run instead). */
-  #endUnderline() {}
-
-  /** Underline bookkeeping for cursor moves (drawn per text run instead). */
-  #beginUnderline() {}
 
   // ---------------------------------------------------------------- rectangles and patterns
 
@@ -1485,7 +1518,7 @@ export class Interpreter {
     const s = this.s;
     const p = s.palette;
     const dot = U / s.rasterRes;
-    let width = s.rasterSrcW;
+    let width = s.rasterSrcW ?? 0;
     const maxW = Math.max(0, Math.floor((s.logW - s.rasterLeft) / dot));
     if (!width || width > maxW) width = maxW;
     let planes = 1;
@@ -1513,7 +1546,7 @@ export class Interpreter {
     }
     const rowBytes = encodingRowBytes(p.encoding, width, bits);
     this.raster = {
-      x: s.rasterLeft, y: s.y, dot, width, rows: 0, maxRows: s.rasterSrcH || Infinity,
+      x: s.rasterLeft, y: s.y, dot, width, rows: 0, maxRows: this.#rasterRowLimit(1),
       planes, bits, kind, rowBytes, plane: 0, method: s.rasterCompression,
       seeds: Array.from({ length: planes }, () => new Uint8Array(rowBytes)),
       data: [], palette: p.colors.map((c) => c.slice()), encoding: p.encoding, pal: p,
@@ -1534,6 +1567,18 @@ export class Interpreter {
   }
 
   /**
+   * Rows a raster image may take: the source height, none if the source width or height was set
+   * to 0 (the printer ignores the raster data, IG 13-8), unlimited if no height was set.
+   * @param {number} strip Rows per source row.
+   * @returns {number} Row limit.
+   */
+  #rasterRowLimit(strip) {
+    const s = this.s;
+    if (s.rasterSrcW === 0 || s.rasterSrcH === 0) return 0;
+    return s.rasterSrcH ? s.rasterSrcH * strip : Infinity;
+  }
+
+  /**
    * Opens a raster image for a CRD format 2 configuration: RGB rows at the highest resolution,
    * one seed row per plane slot of a strip (raster/crd.js).
    * @param {boolean} scaled Raster scaling requested.
@@ -1547,7 +1592,7 @@ export class Interpreter {
     const strip = c.maxV / c.minV;
     this.raster = {
       x: s.rasterLeft, y: s.y, dot: U / c.maxV, dotX: U / c.maxH, width: (width * c.maxH) / c.minH, rows: 0,
-      maxRows: s.rasterSrcH ? s.rasterSrcH * strip : Infinity, strip, crd: c, srcWidth: width,
+      maxRows: this.#rasterRowLimit(strip), strip, crd: c, srcWidth: width,
       planes: c.slots.length, bits: 1, kind: 'rgb', plane: 0, method: s.rasterCompression,
       seeds: c.slots.map((sl) => new Uint8Array(crdPlaneBytes(c, sl.comp, width))),
       data: [], palette: s.palette.colors.map((x) => x.slice()), encoding: 3, pal: s.palette,
@@ -1761,7 +1806,7 @@ export class Interpreter {
         const sd = seeds[0];
         for (let x = 0; x < w; x++) {
           const v = [sd[x * 3], sd[x * 3 + 1], sd[x * 3 + 2]];
-          const c = componentsToRGB(r.pal, v);
+          const c = pixelToRGB(r.pal, v);
           out[x * 3] = c[0];
           out[x * 3 + 1] = c[1];
           out[x * 3 + 2] = c[2];
@@ -1773,7 +1818,7 @@ export class Interpreter {
             const sd = seeds[p] ?? seeds[0];
             v[p] = r.bits === 8 ? sd[x] : (sd[x >> 3] & (0x80 >> (x & 7)) ? (1 << r.bits) - 1 : 0);
           }
-          const c = componentsToRGB(r.pal, v);
+          const c = pixelToRGB(r.pal, v);
           out.set(c, x * 3);
         }
       }

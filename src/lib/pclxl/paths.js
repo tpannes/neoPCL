@@ -25,6 +25,7 @@ import { bezierPoints, strokePolyline, dashPolyline } from '../hpgl/geometry.js'
  */
 export function moveTo(gs, x, y) {
   gs.cur = apply(gs.ctm, x, y);
+  gs.noCursor = false;
   gs.path.push({ pts: [gs.cur[0], gs.cur[1]], closed: false });
 }
 
@@ -37,6 +38,7 @@ export function moveTo(gs, x, y) {
  */
 export function moveToDevice(gs, dx, dy) {
   gs.cur = [dx, dy];
+  gs.noCursor = false;
   gs.path.push({ pts: [dx, dy], closed: false });
 }
 

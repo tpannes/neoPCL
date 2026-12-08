@@ -72,8 +72,16 @@ export function decodeCid(d) {
       black[i] = int16(12 + i * 2);
     }
   }
+  // CIE L*a*b* data ranges (Color TRM 2-16, 2-18): pixel values 0 … 2^bits − 1 are scaled
+  // linearly onto them; the long form gives minimum and maximum as IEEE floats
+  let labRange = [[0, 100], [-100, 100], [-100, 100]];
+  if (space === 3 && d.length >= 30) {
+    const dv = new DataView(d.buffer, d.byteOffset, d.byteLength);
+    labRange = [0, 1, 2].map((i) => [dv.getFloat32(6 + i * 8, false), dv.getFloat32(10 + i * 8, false)]);
+  }
   const indexed = encoding === 0 || encoding === 1;
   const palette = {
+    labRange,
     mode: 0,
     space: ['RGB', 'CMY', 'RGB', 'Lab', 'YCC'][space],
     spaceCode: space,
@@ -112,6 +120,27 @@ export function componentsToRGB(p, v) {
     out[i] = clamp(scaled);
   }
   return out;
+}
+
+/**
+ * Converts the components of a raster pixel to sRGB: CIE L*a*b* pixel values are scaled from
+ * 0 … 2^bits − 1 onto the palette's data ranges first (Color TRM 2-16, 2-18); other spaces use
+ * their white and black references (componentsToRGB).
+ * @param {object} p Palette.
+ * @param {number[]} v Pixel components.
+ * @returns {number[]} [r, g, b] 0–255.
+ */
+export function pixelToRGB(p, v) {
+  if (p.space !== 'Lab') return componentsToRGB(p, v);
+  const range = p.labRange ?? [[0, 100], [-100, 100], [-100, 100]];
+  const c = [0, 1, 2].map((i) => {
+    const max = (1 << (p.bitsPerPrimary?.[i] || 8)) - 1;
+    const [lo, hi] = range[i];
+    // data outside the short form ranges is clipped to them (Color TRM 2-18)
+    const short = i === 0 ? [0, 100] : [-100, 100];
+    return Math.max(short[0], Math.min(short[1], lo + (v[i] / max) * (hi - lo)));
+  });
+  return labToRGB(c[0], c[1], c[2]);
 }
 
 /**

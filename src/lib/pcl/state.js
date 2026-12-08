@@ -167,7 +167,7 @@ export function createState(defaults = {}) {
     // raster graphics (IG 13)
     rasterRes: 75,
     rasterPresentation: 0,
-    rasterSrcW: 0, rasterSrcH: 0,
+    rasterSrcW: null, rasterSrcH: null, // null: not set (the logical page width, no row limit)
     crd: null, // Configure Raster Data format 2 (IG 15), see raster/crd.js
     rasterCompression: 0,
     rasterDestW: 0, rasterDestH: 0, rasterScaling: false,

@@ -165,5 +165,7 @@ export function pushState(gs) {
   const path = gs.path.map((p) => ({ pts: p.pts.slice(), closed: p.closed }));
   // a path copied from the clip stays recognizable in the pushed state
   const pathClip = gs.pathClip?.path === gs.path ? { ...gs.pathClip, path } : null;
-  return { ...gs, cursor: gs.cursor.slice(), path, pathClip };
+  // so do the characters TextPath put into it (page text once the path is painted)
+  const pathChars = gs.pathChars?.path === gs.path ? { path, chars: gs.pathChars.chars } : null;
+  return { ...gs, cursor: gs.cursor.slice(), path, pathClip, pathChars };
 }

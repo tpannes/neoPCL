@@ -25,6 +25,7 @@ import {
 } from './paths.js';
 import { imageFormat, newPixels, decodeBlock, averageColor, pixelColors, blockProblems, coverageProblem } from './images.js';
 import { ClipRegion } from '../render/clip-region.js';
+import { usesTexture } from '../render/rasterizer.js';
 import { U } from '../pcl/state.js';
 import { parseFontHeader, parseChar, XlTrueType, residentFont } from './fonts.js';
 import { charKey, marksPage, patternVersion } from './xl-index.js';
@@ -78,6 +79,8 @@ export class XlInterpreter {
     this.dpi = o.deviceDpi;
     /** @type {object[]} Display list. */
     this.marks = [];
+    /** Pixels of images the clip hides entirely, for the inspector preview (by BeginImage row). */
+    this.hidden = [];
     /** @type {object[]} Printed characters (text search; filled by the text operators). */
     this.chars = [];
     /** @type {object[]} Fonts of the printed characters (text info, index = `f` of a char). */
@@ -330,6 +333,8 @@ export class XlInterpreter {
         break;
       }
       case 'SetCursorRel': {
+        // NewPath leaves no cursor to move from (App. K CurrentCursorUndefined, reported by the index)
+        if (gs.noCursor && !gs.cur) break;
         const p = a.Point ?? [0, 0];
         const base = gs.cur ?? apply(gs.ctm, 0, 0);
         const v = applyVector(gs.ctm, p[0], p[1]);
@@ -409,6 +414,7 @@ export class XlInterpreter {
       case 'NewPath':
         gs.path = [];
         gs.cur = null;
+        gs.noCursor = true;
         break;
       case 'CloseSubPath':
         closeSubpath(gs);
@@ -418,10 +424,12 @@ export class XlInterpreter {
         break;
       case 'LinePath':
       case 'LineRelPath':
+        if (gs.noCursor && !gs.cur) break; // CurrentCursorUndefined (App. K)
         if (a.EndPoint) lineTo(gs, a.EndPoint[0], a.EndPoint[1], name === 'LineRelPath');
         break;
       case 'BezierPath':
       case 'BezierRelPath':
+        if (gs.noCursor && !gs.cur) break; // CurrentCursorUndefined (App. K)
         if (a.EndPoint && a.ControlPoint1 && a.ControlPoint2) {
           curveTo(gs, [...a.ControlPoint1, ...a.ControlPoint2, ...a.EndPoint], name === 'BezierRelPath');
         }
@@ -515,6 +523,10 @@ export class XlInterpreter {
         this.report('xlAttribute', `RasterPatternUndefined: pattern ${id} is not defined`, e.offset);
         return { kind: 'color', color: [0, 0, 0] };
       }
+      // a JPEG block that could not be decoded leaves the pattern white there (as for images)
+      if (pat.blocks.some((b) => b.jpeg === null && num(byName(b.attrs, 0xb4).CompressMode, 0) === 2)) {
+        this.report('jpegDecode', `A JPEG block of raster pattern ${id} could not be decoded`, e.offset);
+      }
       return { kind: 'pattern', pattern: id, color: patternColor(pat), texture: patternTexture(pat, a, gs.ctm) };
     }
     const raw = (name) => e.attrs.find((x) => byName([x], 0)[name] !== undefined);
@@ -581,11 +593,12 @@ export class XlInterpreter {
    * The rasterizer paint for a texture color with the current ROP and transparency modes.
    * @param {number[]} color Texture color (a pattern's average color).
    * @param {object|null} [texture] Dot image of a raster pattern (patternTexture).
+   * @param {number|null} [rop] ROP3 in place of the current one (strokes).
    * @returns {object} Paint.
    */
-  #paintOf(color, texture = null) {
+  #paintOf(color, texture = null, rop = null) {
     const gs = this.gs;
-    const p = { color: color.slice(), density: 1, image: null, rop: gs.rop, st: gs.sourceTx === 1, pt: gs.patternTx === 1 };
+    const p = { color: color.slice(), density: 1, image: null, rop: rop ?? gs.rop, st: gs.sourceTx === 1, pt: gs.patternTx === 1 };
     if (texture) Object.assign(p, { texels: texture, ref: texture.ref, axes: texture.axes, dots: texture.dots });
     return p;
   }
@@ -598,9 +611,10 @@ export class XlInterpreter {
    *   pattern is tiled with its dot image).
    * @param {number} minW Thinnest feature in device dots.
    * @param {object|null} [within] A clip region the mark is also cut to (a copied clip).
+   * @param {number|null} [rop] ROP3 in place of the current one (strokes).
    * @returns {void}
    */
-  #pathMark(polys, rule, src, minW, within = null) {
+  #pathMark(polys, rule, src, minW, within = null, rop = null) {
     if (!polys.length) return;
     const color = Array.isArray(src) ? src : src.color;
     const texture = Array.isArray(src) ? null : src.texture ?? null;
@@ -627,7 +641,7 @@ export class XlInterpreter {
     }
     const bounds = intersectBox([x0, y0, x1, y1], clip, region);
     if (!bounds) return;
-    this.marks.push({ t: 'path', polys: out, rule, paint: this.#paintOf(color, texture), minW, clip, region, bounds, row: this.row, callRow: this.callRow });
+    this.marks.push({ t: 'path', polys: out, rule, paint: this.#paintOf(color, texture, rop), minW, clip, region, bounds, row: this.row, callRow: this.callRow });
   }
 
   /**
@@ -651,7 +665,9 @@ export class XlInterpreter {
     } else if (gs.brush.kind !== 'null') this.#pathMark(fillPolygons(gs.path), gs.fillMode === 1 ? 'evenodd' : 'nonzero', gs.brush, 1);
     if (gs.pen.kind !== 'null') {
       const { polys, minW } = strokePolygons(gs);
-      this.#pathMark(polys, 'nonzero', gs.pen, minW);
+      // strokes take only ROP 0, 160, 170, 240, 250 and 255; any other is drawn as 240 (XL20 p. 125)
+      const rop = [0, 160, 170, 240, 250, 255].includes(gs.rop) ? gs.rop : 240;
+      this.#pathMark(polys, 'nonzero', gs.pen, minW, null, rop);
     }
   }
 
@@ -780,7 +796,10 @@ export class XlInterpreter {
     const missing = coverageProblem(im.f, im.st, 'image');
     if (missing) this.report(missing.code, missing.message, e?.offset ?? im.at);
     const f = im.f;
-    const paint = this.#paintOf(this.gs.brush.kind === 'null' ? [0, 0, 0] : this.gs.brush.color);
+    const brush = this.gs.brush;
+    // with a null brush a ROP using the paint leaves the image without effect (XL20 p. 125)
+    if (brush.kind === 'null' && usesTexture(this.gs.rop)) return;
+    const paint = brush.kind === 'null' ? this.#paintOf([0, 0, 0]) : this.#paintOf(brush.color, brush.texture ?? null);
     this.#placePixels(im.matrix, { width: f.width, height: f.height, kind: f.kind, stride: f.stride, data: im.px, palette: f.outPalette }, paint, im.row);
   }
 
@@ -801,7 +820,10 @@ export class XlInterpreter {
     const pts = [[0, 0], [pix.width, 0], [pix.width, pix.height], [0, pix.height]].map(([u, v]) => apply(matrix, u, v));
     const box = [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))];
     const bounds = intersectBox(box, clip, region);
-    if (!bounds) return;
+    if (!bounds) {
+      this.hidden.push({ ...pix, row });
+      return;
+    }
     const eps = 1e-9;
     let q = -1;
     let fx = 0;

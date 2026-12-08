@@ -49,6 +49,9 @@ export function marksPage(name, nullPen, nullBrush, hasPath = true) {
   return true;
 }
 
+/** Operators that start at the current cursor (App. K CurrentCursorUndefined after NewPath). */
+const CURSOR_OPS = new Set(['SetCursorRel', 'LinePath', 'LineRelPath', 'BezierPath', 'BezierRelPath']);
+
 /** Operators that add to the current path. */
 const PATH_ADD = new Set(['LinePath', 'LineRelPath', 'BezierPath', 'BezierRelPath', 'ArcPath', 'ChordPath', 'PiePath', 'EllipsePath',
   'RectanglePath', 'RoundRectanglePath', 'SetPathToClip', 'TextPath']);
@@ -70,8 +73,8 @@ const BOX_PATH = new Set(['RectanglePath', 'RoundRectanglePath', 'EllipsePath', 
  */
 function indexGs() {
   return {
-    space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false, hasPath: false,
-    path: null, pathKnown: true, pathRect: false, copy: null, image: null, clip: null, holes: [], ctm: [1, 0, 0, 1, 0, 0], cur: null, penWidth: 1,
+    space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false, hasPath: false, noCursor: false, rop: 252,
+    path: null, pathKnown: true, pathRect: false, copy: null, image: null, clip: null, exact: true, holes: [], ctm: [1, 0, 0, 1, 0, 0], cur: null, penWidth: 1,
   };
 }
 
@@ -246,6 +249,7 @@ function clipWithCopy(g, copy, interior, replace) {
     // the copy itself, or its intersection with the clip region
     g.clip = replace || !g.clip ? copy.clip : copy.clip ? combine(g.clip, copy.clip, false) : g.clip;
     g.holes = replace ? [...copy.holes] : [...(g.holes ?? []), ...copy.holes];
+    g.exact = replace ? copy.exact : g.exact && copy.exact;
     return;
   }
   if (!replace && same) {
@@ -254,9 +258,18 @@ function clipWithCopy(g, copy, interior, replace) {
     g.holes = [];
     return;
   }
-  // the outside of the copy: the outside of its box, or the holes when it has no box
+  // the outside of the copy: the outside of its box (only when the box is the region: a
+  // triangle's box would hide the corners outside the triangle), or the holes when it has no box
   let clip = null;
   let holes = [];
+  if (!copy.exact) {
+    if (replace) {
+      g.clip = null;
+      g.holes = [];
+    }
+    g.exact = false;
+    return;
+  }
   if (copy.clip && !copy.holes.length) holes = [copy.clip];
   else if (!copy.clip && copy.holes.length) clip = copy.holes.reduce((a, b) => combine(a, b, true));
   if (replace) {
@@ -303,13 +316,14 @@ function trackGeometry(name, a, g) {
     // a scale from UnitsPerMeasure depends on the session units: not followed
     case 'SetPageScale': g.ctm = m && a.PageScale ? multiply([a.PageScale[0], 0, 0, a.PageScale[1], 0, 0], m) : null; break;
     case 'SetPenWidth': g.penWidth = Math.abs(num(a.PenWidth, 1)); break;
-    case 'SetClipToPage': g.clip = null; g.holes = []; break;
+    case 'SetClipToPage': g.clip = null; g.holes = []; g.exact = true; break;
     case 'SetClipRectangle': {
       // the interior of the rectangle is intersected with the clip region (XL20 §5.7)
       const box = boxOf(a.BoundingBox);
       if (interior && box && m) {
         const d = toDefault(m, box);
         g.clip = g.clip ? combine(g.clip, d, false) : d;
+        g.exact = g.exact && ((m[1] === 0 && m[2] === 0) || (m[0] === 0 && m[3] === 0));
       } else if (!interior && box && m && ((m[1] === 0 && m[2] === 0) || (m[0] === 0 && m[3] === 0))) {
         // the exterior of an upright rectangle removes the part of the clip box it covers, when
         // what is left is a box again, and is a hole in the clip region (a rotated rectangle is
@@ -327,13 +341,17 @@ function trackGeometry(name, a, g) {
         g.clip = interior && path ? path : null;
         // the outside of a single upright rectangle path is a hole in the page (XL20 §5.7)
         g.holes = !interior && g.pathRect && path ? [path] : [];
-      } else if (interior && path) g.clip = g.clip ? combine(g.clip, path, false) : path;
-      else if (!interior && g.pathRect && path) {
+        // the clip box is the region itself only for an upright rectangle (or the whole page)
+        g.exact = !!g.pathRect || (!interior && !path);
+      } else if (interior && path) {
+        g.clip = g.clip ? combine(g.clip, path, false) : path;
+        g.exact = g.exact && !!g.pathRect;
+      } else if (!interior && g.pathRect && path) {
         if (g.clip) g.clip = cutBox(g.clip, path);
         g.holes = [...(g.holes ?? []), path];
-      }
+      } else if (!interior) g.exact = false;
       break;
-    case 'SetDefaultGS': Object.assign(g, { clip: null, holes: [], penWidth: 1 }); break;
+    case 'SetDefaultGS': Object.assign(g, { clip: null, holes: [], exact: true, penWidth: 1 }); break;
     case 'BeginImage': g.image = imageBox(a, g.cur, m); break;
     default: break;
   }
@@ -361,7 +379,7 @@ function trackGeometry(name, a, g) {
   } else if (name === 'SetPathToClip' && g.clip) add = g.clip;
   g.cur = cur;
   // the path is a copy of the clip region (SetPathToClip) until the path changes
-  if (name === 'SetPathToClip') g.copy = { clip: g.clip, holes: g.holes ?? [] };
+  if (name === 'SetPathToClip') g.copy = { clip: g.clip, holes: g.holes ?? [], exact: g.exact };
   else if (PATH_ADD.has(name) || PATH_CLEAR.has(name)) g.copy = null;
   // the path is exactly one upright rectangle (its box is its area)
   const upright = m && ((m[1] === 0 && m[2] === 0) || (m[0] === 0 && m[3] === 0));
@@ -610,6 +628,7 @@ export class XlIndexer {
     for (const id of check.unknown) this.#report('unknownXlTag', `IllegalAttribute: unknown attribute ${id} for ${op.name}`, e.offset, { key: `attr${id}`, commandRow: row });
     for (const name of check.illegal) this.#report('xlAttribute', `IllegalAttribute: ${name} is not an attribute of ${op.name}`, e.offset, { key: `ill${op.name}${name}`, commandRow: row });
     for (const name of check.missing) this.#report('xlAttribute', `MissingAttribute: ${op.name} needs ${name}`, e.offset, { key: `miss${op.name}${name}`, commandRow: row });
+    for (const name of check.badType) this.#report('xlAttribute', `IllegalAttributeDataType: ${XL_ERRORS.IllegalAttributeDataType.toLowerCase()}: ${name} of ${op.name}`, e.offset, { key: `type${op.name}${name}`, commandRow: row });
     if (op.ignored && !this.reported.has(op.name)) {
       this.reported.add(op.name);
       this.#report('xlFeatureIgnored', `${op.name} is recorded but has no effect on the view`, e.offset, { key: op.name, commandRow: row });
@@ -621,7 +640,15 @@ export class XlIndexer {
     // consecutive PassThrough blocks are one PCL 5 stream (XL30 §2.2); any other operator ends it
     if (op.name !== 'PassThrough') this.pass?.close();
     const g = this.gs.at(-1);
-    if (this.page && !this.page.marked && marksPage(op.name, g.nullPen, g.nullBrush, g.hasPath) && !clippedOut(op.name, a, g)) {
+    // NewPath leaves no current cursor until a new subpath starts (XL20 p. 83, App. K)
+    if (CURSOR_OPS.has(op.name) && g.noCursor) {
+      this.#report('xlSequence', `CurrentCursorUndefined: ${op.name} after NewPath has no current cursor; the operator is ignored`, at, { key: `nocur${at}`, commandRow: row });
+    }
+    if (op.name === 'NewPath') g.noCursor = true;
+    else if (op.name === 'SetCursor' || (PATH_ADD.has(op.name) && !(CURSOR_OPS.has(op.name) && g.noCursor))) g.noCursor = false;
+    // an image painted with a null brush and a ROP using the paint has no effect (XL20 p. 125)
+    const noEffect = op.name === 'ReadImage' && g.nullBrush && ((g.rop >> 4) & 0x0f) !== (g.rop & 0x0f);
+    if (this.page && !this.page.marked && !noEffect && marksPage(op.name, g.nullPen, g.nullBrush, g.hasPath) && !clippedOut(op.name, a, g)) {
       // the interpreter ends whole-job passthrough at the same operator
       this.page.marked = true;
       this.page.markAt = at;
@@ -754,7 +781,10 @@ export class XlIndexer {
         break;
       case 'SetDefaultGS':
         // the default graphics state (XL20 §5.4): RGB color space, black pen and brush
-        Object.assign(this.gs.at(-1), { space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false });
+        Object.assign(this.gs.at(-1), { space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false, rop: 252 });
+        break;
+      case 'SetROP':
+        this.gs.at(-1).rop = num(a.ROP3, 252);
         break;
       case 'SetPenSource':
         this.gs.at(-1).nullPen = a.NullPen !== undefined;
@@ -768,7 +798,7 @@ export class XlIndexer {
           for (const t of this.tempPatterns.filter((x) => x.depth >= depth)) store.remove('xlpattern', t.key, at + 1);
           this.tempPatterns = this.tempPatterns.filter((x) => x.depth < depth);
           this.gs.pop();
-        }
+        } else this.#report('xlSequence', 'PopGS: the graphics state stack is empty (XL20 p. 79); the operator is ignored', at, { severity: 'warning', key: `popgs${at}`, commandRow: row });
         break;
       case 'SetColorSpace': {
         const g = this.gs.at(-1);

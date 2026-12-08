@@ -156,15 +156,35 @@ export function xlBeginRow(c, r) {
 }
 
 /**
+ * The bytes an embedded data row carries: they start after its data tag and length prefix (white
+ * space may come before the tag) and run for the declared length, or to the end of the row when
+ * the job ends early; a stream definition's row ends at the prefix, its data are rows of their own.
+ * @param {import('../pcl/command-index.js').CommandIndex} c Command index.
+ * @param {number} d Data row.
+ * @param {Uint8Array} head First bytes of the row.
+ * @returns {{offset: number, length: number, declared: number, row: number}} Data block.
+ */
+export function dataRange(c, d, head) {
+  let i = 0;
+  while (i < head.length && head[i] !== 0xfa && head[i] !== 0xfb) i++;
+  const prefix = i < head.length ? i + (head[i] === 0xfa ? 5 : 2) : c.size[d] - c.value[d];
+  const declared = c.value[d];
+  const rest = c.size[d] - prefix;
+  const length = rest <= 0 ? declared : Math.min(declared, rest);
+  return { offset: c.offset[d] + prefix, length, declared, row: d };
+}
+
+/**
  * Detail of a PCL XL row for the inspector.
  * @param {import('../pcl/command-index.js').CommandIndex} c Command index.
  * @param {number} r Row.
  * @param {Uint8Array} bytes Bytes of the row (up to 64 KB).
  * @param {boolean} littleEndian Byte order.
+ * @param {Uint8Array} [dataHead] First bytes of the data row after an operator row.
  * @returns {{fields: object[], dataBlock: {offset: number, length: number}|null, links: {label: string, row: number}[],
  *   spec: string|null}} Decoded attributes as fields, the data block, related rows and reference.
  */
-export function xlCommandDetail(c, r, bytes, littleEndian) {
+export function xlCommandDetail(c, r, bytes, littleEndian, dataHead = new Uint8Array(0)) {
   const kind = c.kind[r];
   const tag = c.registryId[r] - XL_ID_BASE;
   const op = OPERATORS.get(tag);
@@ -179,8 +199,7 @@ export function xlCommandDetail(c, r, bytes, littleEndian) {
     });
     if (r + 1 < c.length && c.kind[r + 1] === KIND.xldata) {
       const d = r + 1;
-      const head = c.size[d] - c.value[d];
-      dataBlock = { offset: c.offset[d] + head, length: c.value[d], row: d };
+      dataBlock = dataRange(c, d, dataHead);
       links.push({ row: d, label: 'Data block' });
     }
     // ReadImage/ReadRastPattern/ReadChar/ReadFontHeader/ReadStream ↔ the Begin operator
@@ -208,8 +227,7 @@ export function xlCommandDetail(c, r, bytes, littleEndian) {
       }
       if (c.kind[k] !== KIND.xldata) break;
     }
-    const head = c.size[r] - c.value[r];
-    dataBlock = { offset: c.offset[r] + head, length: c.value[r], row: r };
+    dataBlock = dataRange(c, r, bytes);
   } else if (kind === KIND.xlheader) {
     let s = '';
     for (const b of bytes) {

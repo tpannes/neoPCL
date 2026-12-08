@@ -153,6 +153,8 @@ export class PjlState {
     this.current = emptySettings();
     /** True once a language was entered. */
     this.entered = false;
+    /** @type {{offset: number, settings: object}[]} The environment at every ENTER LANGUAGE. */
+    this.entries = [];
     /** @type {PjlSettings} */
     this.settings = { ...this.#public(), jobName: null, language: null };
   }
@@ -186,10 +188,29 @@ export class PjlState {
     if (c.command === 'SET') applyVariables(this.current, environmentVariables(c));
     // the settings a language part prints with: the current environment at ENTER LANGUAGE (a
     // reset condition after the job, such as EOJ, does not change them)
-    if (c.command === 'ENTER') this.entered = true;
+    if (c.command === 'ENTER') {
+      this.entered = true;
+      this.entries.push({ offset: c.offset, settings: this.#public() });
+    }
     if (c.command === 'ENTER' || !this.entered) Object.assign(s, this.#public());
     return c;
   }
+}
+
+/**
+ * The PJL environment a language part at an offset prints with: the one at its ENTER LANGUAGE
+ * (the job's settings if no ENTER comes before it).
+ * @param {{settings: object, entries?: {offset: number, settings: object}[]}} pjl PJL state.
+ * @param {number} offset Byte offset in the part.
+ * @returns {object} Settings.
+ */
+export function pjlSettingsAt(pjl, offset) {
+  let at = null;
+  for (const e of pjl.entries ?? []) {
+    if (e.offset > offset) break;
+    at = e;
+  }
+  return at ? { ...pjl.settings, ...at.settings } : pjl.settings;
 }
 
 /**

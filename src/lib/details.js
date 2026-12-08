@@ -9,6 +9,7 @@ import { HEADER_FORMATS, symbolSetName } from './fonts/soft-font.js';
 import { typefaceInfo } from './fonts/typefaces.js';
 import { enumValueName } from './pclxl/registry.js';
 import { parseFontHeader } from './pclxl/fonts.js';
+import { pjlSettingsAt } from './pjl/pjl.js';
 
 const ORIENTATIONS = ['portrait', 'landscape', 'reverse portrait', 'reverse landscape'];
 const DUPLEX = ['simplex', 'duplex long edge', 'duplex short edge'];
@@ -187,7 +188,7 @@ export function pageFacts(job, p) {
     paperSource: p.paperSource ?? snap.paperSource,
     paperSourceName: SOURCES[p.paperSource ?? snap.paperSource] ?? `Tray ${p.paperSource ?? snap.paperSource}`,
     resolution: {
-      pjl: ix.pjl.settings.resolution,
+      pjl: pjlSettingsAt(ix.pjl, p.end - 1).resolution,
       unitsPerInch: Math.round(U / (p.unit ?? snap.unit)),
       raster: p.rasterRes ?? snap.rasterRes,
     },
@@ -231,7 +232,7 @@ function xlPageFacts(job, p) {
       ? { paperSource: pclSource, paperSourceName: SOURCES[pclSource] ?? `Tray ${pclSource}` }
       // eDefaultSource is the printer's default tray: the job's PJL MEDIASOURCE when it sets one
       : { paperSource: src, paperSourceName: (src === 0 && ix.pjl.settings.mediaSource) || (enumValueName('MediaSource', src) ?? `MediaSource ${src}`) }),
-    resolution: { pjl: ix.pjl.settings.resolution, unitsPerInch: null, raster: null },
+    resolution: { pjl: pjlSettingsAt(ix.pjl, p.end - 1).resolution, unitsPerInch: null, raster: null },
     xl: {
       protocol: `${x.protocolClass}.${x.revision}`,
       binding: x.binding,

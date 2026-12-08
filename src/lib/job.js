@@ -77,6 +77,8 @@ export class Job {
     this.decodeJpeg = info.decodeJpeg;
     /** @type {Map<number, Map<number, object|null>>} Decoded JPEG blocks per page (2 pages kept). */
     this.jpegCache = new Map();
+    /** JPEG pattern blocks being decoded (WeakMap: block → promise). */
+    this.jpegPending = new WeakMap();
     /** @type {Set<number>} PCL XL pages whose drawing diagnostics are in the log. */
     this.xlDrawn = new Set();
   }
@@ -186,6 +188,8 @@ export class Job {
     const size = page.size ?? pageSize(page.pageSize) ?? pageSize(2);
     const k = DEVICE_DPI / U;
     const result = { marks: interp.marks, width: Math.round(size.width * k), height: Math.round(size.length * k) };
+    // images the clip hides entirely still have a preview in the inspector
+    if (interp.hidden?.length) Object.defineProperty(result, 'hidden', { value: interp.hidden, enumerable: false });
     this.markCache.set(n, result);
     while (this.markCache.size > MARK_CACHE) this.markCache.delete(this.markCache.keys().next().value);
     return result;
@@ -222,6 +226,8 @@ export class Job {
       defaults: structuredClone(page.defaults), deviceDpi: DEVICE_DPI, fonts: { user: this.userFonts },
     });
     interp.page = n;
+    // registration offsets turn round on the back of a duplex sheet (TRM 4-7, 4-8)
+    interp.backSide = this.#backSides().has(n);
     let row = Math.max(0, ix.commands.rowAt(page.start));
     // HP-GL/2 data has no row of its own: it belongs to the block command that follows it
     const tk = new Tokenizer((t) => interp.token(t, t.kind === 'hpgldata' ? row : row++), { keepData: true });
@@ -229,6 +235,17 @@ export class Job {
     tk.finish(page.end);
     interp.finish(page.end);
     return interp;
+  }
+
+  /**
+   * The pages printed on the back of a duplex sheet (computed once the index is complete).
+   * @returns {Set<number>} Page numbers.
+   */
+  #backSides() {
+    if (!this.backPages || this.backPages.count !== this.ix.pages.length) {
+      this.backPages = { count: this.ix.pages.length, set: new Set(this.sheets().map((x) => x.back).filter((b) => b !== null)) };
+    }
+    return this.backPages.set;
   }
 
   /**
@@ -241,7 +258,11 @@ export class Job {
    */
   async #jpegBlocks(n, page, bytes) {
     const cached = this.jpegCache.get(n);
-    if (cached) return cached;
+    if (cached) {
+      // a call running at the same time may still be decoding the patterns
+      await this.#jpegPatterns();
+      return cached;
+    }
     const readImage = OP.get('ReadImage');
     const events = scanAll(bytes, page.start, { littleEndian: page.xl?.littleEndian ?? true });
     const out = new Map();
@@ -270,16 +291,24 @@ export class Job {
    * @returns {Promise<void>} Done.
    */
   async #jpegPatterns() {
+    // a block being decoded for another call is waited for, not decoded again
+    const pending = [];
     for (const { version } of this.ix.store.list('xlpattern')) {
       for (const b of version.value?.blocks ?? []) {
         if (b.jpeg !== undefined || !b.data || num(byName(b.attrs, 0xb4).CompressMode, 0) !== 2) continue;
-        try {
-          b.jpeg = this.decodeJpeg ? await this.decodeJpeg(b.data) : null;
-        } catch {
-          b.jpeg = null;
+        if (!this.jpegPending.has(b)) {
+          this.jpegPending.set(b, (async () => {
+            try {
+              b.jpeg = this.decodeJpeg ? await this.decodeJpeg(b.data) : null;
+            } catch {
+              b.jpeg = null;
+            }
+          })());
         }
+        pending.push(this.jpegPending.get(b));
       }
     }
+    await Promise.all(pending);
   }
 
   // ---------------------------------------------------------------- text and search (US5)
@@ -573,7 +602,7 @@ export class Job {
     }
     const to = Math.min(c.length, from + count);
     if (to <= from) return [];
-    // PCL XL operators are listed with their whole attribute list (up to 4 KB)
+    // PCL XL operators are listed with their whole attribute list (longer ones are read apart)
     const want = (r) => Math.min(c.size[r], c.kind[r] === KIND.xlop ? 4096 : 64);
     const spanStart = c.offset[from];
     const spanEnd = c.offset[to - 1] + want(to - 1);
@@ -585,6 +614,8 @@ export class Job {
       let bytes;
       if (span) bytes = span.subarray(c.offset[r] - spanStart, c.offset[r] - spanStart + len);
       else bytes = await this.source.read(c.offset[r], len);
+      // a longer attribute list (a long Comment) is read whole, up to 1 MB, to reach its operator
+      if (c.kind[r] === KIND.xlop && c.size[r] > len && c.size[r] <= 1024 * 1024) bytes = await this.source.read(c.offset[r], c.size[r]);
       out.push(isXlRow(c, r) ? xlCommandView(c, r, bytes, streamOrderAt(this.ix.xlStreams, c.offset[r])) : commandView(c, r, bytes));
     }
     return out;
@@ -688,14 +719,16 @@ export class Job {
     if (name === 'BeginRastPattern') {
       const pat = this.ix.store.list('xlpattern').find(({ version }) => version.value?.row === b)?.version.value;
       if (!pat) return null;
+      // JPEG blocks are decoded first, as for drawing the page
+      await this.#jpegPatterns();
       const { f, px } = patternPixels(pat);
       return { kind: 'pattern', ...rasterImage({ width: f.width, height: f.height, kind: f.kind, stride: f.stride, data: px, palette: f.outPalette }) };
     }
     if (name !== 'BeginImage') return null;
     const page = pageOfRow(this.ix, b);
     if (!page) return null;
-    const { marks } = await this.displayList(page);
-    const m = marks.find((x) => (x.t === 'raster' || x.t === 'image') && x.row === b);
+    const list = await this.displayList(page);
+    const m = list.marks.find((x) => (x.t === 'raster' || x.t === 'image') && x.row === b) ?? list.hidden?.find((x) => x.row === b);
     return m ? { kind: 'raster', ...rasterImage(m) } : null;
   }
 
@@ -791,7 +824,8 @@ export class Job {
     const le = streamOrderAt(this.ix.xlStreams, c.offset[row]);
     const bytes = await this.source.read(c.offset[row], Math.min(c.size[row], 65536));
     const view = xlCommandView(c, row, bytes, le);
-    const d = xlCommandDetail(c, row, bytes, le);
+    const next = row + 1 < c.length && c.kind[row + 1] === KIND.xldata ? await this.source.read(c.offset[row + 1], Math.min(c.size[row + 1], 16)) : undefined;
+    const d = xlCommandDetail(c, row, bytes, le, next);
     let drawsOn = 0;
     // only operators that can leave marks are looked for on the pages (a state operator would
     // make the search draw every page it could be on)

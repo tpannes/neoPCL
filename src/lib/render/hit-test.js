@@ -4,7 +4,7 @@
  * a macro body or stream definition (then on the first page that runs it).
  */
 
-import { markBounds } from './rasterizer.js';
+import { markBounds, pixelOf, isWhite } from './rasterizer.js';
 import { FLAG } from '../pcl/command-index.js';
 import { macroIdAt } from '../pcl/command-detail.js';
 
@@ -19,7 +19,7 @@ import { macroIdAt } from '../pcl/command-detail.js';
 export function hitTest(marks, x, y) {
   for (let i = marks.length - 1; i >= 0; i--) {
     const b = markBounds(marks[i]);
-    if (x >= b[0] && x < b[2] && y >= b[1] && y < b[3] && insideImage(marks[i], x, y) && insideClip(marks[i], x, y) && insidePath(marks[i], x, y)) {
+    if (x >= b[0] && x < b[2] && y >= b[1] && y < b[3] && insideImage(marks[i], x, y) && opaqueAt(marks[i], x, y) && insideClip(marks[i], x, y) && insidePath(marks[i], x, y)) {
       return { commandRow: marks[i].row, macroCallRow: marks[i].callRow >= 0 ? marks[i].callRow : null, bounds: b };
     }
   }
@@ -77,6 +77,39 @@ function segmentDistance(px, py, ax, ay, bx, by) {
   const len = dx * dx + dy * dy;
   const t = len ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len)) : 0;
   return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+/**
+ * False where a raster or image mark with source transparency has a white pixel: it leaves the
+ * page unchanged there (TRM 13-4), so the mark below is the one that shows.
+ * @param {object} m Mark.
+ * @param {number} x Device x.
+ * @param {number} y Device y.
+ * @returns {boolean} Result.
+ */
+function opaqueAt(m, x, y) {
+  if ((m.t !== 'raster' && m.t !== 'image') || !m.paint?.st || !m.data) return true;
+  const px = x + 0.5;
+  const py = y + 0.5;
+  let col;
+  let row;
+  if (m.t === 'image') {
+    if (!m.matrix) return true;
+    const [a, b, c, d, e, f] = m.matrix;
+    const det = a * d - b * c;
+    if (!det) return true;
+    col = Math.floor((d * (px - e) - c * (py - f)) / det);
+    row = Math.floor((a * (py - f) - b * (px - e)) / det);
+  } else {
+    // inverse of the quadrant mapping of raster marks (rasterizer `local`)
+    const dx = px - m.x;
+    const dy = py - m.y;
+    const [u, v] = [[dx, dy], [-dy, dx], [-dx, -dy], [dy, -dx]][m.q & 3];
+    col = Math.floor(u / m.fx);
+    row = Math.floor(v / m.fy);
+  }
+  if (col < 0 || row < 0 || col >= m.width || row >= m.height) return true;
+  return !isWhite(pixelOf(m, col, row));
 }
 
 /**

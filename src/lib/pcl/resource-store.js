@@ -68,7 +68,8 @@ export class ResourceStore {
       else hi = mid - 1;
     }
     const v = list[hi];
-    return v && at < v.removedAt ? v : null;
+    // a resource never removed is there at any offset, the end of the job (Infinity) included
+    return v && (at < v.removedAt || v.removedAt === Infinity) ? v : null;
   }
 
   /**

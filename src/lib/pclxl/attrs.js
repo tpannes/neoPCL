@@ -4,7 +4,17 @@
  * XL20 §2.5 and the attribute list of each operator).
  */
 
-import { ATTR, OPERATORS, attributeDef } from './registry.js';
+import { ATTR, OPERATORS, DATA_TYPES, attributeDef } from './registry.js';
+
+/**
+ * Shape of a data type name: scalar, array, xy or box (App. D).
+ * @param {string} name Data type name, e.g. sint16_xy.
+ * @returns {string} Shape.
+ */
+function shapeOf(name) {
+  const m = /_(array|xy|box)$/.exec(name);
+  return m ? m[1] : 'scalar';
+}
 
 /**
  * Maps an attribute list to an object by attribute name (the last value wins if repeated).
@@ -46,13 +56,15 @@ export function num(v, dflt = 0) {
  * Checks an operator's attribute list against the registry.
  * @param {number} tag Operator tag.
  * @param {import('./scanner.js').XlAttribute[]} attrs Attributes.
- * @returns {{unknown: number[], illegal: string[], missing: string[]}} Unknown attribute IDs,
- *   attributes the operator does not accept (App. K IllegalAttribute) and missing required ones
- *   (App. K MissingAttribute).
+ * @returns {{unknown: number[], illegal: string[], missing: string[], badType: string[]}} Unknown
+ *   attribute IDs, attributes the operator does not accept (App. K IllegalAttribute), missing
+ *   required ones (App. K MissingAttribute) and values whose shape (single value, array, xy pair
+ *   or box) the attribute does not take (App. K IllegalAttributeDataType; element types are not
+ *   checked, drivers vary them).
  */
 export function checkAttributes(tag, attrs) {
   const op = OPERATORS.get(tag);
-  const out = { unknown: [], illegal: [], missing: [] };
+  const out = { unknown: [], illegal: [], missing: [], badType: [] };
   const seen = new Set();
   for (const a of attrs) {
     const def = attributeDef(a.id, tag);
@@ -61,6 +73,8 @@ export function checkAttributes(tag, attrs) {
       continue;
     }
     seen.add(def.name);
+    const type = DATA_TYPES.get(a.type);
+    if (type && def.types?.length && !def.types.some((t) => shapeOf(t) === type.shape)) out.badType.push(def.name);
     if (op && !op.required.includes(def.name) && !op.optional.includes(def.name)) out.illegal.push(def.name);
   }
   if (op) for (const name of op.required) if (!seen.has(name)) out.missing.push(name);

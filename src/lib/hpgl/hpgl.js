@@ -11,8 +11,7 @@
  * outline fonts at any angle. Other instructions are reported and skipped (Principle I).
  *
  * Simplifications, each stated where it is made: fill patterns are drawn as their average color
- * like PCL patterns (rasterizer.js); the Stick font is replaced by a fixed-pitch substitute; a
- * vertical text path (DV 1–3) is drawn as a horizontal path.
+ * like PCL patterns (rasterizer.js); the Stick font is replaced by a fixed-pitch substitute.
  */
 
 import { HpglParser, decodePE } from './parser.js';
@@ -1171,7 +1170,8 @@ export class HpglContext {
     }
     if (gl.label.sb && (run || rise)) {
       // SB1: bitmap characters print only in orthogonal directions (TRM 23-67)
-      const q = Math.round(Math.atan2(rise, run) / (Math.PI / 2));
+      // the nearest perpendicular; a bisected angle rounds down (45° to 0°, TRM 23-31)
+      const q = Math.ceil(Math.atan2(rise, run) / (Math.PI / 2) - 0.5 - 1e-9);
       run = Math.round(Math.cos((q * Math.PI) / 2));
       rise = Math.round(Math.sin((q * Math.PI) / 2));
     }
@@ -1183,7 +1183,20 @@ export class HpglContext {
     const [cx, cy] = this.#device(-rise * 1000, run * 1000);
     const lu = Math.hypot(bx - ox, by - oy) || 1;
     const lv = Math.hypot(cx - ox, cy - oy) || 1;
-    return { ux: (bx - ox) / lu, uy: (by - oy) / lu, vx: (cx - ox) / lv, vy: (cy - oy) / lv };
+    // negative SI/SR sizes (and P1 right of or above P2 with SR) mirror labels right to left and
+    // top to bottom; bitmap fonts (SB1) are not mirrored (TRM 23-73 … 23-76)
+    let mu = 1;
+    let mv = 1;
+    const size = gl.label.size;
+    if (size && !gl.label.sb) {
+      mu = size.w < 0 ? -1 : 1;
+      mv = size.h < 0 ? -1 : 1;
+      if (size.rel) {
+        if (gl.p2[0] < gl.p1[0]) mu = -mu;
+        if (gl.p2[1] < gl.p1[1]) mv = -mv;
+      }
+    }
+    return { ux: (mu * (bx - ox)) / lu, uy: (mu * (by - oy)) / lu, vx: (mv * (cx - ox)) / lv, vy: (mv * (cy - oy)) / lv };
   }
 
   /**
@@ -1225,12 +1238,8 @@ export class HpglContext {
     // label origin (TRM 23-62): offsets of the whole label from the pen
     const lines = [[]];
     for (const c of text) {
-      if (L.td === 0 && (c === 0x0a || c === 0x0d)) {
-        if (c === 0x0a) lines.push([]);
-        else lines[lines.length - 1].cr = true;
-        continue;
-      }
-      lines[lines.length - 1].push(c);
+      if (L.td === 0 && c === 0x0a) lines.push([]);
+      else lines[lines.length - 1].push(c); // CR stays in its line: it returns there at once (TRM 23-5)
     }
     const advanceOf = (c) => {
       if (f.advance !== null) return f.advance;
@@ -1240,17 +1249,9 @@ export class HpglContext {
       return ((ttf.advance(g) || 0) / (ttf.unitsPerEm || 2048)) * f.emDots * f.xScale;
     };
     const extraX = (es[0] || 0) * (f.advance ?? f.emDots * 0.6);
-    const lineH = f.lineDots * (1 + (es[1] || 0));
-    // text path and line feeds (DV, TRM 23-46) as unit steps in label coordinates (u along the
-    // label direction, v up): characters stay upright, only their places change; a vertical
-    // path steps by character cell heights and feeds lines by cell widths
+    const { T, N, vertical, lineStep, step: pathStep } = this.#textPathSteps(f);
+    const stepOf = (c) => pathStep(advanceOf(c) + extraX);
     const path = L.dv & 3;
-    const vertical = path === 1 || path === 3;
-    const T = [[1, 0], [0, -1], [-1, 0], [0, 1]][path];
-    const N = L.dvLine ? [-T[1], T[0]] : [T[1], -T[0]];
-    const cellW = f.advance ?? f.emDots * 0.9;
-    const stepOf = (c) => (vertical ? f.lineDots * (1 + (es[0] || 0)) : advanceOf(c) + extraX);
-    const lineStep = vertical ? cellW * (1 + (es[1] || 0)) : lineH;
     const lo = L.lo;
     const base = lo > 10 ? lo - 10 : lo;
     const col = Math.floor((Math.max(1, Math.min(9, base)) - 1) / 3); // 0 left, 1 centre, 2 right
@@ -1265,9 +1266,17 @@ export class HpglContext {
       const placed = [];
       let su = 0;
       let sv = 0;
+      let len = 0;
+      let crLast = false;
       let alt = L.alt;
       for (const c of line) {
         if (L.td === 0 && c < 0x20) {
+          if (c === 0x0d) {
+            su = 0;
+            sv = 0;
+            crLast = true;
+            continue;
+          }
           if (c === 0x08) {
             const back = vertical ? stepOf(0x20) : advanceOf(0x20);
             su -= T[0] * back;
@@ -1276,6 +1285,7 @@ export class HpglContext {
           else if (c === 0x0f) alt = false;
           continue;
         }
+        crLast = false;
         const step = stepOf(c);
         if (path === 2) su -= step;
         placed.push({ c, u: su, v: sv, adv: advanceOf(c) + extraX });
@@ -1283,11 +1293,11 @@ export class HpglContext {
           su += T[0] * step;
           sv += T[1] * step;
         }
+        len = Math.max(len, Math.abs(su * T[0] + sv * T[1]));
       }
       // label origin (TRM 23-62): left, centre and right are the start, middle and end of the
       // line along its text path; bottom, middle and top move by the cap height on horizontal
       // paths (a vertical column starts with its first character at the pen)
-      const len = Math.abs(su * T[0] + sv * T[1]);
       const along = col === 0 ? 0 : col === 1 ? -len / 2 : -len;
       let du = T[0] * along;
       let dv = T[1] * along;
@@ -1304,6 +1314,12 @@ export class HpglContext {
       const fv = N[1] * lineStep * li;
       const ox = px + ax.ux * (du + fu) + ax.vx * (dv + fv);
       const oy = py + ax.uy * (du + fu) + ax.vy * (dv + fv);
+      // page text runs along the label's baseline: positions in its own frame, so a rotated
+      // label stays one line, and characters outside the window are not text of the page
+      const ulen = Math.hypot(ax.ux, ax.uy) || 1;
+      const bx = ax.ux / ulen;
+      const by = ax.uy / ulen;
+      const win = this.interp.textOnly ? this.#clip() : null;
       for (const q of placed) {
         const x = ox + ax.ux * q.u + ax.vx * q.v;
         const y = oy + ax.uy * q.u + ax.vy * q.v;
@@ -1314,13 +1330,15 @@ export class HpglContext {
           const ey = y + ax.uy * q.adv;
           const xs = [x, ex, x - ax.vx * f.capDots, ex - ax.vx * f.capDots];
           const ys = [y, ey, y - ax.vy * f.capDots, ey - ax.vy * f.capDots];
-          this.interp.noteLabelChar(f.font, q.c, [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], x, y, q.adv, f.capDots);
+          const box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+          if (box[2] <= win[0] || box[0] >= win[2] || box[3] <= win[1] || box[1] >= win[3]) continue;
+          this.interp.noteLabelChar(f.font, q.c, box, x * bx + y * by, y * bx - x * by, q.adv * ulen, f.capDots);
         }
       }
       L.alt = alt;
       penX = ox + ax.ux * su + ax.vx * sv;
       penY = oy + ax.uy * su + ax.vy * sv;
-      if (line.cr && li === lines.length - 1) {
+      if (crLast && li === lines.length - 1) {
         penX = px + ax.ux * fu + ax.vx * fv;
         penY = py + ax.uy * fu + ax.vy * fv;
       }
@@ -1333,6 +1351,28 @@ export class HpglContext {
     // the pen moves to the end of the label (next character position)
     const [dx, dy] = this.#deviceDeltaToPlu(penX - px, penY - py);
     gl.pen = [gl.pen[0] + dx, gl.pen[1] + dy];
+  }
+
+  /**
+   * Text path and line feed directions (DV, TRM 23-46) as unit steps in label coordinates (u
+   * along the label direction, v up): characters stay upright, only their places change; a
+   * vertical path steps by character cell heights and feeds lines by cell widths.
+   * @param {object} f Label font (from #labelFont).
+   * @returns {{T: number[], N: number[], vertical: boolean, lineStep: number, step: (adv: number) => number}}
+   *   Path direction, line feed direction, line feed distance and the step of a character with a
+   *   horizontal advance.
+   */
+  #textPathSteps(f) {
+    const L = this.gl.label;
+    const es = L.es;
+    const path = L.dv & 3;
+    const vertical = path === 1 || path === 3;
+    const T = [[1, 0], [0, -1], [-1, 0], [0, 1]][path];
+    const N = L.dvLine ? [-T[1], T[0]] : [T[1], -T[0]];
+    const cellW = f.advance ?? f.emDots * 0.9;
+    const lineStep = vertical ? cellW * (1 + (es[1] || 0)) : f.lineDots * (1 + (es[1] || 0));
+    const step = (adv) => (vertical ? f.lineDots * (1 + (es[0] || 0)) : adv);
+    return { T, N, vertical, lineStep, step };
   }
 
   /**
@@ -1388,19 +1428,22 @@ export class HpglContext {
     const gl = this.gl;
     const f = this.#labelFont();
     const ax = this.#labelAxes();
-    let du;
-    let dv;
+    // spaces move along the text path, lines against the line feed direction (DV, TRM 23-46)
+    const { T, N, lineStep, step } = this.#textPathSteps(f);
     if (a.length < 2) {
       // carriage return and line feed
       if (!gl.label.crPoint) gl.label.crPoint = gl.pen.slice();
       gl.pen = gl.label.crPoint.slice();
-      const [dx, dy] = this.#deviceDeltaToPlu(-ax.vx * f.lineDots, -ax.vy * f.lineDots);
+      const fu = N[0] * lineStep;
+      const fv = N[1] * lineStep;
+      const [dx, dy] = this.#deviceDeltaToPlu(ax.ux * fu + ax.vx * fv, ax.uy * fu + ax.vy * fv);
       gl.pen = [gl.pen[0] + dx, gl.pen[1] + dy];
       gl.label.crPoint = gl.pen.slice();
       return;
     }
-    du = a[0] * (f.advance ?? f.emDots * 0.6);
-    dv = a[1] * f.lineDots;
+    const sp = a[0] * step(f.advance ?? f.emDots * 0.6);
+    const du = T[0] * sp - N[0] * a[1] * lineStep;
+    const dv = T[1] * sp - N[1] * a[1] * lineStep;
     const [dx, dy] = this.#deviceDeltaToPlu(ax.ux * du + ax.vx * dv, ax.uy * du + ax.vy * dv);
     gl.pen = [gl.pen[0] + dx, gl.pen[1] + dy];
   }
