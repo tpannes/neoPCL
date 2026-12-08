@@ -119,12 +119,14 @@ export class Job {
       // custom sizes share one code: they are compared by their dimensions (XL20 p. 54)
       const sameFormat = open && open.pageSize === p.pageSize
         && (!p.size || !open.size || (Math.abs(p.size.width - open.size.width) < 1 && Math.abs(p.size.length - open.size.length) < 1));
-      if (dup && open && open.back === null && open.duplex === dup && sameFormat && p.side !== 1) {
+      // a PCL XL back side with another media source or type starts a new sheet (XL20 pp. 53-54)
+      const sameMedia = !open || !p.xl || !open.xl || (p.xl.mediaSource === open.xl.mediaSource && (p.xl.mediaType ?? '') === (open.xl.mediaType ?? ''));
+      if (dup && open && open.back === null && open.duplex === dup && sameFormat && sameMedia && p.side !== 1) {
         open.back = p.number;
         open = null;
         continue;
       }
-      const sheet = { number: out.length + 1, front: null, back: null, duplex: dup, pageSize: p.pageSize, size: p.size };
+      const sheet = { number: out.length + 1, front: null, back: null, duplex: dup, pageSize: p.pageSize, size: p.size, xl: p.xl };
       if (dup && p.side === 2) {
         sheet.back = p.number;
         open = null;
@@ -134,7 +136,7 @@ export class Job {
       }
       out.push(sheet);
     }
-    return out.map(({ pageSize: _ps, size: _sz, ...s }) => s);
+    return out.map(({ pageSize: _ps, size: _sz, xl: _xl, ...s }) => s);
   }
 
   /**

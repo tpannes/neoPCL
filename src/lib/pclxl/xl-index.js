@@ -9,7 +9,7 @@ import { KIND, FLAG } from '../pcl/command-index.js';
 import { OPERATORS, OP, XL_ERRORS, XL_ID_BASE, enumValueName } from './registry.js';
 import { byName, str, num, checkAttributes } from './attrs.js';
 import { mediaSize, customSize, duplexOf } from './media.js';
-import { pageSize } from '../pcl/state.js';
+import { pageSize, CUSTOM_PAGE_SIZES } from '../pcl/state.js';
 import { residentFont, parseFontHeader } from './fonts.js';
 import { substituteLabel } from '../fonts/substitutes.js';
 import { XlScanner } from './scanner.js';
@@ -70,7 +70,7 @@ const BOX_PATH = new Set(['RectanglePath', 'RoundRectanglePath', 'EllipsePath', 
 function indexGs() {
   return {
     space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false, hasPath: false,
-    path: null, pathKnown: true, clip: null, ctm: [1, 0, 0, 1, 0, 0], cur: null, penWidth: 1,
+    path: null, pathKnown: true, clip: null, holes: [], ctm: [1, 0, 0, 1, 0, 0], cur: null, penWidth: 1,
   };
 }
 
@@ -163,9 +163,9 @@ function cutBox(c, x) {
  */
 export function clippedOut(name, a, g) {
   const c = g.clip;
-  if (!c) return false;
+  if (!c && !g.holes?.length) return false;
   // a stream may set its own clip region
-  if (isEmpty(c)) return name !== 'ExecStream';
+  if (c && isEmpty(c)) return name !== 'ExecStream';
   let box = null;
   if (BOX_DRAW.has(name)) {
     const b = boxOf(a.BoundingBox);
@@ -174,7 +174,9 @@ export function clippedOut(name, a, g) {
   if (!box) return false;
   const scale = g.ctm ? Math.max(Math.hypot(g.ctm[0], g.ctm[1]), Math.hypot(g.ctm[2], g.ctm[3])) : 1;
   const pad = (g.nullPen ? 0 : g.penWidth * scale * 5) + 1;
-  return box[2] + pad < c[0] || box[0] - pad > c[2] || box[3] + pad < c[1] || box[1] - pad > c[3];
+  if (c && (box[2] + pad < c[0] || box[0] - pad > c[2] || box[3] + pad < c[1] || box[1] - pad > c[3])) return true;
+  // a figure inside a rectangle cut out of the clip region leaves no mark either
+  return (g.holes ?? []).some((h) => box[0] - pad >= h[0] && box[2] + pad <= h[2] && box[1] - pad >= h[1] && box[3] + pad <= h[3]);
 }
 
 /**
@@ -211,25 +213,28 @@ function trackGeometry(name, a, g) {
     // a scale from UnitsPerMeasure depends on the session units: not followed
     case 'SetPageScale': g.ctm = m && a.PageScale ? multiply([a.PageScale[0], 0, 0, a.PageScale[1], 0, 0], m) : null; break;
     case 'SetPenWidth': g.penWidth = Math.abs(num(a.PenWidth, 1)); break;
-    case 'SetClipToPage': g.clip = null; break;
+    case 'SetClipToPage': g.clip = null; g.holes = []; break;
     case 'SetClipRectangle': {
       // the interior of the rectangle is intersected with the clip region (XL20 §5.7)
       const box = boxOf(a.BoundingBox);
       if (interior && box && m) {
         const d = toDefault(m, box);
         g.clip = g.clip ? combine(g.clip, d, false) : d;
-      } else if (!interior && box && m && g.clip && ((m[1] === 0 && m[2] === 0) || (m[0] === 0 && m[3] === 0))) {
+      } else if (!interior && box && m && ((m[1] === 0 && m[2] === 0) || (m[0] === 0 && m[3] === 0))) {
         // the exterior of an upright rectangle removes the part of the clip box it covers, when
-        // what is left is a box again (a rotated rectangle is not followed)
-        g.clip = cutBox(g.clip, toDefault(m, box));
+        // what is left is a box again, and is a hole in the clip region (a rotated rectangle is
+        // not followed)
+        const d = toDefault(m, box);
+        if (g.clip) g.clip = cutBox(g.clip, d);
+        g.holes = [...(g.holes ?? []), d];
       }
       break;
     }
-    case 'SetClipReplace': g.clip = interior && path ? path : null; break;
+    case 'SetClipReplace': g.clip = interior && path ? path : null; g.holes = []; break;
     case 'SetClipIntersect':
       if (interior && path) g.clip = g.clip ? combine(g.clip, path, false) : path;
       break;
-    case 'SetDefaultGS': Object.assign(g, { clip: null, penWidth: 1 }); break;
+    case 'SetDefaultGS': Object.assign(g, { clip: null, holes: [], penWidth: 1 }); break;
     default: break;
   }
   // the box a path operator adds, in default coordinates (undefined: not known)
@@ -327,7 +332,7 @@ export class XlIndexer {
     this.lastMedia = null;
     this.lastOrientation = 0;
     this.lastSource = null; // MediaSource of the last BeginPage that had one (XL20 p. 48)
-    this.lastDuplexMode = null; // DuplexPageMode in effect: null simplex, else the binding
+    this.lastDuplexMode = undefined; // DuplexPageMode in effect: undefined not set, null simplex, else the binding
     this.lastMediaType = null; // MediaType in effect ('' = plain paper)
     this.font = null;
     this.charFont = null;
@@ -473,7 +478,7 @@ export class XlIndexer {
         // media type, source and duplex settings of BeginPage last until the session ends (XL20 p. 48)
         this.lastMediaType = null;
         this.lastSource = null;
-        this.lastDuplexMode = null;
+        this.lastDuplexMode = undefined;
         // error reports to the host or on an error page (XL20 App. E, F): a viewer has no
         // printer to answer them (FR-081)
         if (num(a.ErrorReport, 0) !== 0 && !this.reported.has('ErrorReport')) {
@@ -804,8 +809,9 @@ export class XlIndexer {
     if (!media && a.MediaSize !== undefined && num(a.MediaSize, -1) !== 96) {
       this.#report('xlAttribute', `IllegalAttributeValue: unknown MediaSize ${typeof a.MediaSize === 'number' ? a.MediaSize : str(a.MediaSize)}`, e.offset, { severity: 'warning' });
     }
+    // an omitted MediaSize keeps the last size; an unknown one selects the default size (XL20 p. 52)
     if (media) media = { ...media, custom: !!a.CustomMediaSize };
-    else media = this.lastMedia;
+    else if (a.MediaSize === undefined) media = this.lastMedia;
     if (!media) {
       const s = pageSize(d.pageSize ?? 26) ?? pageSize(26);
       media = { code: s.code, name: s.name, width: s.width, length: s.length };
@@ -820,10 +826,18 @@ export class XlIndexer {
     if (a.SimplexPageMode !== undefined) this.lastDuplexMode = null;
     else if (a.DuplexPageMode !== undefined) this.lastDuplexMode = num(a.DuplexPageMode, 0);
     const source = this.lastSource;
-    const duplexMode = this.lastDuplexMode;
-    const { duplex, side } = duplexOf({ duplexMode: duplexMode ?? undefined, duplexSide: a.DuplexPageSide, orientation });
+    const duplexMode = this.lastDuplexMode ?? null;
     if (a.MediaType !== undefined) this.lastMediaType = str(a.MediaType);
     const mediaType = this.lastMediaType;
+    let { duplex, side } = duplexOf({ duplexMode: duplexMode ?? undefined, duplexSide: a.DuplexPageSide, orientation });
+    // before any BeginPage of the session set simplex or duplex, the device default applies: the
+    // job's PJL DUPLEX and BINDING (physical edges) (XL20 pp. 48-49, PJL TRM 6-12, 6-14)
+    if (this.lastDuplexMode === undefined && d.duplex) duplex = d.duplex;
+    // transparencies are never printed in duplex (XL20 pp. 52-53)
+    if (mediaType?.trim().toLowerCase() === 'transparency') {
+      duplex = 0;
+      side = 0;
+    }
     const ses = this.session ?? { start: e.offset, measure: 0, units: [600, 600], dataOrg: null };
     this.gs = [indexGs()];
     this.page = {
@@ -871,8 +885,13 @@ export class XlIndexer {
     const pages = [...whole.ejects, this.pass.geometry()];
     const passBase = { pageSize: p.pageSize, orientation: p.orientation, size: p.size, duplex: p.duplex, side: p.side, copies: whole.copies, pclPaperSource: null };
     pages.forEach((g, i) => {
+      // paper the PCL 5 data selected replaces the medium of BeginPage in the page's details
+      const changed = g.pageSize !== p.pageSize || Math.abs(g.size.width - p.size.width) >= 1 || Math.abs(g.size.length - p.size.length) >= 1;
+      const xl = changed
+        ? { ...p.xl, mediaName: CUSTOM_PAGE_SIZES.includes(g.pageSize) ? 'Custom' : pageSize(g.pageSize)?.name ?? p.xl.mediaName, custom: CUSTOM_PAGE_SIZES.includes(g.pageSize) }
+        : p.xl;
       this.o.pageDone({
-        ...p, number: this.o.nextPageNumber(), pageSize: g.pageSize, orientation: g.orientation, size: g.size,
+        ...p, xl, number: this.o.nextPageNumber(), pageSize: g.pageSize, orientation: g.orientation, size: g.size,
         duplex: g.duplex, side: g.side, pclPaperSource: g.paperSource,
         // PageCopies of EndPage count unless the PCL data set its own number of copies
         copies: g.copies !== whole.copies ? g.copies : p.copies,

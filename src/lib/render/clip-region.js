@@ -11,8 +11,11 @@ const MAX_CACHE = 4096;
 
 /**
  * @typedef {object} ClipPart
- * @property {Float64Array[]|number[][]} polys Polygons in device dots.
- * @property {'nonzero'|'evenodd'} rule Fill rule.
+ * @property {Float64Array[]|number[][]} [polys] Polygons in device dots.
+ * @property {'nonzero'|'evenodd'} [rule] Fill rule.
+ * @property {{rect: number[], parts: ClipPart[]|null}} [clip] Instead of polygons: a whole clip
+ *   region (its rectangle and parts), for a path copied from the clip (SetPathToClip) and set
+ *   as a clip again.
  * @property {boolean} exterior Keep the outside instead of the inside.
  */
 
@@ -24,7 +27,9 @@ export class ClipRegion {
    * @param {ClipPart[]} parts Parts (all must contain a point for it to be inside).
    */
   constructor(parts) {
-    this.parts = parts.map((p) => ({ ...p, edges: edges(p.polys) }));
+    this.parts = parts.map((p) => (p.clip
+      ? { ...p, nested: p.clip.parts?.length ? new ClipRegion(p.clip.parts) : null }
+      : { ...p, edges: edges(p.polys) }));
     /** @type {Map<number, Float64Array>} */
     this.cache = new Map();
   }
@@ -40,7 +45,7 @@ export class ClipRegion {
     if (s) return s;
     let cur = null;
     for (const p of this.parts) {
-      let sp = partSpans(p, y);
+      let sp = p.clip ? nestedSpans(p, y) : partSpans(p, y);
       if (p.exterior) sp = complement(sp);
       cur = cur ? intersect(cur, sp) : sp;
       if (!cur.length) break;
@@ -59,6 +64,11 @@ export class ClipRegion {
     let b = [-Infinity, -Infinity, Infinity, Infinity];
     for (const p of this.parts) {
       if (p.exterior) continue;
+      if (p.clip) {
+        const r = p.clip.rect;
+        b = [Math.max(b[0], r[0]), Math.max(b[1], r[1]), Math.min(b[2], r[2]), Math.min(b[3], r[3])];
+        continue;
+      }
       let x0 = Infinity;
       let y0 = Infinity;
       let x1 = -Infinity;
@@ -140,6 +150,19 @@ function partSpans(p, y) {
     }
   }
   return out;
+}
+
+/**
+ * Spans of a part that is a whole clip region: its rectangle and its own parts.
+ * @param {{clip: {rect: number[]}, nested: ClipRegion|null}} p Part.
+ * @param {number} y Scan line.
+ * @returns {number[]} Pairs.
+ */
+function nestedSpans(p, y) {
+  const r = p.clip.rect;
+  if (y < r[1] || y >= r[3] || r[2] <= r[0]) return [];
+  const box = [r[0], r[2]];
+  return p.nested ? intersect(box, Array.from(p.nested.spansAt(y))) : box;
 }
 
 /**

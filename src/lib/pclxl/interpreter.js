@@ -361,7 +361,11 @@ export class XlInterpreter {
         const exterior = num(a.ClipRegion, 0) === 1;
         this.#checkClipMode(exterior, at);
         const copy = gs.pathClip && gs.pathClip.path === gs.path && gs.pathClip.sig === pathSignature(gs.path) ? gs.pathClip.clip : null;
-        if (copy && !exterior) {
+        if (copy && exterior) {
+          // the outside of the copied clip: the whole clip region taken as one exterior part
+          const base = name === 'SetClipReplace' ? { rect: gs.pageClip, parts: null } : gs.clip;
+          gs.clip = { rect: base.rect.slice(), parts: [...(base.parts ?? []), { clip: copy, exterior: true }] };
+        } else if (copy) {
           // the path is still the copy of a clip (SetPathToClip): its area is that clip exactly
           const base = name === 'SetClipReplace' ? { rect: gs.pageClip, parts: null } : gs.clip;
           const r = copy.rect;
@@ -381,7 +385,7 @@ export class XlInterpreter {
         // way, so the path has the clip's area with either fill rule
         const r = gs.clip.rect;
         const parts = gs.clip.parts ?? [];
-        const cut = (p) => p.polys.map((poly) => clipToRect(poly, r)).filter((pts) => pts.length >= 6);
+        const cut = (p) => (p.polys ?? []).map((poly) => clipToRect(poly, r)).filter((pts) => pts.length >= 6);
         const inner = parts.filter((p) => !p.exterior).flatMap(cut);
         const outer = inner.length ? inner : [[r[0], r[1], r[2], r[1], r[2], r[3], r[0], r[3]]];
         const sign = Math.sign(signedArea(outer[0])) || 1;
