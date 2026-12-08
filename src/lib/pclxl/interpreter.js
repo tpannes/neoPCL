@@ -23,7 +23,7 @@ import {
   moveTo, moveToDevice, lineTo, curveTo, closeSubpath, rectangle, ellipse, roundRectangle, arc,
   fillPolygons, strokePolygons,
 } from './paths.js';
-import { imageFormat, newPixels, decodeBlock, averageColor, blockProblems, coverageProblem } from './images.js';
+import { imageFormat, newPixels, decodeBlock, averageColor, pixelColors, blockProblems, coverageProblem } from './images.js';
 import { ClipRegion } from '../render/clip-region.js';
 import { U } from '../pcl/state.js';
 import { parseFontHeader, parseChar, XlTrueType, residentFont } from './fonts.js';
@@ -45,6 +45,7 @@ const CHARS = new WeakMap();
 const GLYPH_PALETTE = [[255, 255, 255], [0, 0, 0]];
 /** Average colors of raster patterns, per stored pattern definition. */
 const PATTERN_COLORS = new WeakMap();
+const PATTERN_TEXELS = new WeakMap();
 /** Operators that read point data from the data source when their points are not attributes. */
 const POINT_DATA = new Set(['LinePath', 'LineRelPath', 'BezierPath', 'BezierRelPath']);
 /** Operators whose embedded data block is read by this pass. */
@@ -514,7 +515,7 @@ export class XlInterpreter {
         this.report('xlAttribute', `RasterPatternUndefined: pattern ${id} is not defined`, e.offset);
         return { kind: 'color', color: [0, 0, 0] };
       }
-      return { kind: 'pattern', pattern: id, color: patternColor(pat) };
+      return { kind: 'pattern', pattern: id, color: patternColor(pat), texture: patternTexture(pat, a, gs.ctm) };
     }
     const raw = (name) => e.attrs.find((x) => byName([x], 0)[name] !== undefined);
     const scale = (v, name) => (isReal(raw(name)) ? Math.round(v * 255) : v);
@@ -578,25 +579,31 @@ export class XlInterpreter {
 
   /**
    * The rasterizer paint for a texture color with the current ROP and transparency modes.
-   * @param {number[]} color Texture color.
+   * @param {number[]} color Texture color (a pattern's average color).
+   * @param {object|null} [texture] Dot image of a raster pattern (patternTexture).
    * @returns {object} Paint.
    */
-  #paintOf(color) {
+  #paintOf(color, texture = null) {
     const gs = this.gs;
-    return { color: color.slice(), density: 1, image: null, rop: gs.rop, st: gs.sourceTx === 1, pt: gs.patternTx === 1 };
+    const p = { color: color.slice(), density: 1, image: null, rop: gs.rop, st: gs.sourceTx === 1, pt: gs.patternTx === 1 };
+    if (texture) Object.assign(p, { texels: texture, ref: texture.ref, axes: texture.axes, dots: texture.dots });
+    return p;
   }
 
   /**
    * Adds a path mark.
    * @param {ArrayLike<number>[]} polys Device polygons.
    * @param {'nonzero'|'evenodd'} rule Fill rule.
-   * @param {number[]} color Texture color.
+   * @param {number[]|import('./state.js').Source} src Texture color, or the pen or brush (a raster
+   *   pattern is tiled with its dot image).
    * @param {number} minW Thinnest feature in device dots.
    * @param {object|null} [within] A clip region the mark is also cut to (a copied clip).
    * @returns {void}
    */
-  #pathMark(polys, rule, color, minW, within = null) {
+  #pathMark(polys, rule, src, minW, within = null) {
     if (!polys.length) return;
+    const color = Array.isArray(src) ? src : src.color;
+    const texture = Array.isArray(src) ? null : src.texture ?? null;
     let x0 = Infinity;
     let y0 = Infinity;
     let x1 = -Infinity;
@@ -620,7 +627,7 @@ export class XlInterpreter {
     }
     const bounds = intersectBox([x0, y0, x1, y1], clip, region);
     if (!bounds) return;
-    this.marks.push({ t: 'path', polys: out, rule, paint: this.#paintOf(color), minW, clip, region, bounds, row: this.row, callRow: this.callRow });
+    this.marks.push({ t: 'path', polys: out, rule, paint: this.#paintOf(color, texture), minW, clip, region, bounds, row: this.row, callRow: this.callRow });
   }
 
   /**
@@ -640,11 +647,11 @@ export class XlInterpreter {
     const copy = gs.pathClip && gs.pathClip.path === gs.path && gs.pathClip.sig === pathSignature(gs.path) ? gs.pathClip.clip : null;
     if (gs.brush.kind !== 'null' && copy) {
       const r = copy.rect;
-      this.#pathMark([[r[0], r[1], r[2], r[1], r[2], r[3], r[0], r[3]]], 'nonzero', gs.brush.color, 1, copy);
-    } else if (gs.brush.kind !== 'null') this.#pathMark(fillPolygons(gs.path), gs.fillMode === 1 ? 'evenodd' : 'nonzero', gs.brush.color, 1);
+      this.#pathMark([[r[0], r[1], r[2], r[1], r[2], r[3], r[0], r[3]]], 'nonzero', gs.brush, 1, copy);
+    } else if (gs.brush.kind !== 'null') this.#pathMark(fillPolygons(gs.path), gs.fillMode === 1 ? 'evenodd' : 'nonzero', gs.brush, 1);
     if (gs.pen.kind !== 'null') {
       const { polys, minW } = strokePolygons(gs);
-      this.#pathMark(polys, 'nonzero', gs.pen.color, minW);
+      this.#pathMark(polys, 'nonzero', gs.pen, minW);
     }
   }
 
@@ -849,7 +856,7 @@ export class XlInterpreter {
         polys.push(poly);
       }
     }
-    this.#pathMark(polys, 'nonzero', gs.brush.color, 1);
+    this.#pathMark(polys, 'nonzero', gs.brush, 1);
   }
 
   /**
@@ -1026,7 +1033,7 @@ export class XlInterpreter {
     }
     if (toPath) {
       for (const poly of polys) gs.path.push({ pts: poly, closed: true });
-    } else if (brush) this.#pathMark(polys, 'nonzero', brush, 1);
+    } else if (brush) this.#pathMark(polys, 'nonzero', gs.brush, 1);
   }
 
   /**
@@ -1294,6 +1301,49 @@ export function patternPixels(pat) {
 }
 
 /**
+ * Whether a pattern still waits for a JPEG block to be decoded (nothing made without it is kept).
+ * @param {{blocks: {attrs: object[], jpeg?: *}[]}} pat Pattern definition.
+ * @returns {boolean} True while a JPEG block is undecoded.
+ */
+function jpegPending(pat) {
+  return pat.blocks.some((b) => b.jpeg === undefined && num(byName(b.attrs, 0xb4).CompressMode, 0) === 2);
+}
+
+/**
+ * The dot image a raster pattern is tiled with (XL20 §7.6, p. 87): its pixel colors, the device
+ * position of PatternOrigin and the device vectors of one pattern pixel along its rows and
+ * columns, from the page coordinates when the pattern is selected and its destination size
+ * (NewDestinationSize of the selection, else DestinationSize of BeginRastPattern, else one user
+ * unit per pixel).
+ * @param {{begin: object[], color: object, blocks: object[]}} pat Pattern definition.
+ * @param {Record<string, *>} a SetBrushSource or SetPenSource attributes.
+ * @param {number[]} ctm Current transformation matrix.
+ * @returns {{rgb: Uint8Array, width: number, height: number, ref: number[], axes: number[], dots: number}|null}
+ *   Texture, or null for an empty pattern.
+ */
+export function patternTexture(pat, a, ctm) {
+  let t = PATTERN_TEXELS.get(pat);
+  if (!t) {
+    const { f, px } = patternPixels(pat);
+    t = { rgb: pixelColors(f, px), width: f.width, height: f.height };
+    if (!jpegPending(pat)) PATTERN_TEXELS.set(pat, t);
+  }
+  if (!t.width || !t.height) return null;
+  const begin = byName(pat.begin, 0xb3);
+  const dest = a.NewDestinationSize ?? begin.DestinationSize ?? [t.width, t.height];
+  const sx = num(dest[0], t.width) / t.width;
+  const sy = num(dest[1], t.height) / t.height;
+  const origin = a.PatternOrigin ?? [0, 0];
+  const axes = [ctm[0] * sx, ctm[1] * sx, ctm[2] * sy, ctm[3] * sy];
+  if (!(Math.abs(axes[0] * axes[3] - axes[1] * axes[2]) > 1e-9)) return null;
+  return {
+    rgb: t.rgb, width: t.width, height: t.height,
+    ref: apply(ctm, num(origin[0], 0), num(origin[1], 0)), axes,
+    dots: Math.sqrt(Math.abs(axes[0] * axes[3] - axes[1] * axes[2])),
+  };
+}
+
+/**
  * Average color of a stored raster pattern (patterns are drawn as their average color, as PCL 5
  * patterns, research R7 of feature 001).
  * @param {{begin: object[], color: {space: number, palette: Uint8Array|null}, blocks: {attrs: object[], data: Uint8Array|null}[]}} pat
@@ -1306,7 +1356,7 @@ export function patternColor(pat) {
   const { f, px } = patternPixels(pat);
   c = averageColor(f, px);
   // a JPEG block is decoded before the page is drawn: keep no color made without it
-  if (!pat.blocks.some((b) => b.jpeg === undefined && num(byName(b.attrs, 0xb4).CompressMode, 0) === 2)) PATTERN_COLORS.set(pat, c);
+  if (!jpegPending(pat)) PATTERN_COLORS.set(pat, c);
   return c;
 }
 

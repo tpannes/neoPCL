@@ -26,7 +26,7 @@ import { crossHatch, density } from '../color/patterns.js';
 import { outlinePolygons } from '../fonts/truetype.js';
 
 /** Instructions that are accepted without effect on a page image. */
-const IGNORED = new Set(['CO', 'PG', 'RP', 'BP', 'QL', 'PS', 'OI', 'OP', 'OW', 'OE', 'OS', 'OT', 'SB', 'PP', 'EC', 'FR', 'NR', 'MG', 'VS']);
+const IGNORED = new Set(['CO', 'PG', 'RP', 'BP', 'QL', 'PS', 'OI', 'OP', 'OW', 'OE', 'OS', 'OT', 'PP', 'EC', 'FR', 'NR', 'MG', 'VS']);
 
 /**
  * Executes HP-GL/2 for one interpreter.
@@ -208,18 +208,46 @@ export class HpglContext {
       case 'SL': gl.label.slant = a[0] ?? 0; break;
       case 'DI': gl.label.dir = a.length >= 2 && (a[0] || a[1]) ? { rel: false, run: a[0], rise: a[1] } : { rel: false, run: 1, rise: 0 }; break;
       case 'DR': gl.label.dir = a.length >= 2 && (a[0] || a[1]) ? { rel: true, run: a[0], rise: a[1] } : { rel: false, run: 1, rise: 0 }; break;
-      case 'DV':
-        gl.label.dv = Math.trunc(a[0] ?? 0) & 3;
-        if (gl.label.dv) this.#unsupported('DV', 'a vertical or reversed text path is drawn left to right');
-        break;
+      case 'DV': this.#textPath(a); break;
       case 'LO': gl.label.lo = Math.trunc(a[0] ?? 1); break;
       case 'ES': gl.label.es = [a[0] ?? 0, a[1] ?? 0]; break;
       case 'CP': this.#characterPlot(a); break;
       case 'TD': gl.label.td = a[0] === 1 ? 1 : 0; break;
       case 'CF': gl.label.cf = Math.trunc(a[0] ?? 0); break;
+      case 'SB': gl.label.sb = a[0] === 1 ? 1 : 0; break;
       default:
         if (!IGNORED.has(op)) this.#unsupported(op);
     }
+  }
+
+  /**
+   * DV (TRM 23-46): text path (0 right, 1 down, 2 left, 3 up) and line feed direction (0 normal,
+   * 1 reversed); values outside 0–3 and 0–1 leave the instruction ignored.
+   * @param {number[]} a Path, line.
+   * @returns {void}
+   */
+  #textPath(a) {
+    const path = Math.trunc(a[0] ?? 0);
+    const line = Math.trunc(a[1] ?? 0);
+    if (path < 0 || path > 3 || line < 0 || line > 1) {
+      this.#outOfRange('DV', a);
+      return;
+    }
+    this.gl.label.dv = path;
+    this.gl.label.dvLine = line;
+  }
+
+  /**
+   * Reports an instruction left out because a parameter is outside its functional range (TRM
+   * 17-10: such values "may produce unexpected results"; HP printers ignore the instruction).
+   * @param {string} op Mnemonic.
+   * @param {number[]} a Parameters.
+   * @returns {void}
+   */
+  #outOfRange(op, a) {
+    this.interp.report('hpglUnsupported', `HP-GL/2 ${op}${a.join(',')}: a parameter is outside its range; the instruction is ignored`, this.at, {
+      key: `glrange${op}`, params: { command: op },
+    });
   }
 
   /**
@@ -905,8 +933,7 @@ export class HpglContext {
   #fillType(a) {
     const type = Math.trunc(a[0] ?? 1);
     if (![1, 2, 3, 4, 10, 11, 21, 22].includes(type)) {
-      this.#unsupported('FT', `fill type ${type} is drawn solid`);
-      this.gl.ft = { type: 1, a: 0, b: 0 };
+      this.#outOfRange('FT', a);
       return;
     }
     if (type === 10 && a.length < 2) return; // FT10 without a level keeps the last one
@@ -950,7 +977,7 @@ export class HpglContext {
     }
     const type = Math.trunc(a[0]);
     if (Math.abs(type) > 8) {
-      this.#unsupported('LT', `line type ${type} is drawn solid`);
+      this.#outOfRange('LT', a);
       return;
     }
     gl.lt = { type, len: a[1] > 0 ? a[1] : gl.lt.len, mode: a[2] === 1 ? 1 : (a.length >= 3 ? 0 : gl.lt.mode) };
@@ -1142,6 +1169,12 @@ export class HpglContext {
       run *= (gl.p2[0] - gl.p1[0]) / 100;
       rise *= (gl.p2[1] - gl.p1[1]) / 100;
     }
+    if (gl.label.sb && (run || rise)) {
+      // SB1: bitmap characters print only in orthogonal directions (TRM 23-67)
+      const q = Math.round(Math.atan2(rise, run) / (Math.PI / 2));
+      run = Math.round(Math.cos((q * Math.PI) / 2));
+      rise = Math.round(Math.sin((q * Math.PI) / 2));
+    }
     const len = Math.hypot(run, rise) || 1;
     run /= len;
     rise /= len;
@@ -1208,14 +1241,16 @@ export class HpglContext {
     };
     const extraX = (es[0] || 0) * (f.advance ?? f.emDots * 0.6);
     const lineH = f.lineDots * (1 + (es[1] || 0));
-    const widthOf = (line) => {
-      let w = 0;
-      for (const c of line) {
-        if (L.td === 0 && c < 0x20) continue;
-        w += advanceOf(c) + extraX;
-      }
-      return w;
-    };
+    // text path and line feeds (DV, TRM 23-46) as unit steps in label coordinates (u along the
+    // label direction, v up): characters stay upright, only their places change; a vertical
+    // path steps by character cell heights and feeds lines by cell widths
+    const path = L.dv & 3;
+    const vertical = path === 1 || path === 3;
+    const T = [[1, 0], [0, -1], [-1, 0], [0, 1]][path];
+    const N = L.dvLine ? [-T[1], T[0]] : [T[1], -T[0]];
+    const cellW = f.advance ?? f.emDots * 0.9;
+    const stepOf = (c) => (vertical ? f.lineDots * (1 + (es[0] || 0)) : advanceOf(c) + extraX);
+    const lineStep = vertical ? cellW * (1 + (es[1] || 0)) : lineH;
     const lo = L.lo;
     const base = lo > 10 ? lo - 10 : lo;
     const col = Math.floor((Math.max(1, Math.min(9, base)) - 1) / 3); // 0 left, 1 centre, 2 right
@@ -1225,9 +1260,38 @@ export class HpglContext {
     let penY = py;
     for (let li = 0; li < lines.length; li++) {
       const line = lines[li];
-      const w = widthOf(line);
-      let du = col === 1 ? -w / 2 : col === 2 ? -w : 0;
-      let dv = row === 1 ? -f.capDots / 2 : row === 2 ? -f.capDots : 0;
+      // places of the characters in label coordinates from the start of the line; on the
+      // leftward path each character begins left of the one before
+      const placed = [];
+      let su = 0;
+      let sv = 0;
+      let alt = L.alt;
+      for (const c of line) {
+        if (L.td === 0 && c < 0x20) {
+          if (c === 0x08) {
+            const back = vertical ? stepOf(0x20) : advanceOf(0x20);
+            su -= T[0] * back;
+            sv -= T[1] * back;
+          } else if (c === 0x0e) alt = true;
+          else if (c === 0x0f) alt = false;
+          continue;
+        }
+        const step = stepOf(c);
+        if (path === 2) su -= step;
+        placed.push({ c, u: su, v: sv, adv: advanceOf(c) + extraX });
+        if (path !== 2) {
+          su += T[0] * step;
+          sv += T[1] * step;
+        }
+      }
+      // label origin (TRM 23-62): left, centre and right are the start, middle and end of the
+      // line along its text path; bottom, middle and top move by the cap height on horizontal
+      // paths (a vertical column starts with its first character at the pen)
+      const len = Math.abs(su * T[0] + sv * T[1]);
+      const along = col === 0 ? 0 : col === 1 ? -len / 2 : -len;
+      let du = T[0] * along;
+      let dv = T[1] * along;
+      if (!vertical) dv += row === 0 ? 0 : row === 1 ? -f.capDots / 2 : -f.capDots;
       if (lo > 10) {
         // offset origins: half a character cell away from the pen
         const half = (f.advance ?? f.emDots * 0.6) / 2;
@@ -1236,39 +1300,29 @@ export class HpglContext {
         if (row === 0) dv += f.capDots / 2;
         if (row === 2) dv -= f.capDots / 2;
       }
-      let x = px + ax.ux * du + ax.vx * dv - ax.vx * lineH * li;
-      let y = py + ax.uy * du + ax.vy * dv - ax.vy * lineH * li;
-      let alt = L.alt;
-      for (const c of line) {
-        if (L.td === 0 && c < 0x20) {
-          if (c === 0x08) {
-            x -= ax.ux * advanceOf(0x20);
-            y -= ax.uy * advanceOf(0x20);
-          } else if (c === 0x0e) alt = true;
-          else if (c === 0x0f) alt = false;
-          continue;
-        }
-        const adv = advanceOf(c) + extraX;
-        if (draw && c !== 0x20) this.#glyphPolys(f, c, x, y, ax, polys);
+      const fu = N[0] * lineStep * li;
+      const fv = N[1] * lineStep * li;
+      const ox = px + ax.ux * (du + fu) + ax.vx * (dv + fv);
+      const oy = py + ax.uy * (du + fu) + ax.vy * (dv + fv);
+      for (const q of placed) {
+        const x = ox + ax.ux * q.u + ax.vx * q.v;
+        const y = oy + ax.uy * q.u + ax.vy * q.v;
+        if (draw && q.c !== 0x20) this.#glyphPolys(f, q.c, x, y, ax, polys);
         // the label is text of the page (search, FR-070)
         if (this.interp.textOnly && gl.sp !== null) {
-          const ex = x + ax.ux * adv;
-          const ey = y + ax.uy * adv;
-          const tx = x - ax.vx * f.capDots;
-          const ty = y - ax.vy * f.capDots;
-          const xs = [x, ex, tx, ex - ax.vx * f.capDots];
-          const ys = [y, ey, ty, ey - ax.vy * f.capDots];
-          this.interp.noteLabelChar(f.font, c, [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], x, y, adv, f.capDots);
+          const ex = x + ax.ux * q.adv;
+          const ey = y + ax.uy * q.adv;
+          const xs = [x, ex, x - ax.vx * f.capDots, ex - ax.vx * f.capDots];
+          const ys = [y, ey, y - ax.vy * f.capDots, ey - ax.vy * f.capDots];
+          this.interp.noteLabelChar(f.font, q.c, [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], x, y, q.adv, f.capDots);
         }
-        x += ax.ux * adv;
-        y += ax.uy * adv;
       }
       L.alt = alt;
-      penX = x;
-      penY = y;
+      penX = ox + ax.ux * su + ax.vx * sv;
+      penY = oy + ax.uy * su + ax.vy * sv;
       if (line.cr && li === lines.length - 1) {
-        penX = px - ax.vx * lineH * li;
-        penY = py - ax.vy * lineH * li;
+        penX = px + ax.ux * fu + ax.vx * fv;
+        penY = py + ax.uy * fu + ax.vy * fv;
       }
     }
     this.interp.marked = this.interp.marked || text.some((c) => c > 0x20);
@@ -1311,7 +1365,8 @@ export class HpglContext {
     if (!g) return;
     const upem = ttf.unitsPerEm || 2048;
     const sc = f.emDots / upem;
-    const slant = this.gl.label.slant;
+    // SB1: every font keeps the limits of bitmap fonts, which are not slanted (TRM 23-67)
+    const slant = this.gl.label.sb ? 0 : this.gl.label.slant;
     for (const p of outlinePolygons(ttf.outline(g), sc * f.xScale, sc)) {
       const q = new Array(p.length);
       for (let i = 0; i < p.length; i += 2) {

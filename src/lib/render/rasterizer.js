@@ -368,6 +368,90 @@ function patternShare(ctx, p) {
 }
 
 /**
+ * Function visiting the pattern pixels under one output pixel for a colored dot image (PCL XL
+ * raster patterns, XL20 §7.6) when the view is large enough to show them; null where the
+ * average color is used instead.
+ * @param {object} ctx Render context.
+ * @param {object} p Paint with `texels` ({rgb, width, height}), `ref` and `axes` (device dots).
+ * @returns {{n: number, at: (x: number, y: number, i: number) => number}|null} `n` samples per
+ *   output pixel; `at` gives the offset of sample i of output pixel x, y in `texels.rgb`.
+ */
+function patternTexels(ctx, p) {
+  const t = p.texels;
+  if (!t || !p.ref || !p.axes) return null;
+  const per = 1 / ctx.scale;
+  if (per > PATTERN_DOTS) return null;
+  const m = Math.max(1, Math.ceil(per)); // samples each way, one per device dot
+  const step = per / m;
+  const [rx, ry] = p.ref;
+  const [ax, ay, bx, by] = p.axes;
+  const det = ax * by - ay * bx;
+  const { width, height } = t;
+  return {
+    n: m * m,
+    at: (x, y, i) => {
+      const dx = (x + ctx.ox) * per + ((i % m) + 0.5) * step - rx;
+      const dy = (y + ctx.oy) * per + (Math.floor(i / m) + 0.5) * step - ry;
+      const u = ((Math.floor((by * dx - bx * dy) / det) % width) + width) % width;
+      const v = ((Math.floor((ax * dy - ay * dx) / det) % height) + height) % height;
+      return (v * width + u) * 3;
+    },
+  };
+}
+
+/**
+ * Depositor for a paint tiled with a colored dot image: every output pixel mixes the pattern
+ * pixels under it, each combined with the source and destination by the ROP; white pattern
+ * pixels are left out under a black source when the pattern is transparent.
+ * @param {object} ctx Render context.
+ * @param {object} band Band.
+ * @param {Float32Array} acc Accumulator.
+ * @param {number} bw Band width.
+ * @param {object} p Paint.
+ * @param {{n: number, at: (x: number, y: number, i: number) => number}} texels Sampler.
+ * @returns {(x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => void}
+ *   Depositor taking device coordinates and the source color.
+ */
+function texelDepositor(ctx, band, acc, bw, p, texels) {
+  const s = ctx.scale;
+  const { ox, oy, rgb, W } = ctx;
+  const rop = p.rop;
+  const tex = p.texels.rgb;
+  const { n, at } = texels;
+  return (x0, y0, x1, y1, sr, sg, sb) => {
+    const fx0 = x0 * s - ox;
+    const fy0 = y0 * s - oy;
+    const fx1 = x1 * s - ox;
+    const fy1 = y1 * s - oy;
+    const ix0 = Math.max(band.x0, Math.floor(fx0));
+    const iy0 = Math.max(band.y0, Math.floor(fy0));
+    const ix1 = Math.min(band.x1, Math.ceil(fx1));
+    const iy1 = Math.min(band.y1, Math.ceil(fy1));
+    if (ix1 <= ix0 || iy1 <= iy0) return;
+    const skipWhite = p.pt && sr === 0 && sg === 0 && sb === 0;
+    for (let y = iy0; y < iy1; y++) {
+      const wy = Math.min(fy1, y + 1) - Math.max(fy0, y);
+      if (wy <= 0) continue;
+      let a = ((y - band.y0) * bw + (ix0 - band.x0)) * 4;
+      let d = (y * W + ix0) * 3;
+      for (let x = ix0; x < ix1; x++, a += 4, d += 3) {
+        const area = (Math.min(fx1, x + 1) - Math.max(fx0, x)) * wy;
+        if (area <= 0) continue;
+        const w = area / n;
+        for (let i = 0; i < n; i++) {
+          const o = at(x, y, i);
+          if (skipWhite && tex[o] === 255 && tex[o + 1] === 255 && tex[o + 2] === 255) continue;
+          acc[a] += rop3(rop, sr, tex[o], rgb[d]) * w;
+          acc[a + 1] += rop3(rop, sg, tex[o + 1], rgb[d + 1]) * w;
+          acc[a + 2] += rop3(rop, sb, tex[o + 2], rgb[d + 2]) * w;
+          acc[a + 3] += w;
+        }
+      }
+    }
+  };
+}
+
+/**
  * Creates the function that adds one run (device rectangle of one source color) to the band's
  * accumulator.
  * @param {object} ctx Render context.
@@ -397,6 +481,8 @@ function makeDepositor(ctx, band, acc, bw, p, tex) {
     parts.push([1 - dens, tex.off, p.pt]);
   }
   const res = [0, 0, 0];
+  const texels = patternTexels(ctx, p);
+  if (texels) return texelDepositor(ctx, band, acc, bw, p, texels);
   const share = patternShare(ctx, p);
   if (share) return patternDepositor(ctx, band, acc, bw, p, tex, share);
   return (x0, y0, x1, y1, sr, sg, sb) => {

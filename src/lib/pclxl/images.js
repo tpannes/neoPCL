@@ -266,30 +266,48 @@ function decodeRows(f, a, data, out, st, jpeg) {
 }
 
 /**
- * Average color of decoded pixels (raster patterns are drawn as their average color, as PCL 5
- * patterns; research R7 of feature 001).
+ * RGB of every decoded pixel, row by row (raster patterns are tiled from these colors).
+ * @param {ImageFormat} f Format.
+ * @param {Uint8Array} px Pixels.
+ * @returns {Uint8Array} Three bytes per pixel.
+ */
+export function pixelColors(f, px) {
+  const out = new Uint8Array(f.width * f.height * 3);
+  let o = 0;
+  for (let y = 0; y < f.height; y++) {
+    for (let x = 0; x < f.width; x++, o += 3) {
+      let c;
+      if (f.kind === 'rgb') {
+        const i = y * f.stride + x * 3;
+        c = [px[i], px[i + 1], px[i + 2]];
+      } else if (f.kind === 'index') c = f.outPalette[px[y * f.stride + x] % f.outPalette.length] ?? [0, 0, 0];
+      else c = f.outPalette[(px[y * f.stride + (x >> 3)] >> (7 - (x & 7))) & 1];
+      out[o] = c[0];
+      out[o + 1] = c[1];
+      out[o + 2] = c[2];
+    }
+  }
+  return out;
+}
+
+/**
+ * Average color of decoded pixels: a raster pattern seen from too far to show its dots is drawn
+ * in this color, as PCL 5 patterns (research R7 of feature 001).
  * @param {ImageFormat} f Format.
  * @param {Uint8Array} px Pixels.
  * @returns {number[]} RGB.
  */
 export function averageColor(f, px) {
+  const n = f.width * f.height;
+  if (!n) return [0, 0, 0];
+  const rgb = pixelColors(f, px);
   let r = 0;
   let g = 0;
   let b = 0;
-  const n = f.width * f.height;
-  if (!n) return [0, 0, 0];
-  for (let y = 0; y < f.height; y++) {
-    for (let x = 0; x < f.width; x++) {
-      let c;
-      if (f.kind === 'rgb') {
-        const o = y * f.stride + x * 3;
-        c = [px[o], px[o + 1], px[o + 2]];
-      } else if (f.kind === 'index') c = f.outPalette[px[y * f.stride + x] % f.outPalette.length] ?? [0, 0, 0];
-      else c = f.outPalette[(px[y * f.stride + (x >> 3)] >> (7 - (x & 7))) & 1];
-      r += c[0];
-      g += c[1];
-      b += c[2];
-    }
+  for (let i = 0; i < rgb.length; i += 3) {
+    r += rgb[i];
+    g += rgb[i + 1];
+    b += rgb[i + 2];
   }
   return [Math.round(r / n), Math.round(g / n), Math.round(b / n)];
 }

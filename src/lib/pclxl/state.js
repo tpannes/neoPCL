@@ -108,6 +108,7 @@ export function defaultCtm(session, orientation, width, length, dpi) {
  * @property {'color'|'null'|'pattern'} kind Kind.
  * @property {number[]} color RGB (for patterns: the average color).
  * @property {number} [pattern] Pattern ID.
+ * @property {object|null} [texture] Dot image of the pattern, placed when it was selected.
  */
 
 /** Black, the default pen and brush (XL20 §5.0: "RGB black"). */
