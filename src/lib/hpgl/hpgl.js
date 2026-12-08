@@ -1250,6 +1250,16 @@ export class HpglContext {
         }
         const adv = advanceOf(c) + extraX;
         if (draw && c !== 0x20) this.#glyphPolys(f, c, x, y, ax, polys);
+        // the label is text of the page (search, FR-070)
+        if (this.interp.textOnly && gl.sp !== null) {
+          const ex = x + ax.ux * adv;
+          const ey = y + ax.uy * adv;
+          const tx = x - ax.vx * f.capDots;
+          const ty = y - ax.vy * f.capDots;
+          const xs = [x, ex, tx, ex - ax.vx * f.capDots];
+          const ys = [y, ey, ty, ey - ax.vy * f.capDots];
+          this.interp.noteLabelChar(f.font, c, [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], x, y, adv, f.capDots);
+        }
         x += ax.ux * adv;
         y += ax.uy * adv;
       }

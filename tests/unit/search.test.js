@@ -101,10 +101,12 @@ test('PCL XL text: symbol set and cmap fonts are searched, glyph-ID fonts are na
   const page = (w) => {
     w.beginPage({ size: 'eLetterPaper' });
     w.source('brush', 0).source('pen', null);
-    for (const [font, y, text] of [[LATIN, 600, 'Hello'], [CMAP, 1200, [1, 2, 3, 4]], [GLYPHS, 1800, [1, 2, 3]]]) {
+    for (const [font, y, text, chars] of [[LATIN, 600, 'Hello', 'Hello'], [CMAP, 1200, [1, 2, 3, 4], 'Word'], [GLYPHS, 1800, [1, 2, 3], 'Xyz']]) {
       w.attr('FontName', 'ubyte_array', font).attr('CharSize', 'uint16', 200).attr('SymbolSet', 'uint16', font === LATIN ? 629 : 56).op('SetFont');
       w.attr('Point', 'sint16_xy', [300, y]).op('SetCursor');
-      w.attr('TextData', 'ubyte_array', text).op('Text');
+      // the cursor moves only by XSpacingData (XL20 p. 197): the advances at CharSize 200
+      const xs = [...chars].map((ch) => Math.round((lib.advance(gid(ch)) * 200) / lib.unitsPerEm));
+      w.attr('TextData', 'ubyte_array', text).attr('XSpacingData', 'sint16_array', xs).op('Text');
     }
     w.endPage();
   };

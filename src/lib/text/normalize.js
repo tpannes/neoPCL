@@ -1,13 +1,15 @@
 /**
  * Search normalization and tokenization (FR-070; copied from neoAFP src/lib/search/normalize.js,
  * same author and license): text is compared after Unicode
- * NFKD decomposition with diacritics removed, in lower case, with ß as "ss". Words are runs of
+ * NFKD decomposition with diacritics removed, in lower case, with ß as "ss" and final sigma as
+ * sigma. Words are runs of
  * letters and digits; CJK text (Han, Hiragana, Katakana, Hangul), which has no spaces between
  * words, is split into overlapping character bigrams. Every token keeps its position in the
  * original text for excerpts and highlighting.
  */
 
-const WORD = /[\p{L}\p{N}]+/gu;
+// combining marks belong to the word of their base letter (they are removed when normalizing)
+const WORD = /[\p{L}\p{N}\p{M}]+/gu;
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 
 /**
@@ -16,7 +18,8 @@ const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hang
  * @returns {string} Normalized text.
  */
 export function normalizeWord(text) {
-  return text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/ß/g, 'ss');
+  // final sigma is sigma: a word and its letters one by one give the same text
+  return text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/ß/g, 'ss').replace(/ς/g, 'σ');
 }
 
 /**

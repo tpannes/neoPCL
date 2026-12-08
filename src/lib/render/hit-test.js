@@ -19,11 +19,64 @@ import { macroIdAt } from '../pcl/command-detail.js';
 export function hitTest(marks, x, y) {
   for (let i = marks.length - 1; i >= 0; i--) {
     const b = markBounds(marks[i]);
-    if (x >= b[0] && x < b[2] && y >= b[1] && y < b[3] && insideImage(marks[i], x, y) && insideClip(marks[i], x, y)) {
+    if (x >= b[0] && x < b[2] && y >= b[1] && y < b[3] && insideImage(marks[i], x, y) && insideClip(marks[i], x, y) && insidePath(marks[i], x, y)) {
       return { commandRow: marks[i].row, macroCallRow: marks[i].callRow >= 0 ? marks[i].callRow : null, bounds: b };
     }
   }
   return null;
+}
+
+/**
+ * True unless the mark is a path whose area leaves the point out: the fill rule decides, and a
+ * point within a dot of an edge counts (thin lines are drawn at least one dot wide).
+ * @param {object} m Mark.
+ * @param {number} x Device x.
+ * @param {number} y Device y.
+ * @returns {boolean} Result.
+ */
+function insidePath(m, x, y) {
+  if (m.t !== 'path' || !m.polys?.length) return true;
+  const px = x + 0.5;
+  const py = y + 0.5;
+  const near = Math.max(1, (m.minW ?? 1) / 2);
+  let winding = 0;
+  let crossings = 0;
+  for (const p of m.polys) {
+    const n = p.length;
+    for (let i = 0; i < n; i += 2) {
+      const ax = p[i];
+      const ay = p[i + 1];
+      const bx = p[(i + 2) % n];
+      const by = p[(i + 3) % n];
+      if (segmentDistance(px, py, ax, ay, bx, by) <= near) return true;
+      if ((ay <= py) !== (by <= py)) {
+        const cx = ax + ((py - ay) / (by - ay)) * (bx - ax);
+        if (cx > px) {
+          crossings++;
+          winding += by > ay ? 1 : -1;
+        }
+      }
+    }
+  }
+  return m.rule === 'evenodd' ? crossings % 2 === 1 : winding !== 0;
+}
+
+/**
+ * Distance from a point to a line segment.
+ * @param {number} px Point x.
+ * @param {number} py Point y.
+ * @param {number} ax Start x.
+ * @param {number} ay Start y.
+ * @param {number} bx End x.
+ * @param {number} by End y.
+ * @returns {number} Distance.
+ */
+function segmentDistance(px, py, ax, ay, bx, by) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len = dx * dx + dy * dy;
+  const t = len ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len)) : 0;
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
 }
 
 /**

@@ -36,17 +36,20 @@ export function searchPage(page, pt, words) {
   if (!words.length || !pt.text) return [];
   const ranges = [];
   for (const tok of tokenize(pt.text)) {
-    for (const w of words) {
-      if (!tok.word.includes(w)) continue;
-      for (const r of locateParts(pt.text.slice(tok.start, tok.end), w)) ranges.push([tok.start + r.start, tok.start + r.end]);
-    }
+    words.forEach((w, wi) => {
+      if (!tok.word.includes(w)) return;
+      for (const r of locateParts(pt.text.slice(tok.start, tok.end), w)) ranges.push([tok.start + r.start, tok.start + r.end, wi]);
+    });
   }
   ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
   const hits = [];
-  let lastEnd = -1;
-  for (const [start, end] of ranges) {
-    if (start < lastEnd) continue; // overlapping occurrence of another query word
-    lastEnd = end;
+  let last = null;
+  for (const [start, end, wi] of ranges) {
+    if (last && start === last[0] && end === last[1]) continue;
+    // an occurrence overlapping one of another query word is left out; overlapping occurrences of
+    // the same word (CJK bigrams) are each a hit
+    if (last && start < last[1] && wi !== last[2]) continue;
+    last = [start, Math.max(end, last && start < last[1] ? last[1] : end), wi];
     const hit = toHit(page, pt.runs, start, end);
     if (hit) hits.push(hit);
   }

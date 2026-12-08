@@ -353,11 +353,14 @@ export class Interpreter {
     const s = this.s;
     const k = this.k;
     const x = s.logX + lx;
+    // registration offsets move the image right and down on the physical page (IG 6-6)
+    const rx = (s.registration?.[0] ?? 0) * k;
+    const ry = (s.registration?.[1] ?? 0) * k;
     switch (s.orientation & 3) {
-      case 1: return [ly * k, (s.physH - x) * k];
-      case 2: return [(s.physW - x) * k, (s.physH - ly) * k];
-      case 3: return [(s.physW - ly) * k, x * k];
-      default: return [x * k, ly * k];
+      case 1: return [ly * k + rx, (s.physH - x) * k + ry];
+      case 2: return [(s.physW - x) * k + rx, (s.physH - ly) * k + ry];
+      case 3: return [(s.physW - ly) * k + rx, x * k + ry];
+      default: return [x * k + rx, ly * k + ry];
     }
   }
 
@@ -527,8 +530,12 @@ export class Interpreter {
     switch (key) {
       // ---- job and page control (IG 6, 7)
       case '&lX': s.copies = Math.max(1, iv); break;
+      // values outside 0-2 are ignored (IG 6-4, 6-5)
       case '&lS': s.duplex = iv >= 0 && iv <= 2 ? iv : s.duplex; break;
-      case '&aG': s.side = iv; break;
+      case '&aG': if (iv >= 0 && iv <= 2) s.side = iv; break;
+      // registration shifts the logical page on the physical page, in decipoints (IG 6-6)
+      case '&lU': s.registration = [v * (U / 720), s.registration?.[1] ?? 0]; break;
+      case '&lZ': s.registration = [s.registration?.[0] ?? 0, v * (U / 720)]; break;
       case '&uD': if (v > 0) s.unit = U / v; break;
       case '&lA':
         // the sign selects the mounting position (IG 7-4); one-position devices ignore it
@@ -543,7 +550,8 @@ export class Interpreter {
       case '&fI': if (v > 0) s.customSize = { width: v * (U / 720), length: s.customSize?.length ?? s.physH }; break;
       case '&fJ': if (v > 0) s.customSize = { width: s.customSize?.width ?? s.physW, length: v * (U / 720) }; break;
       case '&lP':
-        if (iv >= 0) {
+        // ignored while the line spacing is 0 (IG 7-3)
+        if (iv >= 0 && s.vmi > 0) {
           // 0 selects the operator setting: the job's default paper (IG 7-3)
           const match = iv === 0 ? this.defaults.pageSize ?? 26 : this.#pageLengthSize(iv);
           if (match) {
@@ -594,7 +602,8 @@ export class Interpreter {
       case '&aL': s.leftMargin = Math.max(0, Math.min(s.logW, iv * s.hmi)); if (s.x < s.leftMargin) s.x = s.leftMargin; break;
       case '&aM': s.rightMargin = Math.max(0, Math.min(s.logW, (iv + 1) * s.hmi)); break;
       case '&lC': s.vmi = Math.max(0, v) * (U / 48); break;
-      case '&lD': if (v > 0) s.vmi = U / v; else if (v === 0) s.vmi = 0; break;
+      // 0 lines per inch selects the default of 6 (IG 7-15); 0 VMI is set with Esc&l0C
+      case '&lD': if (v > 0) s.vmi = U / v; else if (v === 0) s.vmi = U / 6; break;
       case '&kH': s.hmi = Math.max(0, v) * (U / 120); break;
       case '&kG': s.lineTermination = iv; break;
       case '&sC': s.wrap = iv === 0; break;
@@ -759,7 +768,7 @@ export class Interpreter {
 
   /**
    * True if a page format command takes its value, so that it ejects a marked page: unknown page
-   * sizes, orientations and page lengths are ignored (IG 7-3, 7-4, 7-10).
+   * sizes, orientations, page lengths and duplex values are ignored (IG 6-4, 6-5, 7-3, 7-4, 7-10).
    * @param {string} key Command key.
    * @param {number} iv Value.
    * @returns {boolean} Accepted.
@@ -767,7 +776,8 @@ export class Interpreter {
   #formatAccepted(key, iv) {
     if (key === '&lA') return this.#knownPageSize(Math.abs(iv));
     if (key === '&lO') return iv >= 0 && iv <= 3;
-    if (key === '&lP') return iv === 0 || (iv > 0 && this.#pageLengthSize(iv) !== null);
+    if (key === '&lP') return this.s.vmi > 0 && (iv === 0 || (iv > 0 && this.#pageLengthSize(iv) !== null));
+    if (key === '&lS' || key === '&aG') return iv >= 0 && iv <= 2;
     return true;
   }
 
@@ -1180,6 +1190,30 @@ export class Interpreter {
       advances[i] = ((((d[p + 1] << 8) | d[p + 2]) << 16) >> 16) * this.s.unit;
     }
     this.#text(codes, 0, n, t.offset, true, advances);
+  }
+
+  /**
+   * Records a character of an HP-GL/2 label for the page text (text-only mode, FR-070, FR-090).
+   * @param {object} font Label font (a text font with `textInfo`).
+   * @param {number} code Character code.
+   * @param {number[]} box Device box of the character cell.
+   * @param {number} x Device x of the character origin.
+   * @param {number} y Device y of the character origin (baseline).
+   * @param {number} adv Advance in device dots.
+   * @param {number} h Height in device dots.
+   * @returns {void}
+   */
+  noteLabelChar(font, code, box, x, y, adv, h) {
+    const info = font?.textInfo;
+    if (!this.textOnly || !info) return;
+    let f = this.textFontIndex.get(info.name);
+    if (f === undefined) {
+      f = this.textFonts.length;
+      this.textFonts.push(info);
+      this.textFontIndex.set(info.name, f);
+    }
+    // positions in internal units like the characters of PCL text
+    this.chars.push({ f, code, lx: x / this.k, ly: y / this.k, adv: adv / this.k, h: Math.max(1, h / this.k), box });
   }
 
   /**

@@ -144,16 +144,55 @@ function putRow(f, src, s0, out, y) {
  *   the line the next block must start at).
  * @param {{width: number, height: number, pixels: Uint8ClampedArray}|null} [jpeg] Decoded JPEG
  *   pixels of this block (CompressMode eJPEGCompression).
- * @returns {{rows: number, complete: boolean, unsupported?: boolean, expectedStart: number}} Complete
- *   rows decoded, whether the data was long enough (a delta row shorter than its byte count is not), and
- *   the line this block had to start at (XL20 ReadImage: 0, then the line after the last block).
+ * @returns {{rows: number, complete: boolean, unsupported?: boolean, expectedStart: number, overrun: boolean}}
+ *   Complete rows decoded, whether the data was long enough (a delta row shorter than its byte
+ *   count is not), the line this block had to start at (XL20 ReadImage: 0, then the line after
+ *   the last block), and whether BlockHeight goes past the last line.
  */
 export function decodeBlock(f, a, data, out, st, jpeg = null) {
   const r = decodeRows(f, a, data, out, st, jpeg);
   const start = a.StartLine ?? 0;
+  const declared = a.BlockHeight ?? f.height;
   const expectedStart = st.next ?? 0;
-  st.next = start + Math.max(0, Math.min(a.BlockHeight ?? f.height, f.height - start));
-  return { ...r, expectedStart };
+  st.next = start + Math.max(0, Math.min(declared, f.height - start));
+  st.end = Math.max(st.end ?? 0, st.next);
+  return { ...r, expectedStart, overrun: start + declared > f.height };
+}
+
+/**
+ * What is wrong with a decoded image or raster pattern block (XL20 pp. 177-181, 187-188, App. K;
+ * FR-061): the rows that could be decoded are kept.
+ * @param {ImageFormat} f Format.
+ * @param {{StartLine?: number, BlockHeight?: number, CompressMode?: number}} a Block attributes.
+ * @param {{rows: number, complete: boolean, unsupported?: boolean, expectedStart: number, overrun: boolean}} r
+ *   Result of decodeBlock.
+ * @param {string} what 'image' or 'raster pattern'.
+ * @param {boolean} [noJpeg] A JPEG block that could not be decoded (reported elsewhere).
+ * @returns {{code: string, message: string, data: boolean}[]} Problems; `data` if the offset is the data block's.
+ */
+export function blockProblems(f, a, r, what, noJpeg = false) {
+  const out = [];
+  const start = a.StartLine ?? 0;
+  if (start !== r.expectedStart) out.push({ code: 'xlAttribute', message: `IllegalAttributeValue: StartLine ${start}, expected ${r.expectedStart}`, data: false });
+  if (r.overrun) out.push({ code: 'xlAttribute', message: `IllegalAttributeValue: BlockHeight ${a.BlockHeight} goes past the ${f.height} line(s) of the ${what}`, data: false });
+  if (r.unsupported) out.push({ code: 'xlAttribute', message: `IllegalAttributeValue: CompressMode ${a.CompressMode}`, data: false });
+  else if (!r.complete && !noJpeg) {
+    const n = Math.max(0, Math.min(a.BlockHeight ?? f.height, f.height - start));
+    out.push({ code: 'truncated', message: `MissingData: ${what} block has ${r.rows} complete row(s) of ${n}`, data: true });
+  }
+  return out;
+}
+
+/**
+ * Lines of an image or raster pattern no block reached (XL20 p. 179: the blocks give every line).
+ * @param {ImageFormat} f Format.
+ * @param {{end?: number}} st Decoding state after the last block.
+ * @param {string} what 'image' or 'raster pattern'.
+ * @returns {{code: string, message: string}|null} Problem, or null.
+ */
+export function coverageProblem(f, st, what) {
+  const end = st.end ?? 0;
+  return end < f.height ? { code: 'truncated', message: `MissingData: ${what} has ${end} of ${f.height} line(s)` } : null;
 }
 
 /**

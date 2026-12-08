@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { buildIndex } from '../../src/lib/pcl/index-builder.js';
 import { fromBytes } from '../../src/lib/io/byte-source.js';
 import { KIND_NAMES } from '../../src/lib/pcl/command-index.js';
+import { patternVersion } from '../../src/lib/pclxl/xl-index.js';
 import { XlWriter, xlHeader, xlJob, xlSession, fontHeader, brSegment, bitmapChar } from '../helpers/pxl-builder.js';
 import { bytes as cat, UEL, pjl, esc, cmd } from '../helpers/pcl-builder.js';
 
@@ -144,7 +145,7 @@ test('fonts, characters, patterns and streams are session resources in the store
   assert.equal(ix.store.get('xlfont', 'Test            ', p2.start).header.length, header.length);
   assert.ok(ix.store.get('xlchar', 'Test            \u000065', p2.start));
   assert.deepEqual(Array.from(ix.store.get('xlstream', 'S1', p2.start).data), [0x61, 0x60]);
-  assert.equal(ix.store.get('xlpattern', 7, p2.start).blocks.length, 1);
+  assert.equal(patternVersion(ix.store, 7, p2.start).value.blocks.length, 1);
   // all end with the session
   const after = b.length - (w.out.length - endSession) + 1;
   assert.equal(ix.store.get('xlfont', 'Test            ', after + 100), null);

@@ -41,7 +41,8 @@ export const bytes = xlSession((w) => {
   w.beginPage({ size: 'eLetterPaper' });
   w.source('brush', 0).source('pen', null);
   font(w, ARIAL_BD, 300);
-  text(w, [200, 600], 'HH');
+  // the cursor moves only by XSpacingData (XL20 p. 197): the advance of H in Liberation Sans Bold
+  text(w, [200, 600], 'HH', [217, 217]);
   // Courier with explicit spacing: three I 300 units apart
   font(w, COURIER, 300);
   text(w, [200, 1000], 'III', [300, 300, 0]);

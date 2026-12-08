@@ -29,7 +29,7 @@ import { residentFont } from './pclxl/fonts.js';
 import { scanAll } from './pclxl/scanner.js';
 import { byName, num, str } from './pclxl/attrs.js';
 import { OP, OPERATORS, XL_ID_BASE } from './pclxl/registry.js';
-import { MARKING } from './pclxl/xl-index.js';
+import { MARKING, patternVersion } from './pclxl/xl-index.js';
 
 /** Device resolution of the display list. */
 export const DEVICE_DPI = 600;
@@ -121,14 +121,14 @@ export class Job {
         && (!p.size || !open.size || (Math.abs(p.size.width - open.size.width) < 1 && Math.abs(p.size.length - open.size.length) < 1));
       // a PCL XL back side with another media source or type starts a new sheet (XL20 pp. 53-54);
       // the same goes for another output bin, and a sheet does not continue into the next session
-      const sameMedia = !open || !p.xl || !open.xl || (p.xl.mediaSource === open.xl.mediaSource && (p.xl.mediaType ?? '') === (open.xl.mediaType ?? '')
+      const sameMedia = !open || !p.xl || !open.xl || (sourceOf(p) === sourceOf(open) && (p.xl.mediaType ?? '') === (open.xl.mediaType ?? '')
         && (p.xl.mediaDestination ?? 0) === (open.xl.mediaDestination ?? 0) && p.xl.sessionStart === open.xl.sessionStart);
       if (dup && open && open.back === null && open.duplex === dup && sameFormat && sameMedia && p.side !== 1) {
         open.back = p.number;
         open = null;
         continue;
       }
-      const sheet = { number: out.length + 1, front: null, back: null, duplex: dup, pageSize: p.pageSize, size: p.size, xl: p.xl };
+      const sheet = { number: out.length + 1, front: null, back: null, duplex: dup, pageSize: p.pageSize, size: p.size, xl: p.xl, pclPaperSource: p.pclPaperSource };
       if (dup && p.side === 2) {
         sheet.back = p.number;
         open = null;
@@ -138,7 +138,7 @@ export class Job {
       }
       out.push(sheet);
     }
-    return out.map(({ pageSize: _ps, size: _sz, xl: _xl, ...s }) => s);
+    return out.map(({ pageSize: _ps, size: _sz, xl: _xl, pclPaperSource: _src, ...s }) => s);
   }
 
   /**
@@ -260,7 +260,26 @@ export class Job {
     }
     this.jpegCache.set(n, out);
     while (this.jpegCache.size > 2) this.jpegCache.delete(this.jpegCache.keys().next().value);
+    await this.#jpegPatterns();
     return out;
+  }
+
+  /**
+   * Decodes the JPEG blocks of the raster patterns defined so far (XL20 pp. 187-188), once each:
+   * the decoded pixels are kept on the block of the pattern definition.
+   * @returns {Promise<void>} Done.
+   */
+  async #jpegPatterns() {
+    for (const { version } of this.ix.store.list('xlpattern')) {
+      for (const b of version.value?.blocks ?? []) {
+        if (b.jpeg !== undefined || !b.data || num(byName(b.attrs, 0xb4).CompressMode, 0) !== 2) continue;
+        try {
+          b.jpeg = this.decodeJpeg ? await this.decodeJpeg(b.data) : null;
+        } catch {
+          b.jpeg = null;
+        }
+      }
+    }
   }
 
   // ---------------------------------------------------------------- text and search (US5)
@@ -708,7 +727,7 @@ export class Job {
       if (v?.value?.row !== undefined) out.push({ label: 'Stream definition', row: v.value.row });
     }
     if ((name === 'SetBrushSource' || name === 'SetPenSource') && a.PatternSelectID !== undefined) {
-      const v = store.version('xlpattern', num(a.PatternSelectID, 0), at);
+      const v = patternVersion(store, num(a.PatternSelectID, 0), at);
       if (v?.value?.row !== undefined) out.push({ label: 'Raster pattern', row: v.value.row });
     }
     return out;
@@ -873,6 +892,18 @@ export class Job {
     if (!p) throw new RangeError(`page ${n} does not exist`);
     return p;
   }
+}
+
+/**
+ * The paper source a PCL XL page is printed from: a source the PCL data of whole-job passthrough
+ * selected (`Esc&l#H`), else MediaSource, where an omitted source and eDefaultSource are both
+ * the default tray (XL20 pp. 48, 53-54; XL30 §2.2.1.2.1).
+ * @param {{xl?: object, pclPaperSource?: number|null}} p Page entry or open sheet.
+ * @returns {string} Source key.
+ */
+function sourceOf(p) {
+  if (p.pclPaperSource !== null && p.pclPaperSource !== undefined) return `pcl${p.pclPaperSource}`;
+  return `xl${p.xl?.mediaSource || 0}`;
 }
 
 /**

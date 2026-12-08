@@ -30,11 +30,12 @@ export const bytes = xlSession((w) => {
   // bitmap: A fills x 200…240, y 340…400; B (left 10) starts 40 dots later
   w.attr('FontName', 'ubyte_array', BITMAP).attr('CharSize', 'uint16', 100).attr('SymbolSet', 'uint16', 590).op('SetFont');
   w.attr('Point', 'sint16_xy', [200, 400]).op('SetCursor');
-  w.attr('TextData', 'ubyte_array', 'AB').op('Text');
+  // the cursor moves only by XSpacingData (XL20 p. 197)
+  w.attr('TextData', 'ubyte_array', 'AB').attr('XSpacingData', 'sint16_array', [40, 40]).op('Text');
   // TrueType: 600 units = one inch em; H at 200, E at 200 + 433, L at 633 + 400
   w.attr('FontName', 'ubyte_array', TT).attr('CharSize', 'uint16', 600).attr('SymbolSet', 'uint16', 590).op('SetFont');
   w.attr('Point', 'sint16_xy', [200, 1200]).op('SetCursor');
-  w.attr('TextData', 'ubyte_array', 'HEL').op('Text');
+  w.attr('TextData', 'ubyte_array', 'HEL').attr('XSpacingData', 'sint16_array', [433, 400, 334]).op('Text');
   w.endPage();
   w.attr('FontName', 'ubyte_array', BITMAP).op('RemoveFont');
 });

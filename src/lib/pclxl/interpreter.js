@@ -23,11 +23,11 @@ import {
   moveTo, moveToDevice, lineTo, curveTo, closeSubpath, rectangle, ellipse, roundRectangle, arc,
   fillPolygons, strokePolygons,
 } from './paths.js';
-import { imageFormat, newPixels, decodeBlock, averageColor } from './images.js';
+import { imageFormat, newPixels, decodeBlock, averageColor, blockProblems, coverageProblem } from './images.js';
 import { ClipRegion } from '../render/clip-region.js';
 import { U } from '../pcl/state.js';
 import { parseFontHeader, parseChar, XlTrueType, residentFont } from './fonts.js';
-import { charKey, marksPage } from './xl-index.js';
+import { charKey, marksPage, patternVersion } from './xl-index.js';
 import { substituteFont } from '../fonts/substitutes.js';
 import { substituteLabel } from '../fonts/substitutes.js';
 import { outlinePolygons } from '../fonts/truetype.js';
@@ -446,7 +446,7 @@ export class XlInterpreter {
         this.#beginImage(a, e);
         break;
       case 'EndImage':
-        this.#endImage();
+        this.#endImage(e);
         break;
       case 'BeginScan':
         this.scan = { row: this.row };
@@ -509,7 +509,7 @@ export class XlInterpreter {
     if (a[nullName] !== undefined) return { kind: 'null', color: [255, 255, 255] };
     if (a.PatternSelectID !== undefined) {
       const id = num(a.PatternSelectID, 0);
-      const pat = this.store.get('xlpattern', id, e.offset);
+      const pat = patternVersion(this.store, id, e.offset)?.value ?? null;
       if (!pat) {
         this.report('xlAttribute', `RasterPatternUndefined: pattern ${id} is not defined`, e.offset);
         return { kind: 'color', color: [0, 0, 0] };
@@ -592,9 +592,10 @@ export class XlInterpreter {
    * @param {'nonzero'|'evenodd'} rule Fill rule.
    * @param {number[]} color Texture color.
    * @param {number} minW Thinnest feature in device dots.
+   * @param {object|null} [within] A clip region the mark is also cut to (a copied clip).
    * @returns {void}
    */
-  #pathMark(polys, rule, color, minW) {
+  #pathMark(polys, rule, color, minW, within = null) {
     if (!polys.length) return;
     let x0 = Infinity;
     let y0 = Infinity;
@@ -611,7 +612,12 @@ export class XlInterpreter {
       }
       out.push(f);
     }
-    const { clip, region } = this.#clipFields();
+    let { clip, region } = this.#clipFields();
+    if (within) {
+      const r = within.rect;
+      clip = [Math.max(clip[0], r[0]), Math.max(clip[1], r[1]), Math.min(clip[2], r[2]), Math.min(clip[3], r[3])];
+      region = new ClipRegion([...(this.gs.clip.parts ?? []), { clip: within, exterior: false }]);
+    }
     const bounds = intersectBox([x0, y0, x1, y1], clip, region);
     if (!bounds) return;
     this.marks.push({ t: 'path', polys: out, rule, paint: this.#paintOf(color), minW, clip, region, bounds, row: this.row, callRow: this.callRow });
@@ -623,8 +629,19 @@ export class XlInterpreter {
    */
   #paint() {
     const gs = this.gs;
+    // characters of TextPath become page text once their path is painted
+    if (gs.pathChars?.path === gs.path && (gs.brush.kind !== 'null' || gs.pen.kind !== 'null')) {
+      this.#keepVisibleChars(gs.pathChars.chars);
+      gs.pathChars = null;
+    }
     if (this.o.textOnly) return;
-    if (gs.brush.kind !== 'null') this.#pathMark(fillPolygons(gs.path), gs.fillMode === 1 ? 'evenodd' : 'nonzero', gs.brush.color, 1);
+    // a path that is still the copy of a clip (SetPathToClip) has exactly the clip's area with
+    // either fill rule (XL20 p. 118): its box is filled, cut to the copied region
+    const copy = gs.pathClip && gs.pathClip.path === gs.path && gs.pathClip.sig === pathSignature(gs.path) ? gs.pathClip.clip : null;
+    if (gs.brush.kind !== 'null' && copy) {
+      const r = copy.rect;
+      this.#pathMark([[r[0], r[1], r[2], r[1], r[2], r[3], r[0], r[3]]], 'nonzero', gs.brush.color, 1, copy);
+    } else if (gs.brush.kind !== 'null') this.#pathMark(fillPolygons(gs.path), gs.fillMode === 1 ? 'evenodd' : 'nonzero', gs.brush.color, 1);
     if (gs.pen.kind !== 'null') {
       const { polys, minW } = strokePolygons(gs);
       this.#pathMark(polys, 'nonzero', gs.pen.color, minW);
@@ -737,24 +754,24 @@ export class XlInterpreter {
       if (!jpeg) this.report('jpegDecode', 'A JPEG image block could not be decoded', e?.offset ?? im.at);
     }
     const r = decodeBlock(im.f, a, data, im.px, im.st, jpeg);
-    const at = e?.dataOffset ?? e?.offset ?? im.at;
-    const start = num(a.StartLine, 0);
-    // blocks follow each other from line 0 (XL20 ReadImage); the rows are still placed where they say
-    if (start !== r.expectedStart) this.report('xlAttribute', `IllegalAttributeValue: StartLine ${start}, expected ${r.expectedStart}`, e?.offset ?? im.at);
-    if (r.unsupported) this.report('xlAttribute', `IllegalAttributeValue: CompressMode ${num(a.CompressMode, 0)}`, e?.offset ?? im.at);
-    // the rows that were complete are kept (FR-061)
-    else if (!r.complete && !(num(a.CompressMode, 0) === 2 && !jpeg)) this.report('truncated', `MissingData: image block has ${r.rows} complete row(s) of ${num(a.BlockHeight, 0)}`, at);
+    // the rows that were complete are kept where their block places them (FR-061)
+    for (const pr of blockProblems(im.f, a, r, 'image', num(a.CompressMode, 0) === 2 && !jpeg)) {
+      this.report(pr.code, pr.message, (pr.data ? e?.dataOffset : null) ?? e?.offset ?? im.at);
+    }
   }
 
   /**
    * EndImage: the image becomes a `raster` mark (upright or quarter-turned matrix) or an `image`
-   * mark (any other matrix).
+   * mark (any other matrix). Lines that no block gave are reported.
+   * @param {{offset: number}} [e] EndImage row (none when the page ends inside the image).
    * @returns {void}
    */
-  #endImage() {
+  #endImage(e) {
     const im = this.image;
     this.image = null;
     if (!im || this.o.textOnly || !im.f.width || !im.f.height) return;
+    const missing = coverageProblem(im.f, im.st, 'image');
+    if (missing) this.report(missing.code, missing.message, e?.offset ?? im.at);
     const f = im.f;
     const paint = this.#paintOf(this.gs.brush.kind === 'null' ? [0, 0, 0] : this.gs.brush.color);
     this.#placePixels(im.matrix, { width: f.width, height: f.height, kind: f.kind, stride: f.stride, data: im.px, palette: f.outPalette }, paint, im.row);
@@ -907,10 +924,21 @@ export class XlInterpreter {
     }
     const font = this.#font(gs.font.name, at);
     if (!font) return;
+    // the cursor moves only by XSpacingData and YSpacingData, an omitted one by 0 (XL20 pp. 197,
+    // 199); each has one value per character
     const xs = a.XSpacingData ? Array.from(a.XSpacingData) : null;
     const ys = a.YSpacingData ? Array.from(a.YSpacingData) : null;
+    for (const [name, arr] of [['XSpacingData', xs], ['YSpacingData', ys]]) {
+      if (arr && arr.length !== codes.length) this.report('xlAttribute', `IllegalArraySize: ${name} has ${arr.length} value(s) for ${codes.length} character(s)`, at);
+    }
     const t = (gs.charAngle * Math.PI) / 180;
-    let m = [gs.charScale[0], 0, 0, gs.charScale[1], 0, 0];
+    let scale = gs.charScale;
+    // bitmap characters cannot be scaled (XL20 p. 196, App. K BadFontData): they are drawn unscaled
+    if (font.kind === 'bitmap' && (scale[0] !== 1 || scale[1] !== 1)) {
+      this.report('invalidData', `BadFontData: CharScale ${scale[0]}, ${scale[1]} with the bitmap font ${font.name.trim()}`, at);
+      scale = [1, 1];
+    }
+    let m = [scale[0], 0, 0, scale[1], 0, 0];
     m = multiply(m, [1, gs.charShear[1], gs.charShear[0], 1, 0, 0]);
     m = multiply(m, [Math.cos(t), Math.sin(t), -Math.sin(t), Math.cos(t), 0, 0]);
     const lin = [gs.ctm[0], gs.ctm[1], gs.ctm[2], gs.ctm[3], 0, 0];
@@ -919,6 +947,7 @@ export class XlInterpreter {
     const polys = [];
     const brush = gs.brush.kind === 'null' ? null : gs.brush.color;
     const paint = brush && !this.o.textOnly ? { ...this.#paintOf(brush), st: true } : null;
+    const firstChar = this.chars.length;
     let table = null;
     if (font.kind === 'resident') {
       const ss = gs.font.symbolSet || 629;
@@ -975,16 +1004,22 @@ export class XlInterpreter {
         advance = applyVector(fm, adv ?? ttf.advance(gid), 0);
         this.#noteChar(font, code, p, advance, fm, adv ?? ttf.advance(gid), ttf.ascender, ttf, gid);
       }
-      if (xs || ys) {
-        const v = applyVector(gs.ctm, xs?.[i] ?? 0, ys?.[i] ?? 0);
-        p = [p[0] + v[0], p[1] + v[1]];
-      } else if (advance) p = [p[0] + advance[0], p[1] + advance[1]];
+      const v = applyVector(gs.ctm, xs?.[i] ?? 0, ys?.[i] ?? 0);
+      p = [p[0] + v[0], p[1] + v[1]];
     }
     gs.cur = p;
+    // the characters are text of the page only where they are painted (FR-070): TextPath keeps
+    // them with the path until it is painted, Text needs a brush and a place inside the clip
+    const chars = this.chars.splice(firstChar);
+    if (toPath) {
+      const held = gs.pathChars?.path === gs.path ? gs.pathChars.chars : [];
+      gs.pathChars = { path: gs.path, chars: [...held, ...chars] };
+    } else if (brush) this.#keepVisibleChars(chars);
     if (!polys.length) return;
     // pseudo-bold (XL20 SetCharBoldValue): the outlines grow by bold value × character height
-    // (user units), half inside and half outside, drawn as a round-joined stroke of the outline
-    if (gs.charBold > 0 && gs.font.size > 0) {
+    // (user units), half inside and half outside, drawn as a round-joined stroke of the outline;
+    // outlines taken into the path are not emboldened (XL20 p. 199)
+    if (gs.charBold > 0 && gs.font.size > 0 && !toPath) {
       const path = polys.map((pts) => ({ pts, closed: true }));
       const stroke = strokePolygons({ ...gs, ctm: [1, 0, 0, 1, 0, 0], path, penWidth: gs.charBold * gs.font.size * meanScale(gs.ctm), cap: 1, join: 1, dash: null });
       polys.push(...stroke.polys);
@@ -1087,6 +1122,20 @@ export class XlInterpreter {
     const adv = Math.hypot(advance[0], advance[1]);
     const em = Math.hypot(m[2], m[3]) * h;
     this.chars.push({ f, code, lx: p[0], ly: p[1], adv, h: Math.max(1, em), box, font: font.name, kind: font.kind, row: this.row });
+  }
+
+  /**
+   * Adds characters to the page text whose box is inside the clip.
+   * @param {object[]} chars Characters noted by #noteChar.
+   * @returns {void}
+   */
+  #keepVisibleChars(chars) {
+    if (!chars.length) return;
+    const { clip, region } = this.#clipFields();
+    for (const c of chars) {
+      const b = c.box;
+      if (intersectBox([b[0] - 1, b[1] - 1, b[2] + 1, b[3] + 1], clip, region)) this.chars.push(c);
+    }
   }
 
   /**
@@ -1240,7 +1289,7 @@ export function patternPixels(pat) {
   const f = imageFormat(byName(pat.begin, 0xb3), pat.color);
   const px = newPixels(f);
   const st = {};
-  for (const b of pat.blocks) decodeBlock(f, byName(b.attrs, 0xb4), b.data ?? new Uint8Array(0), px, st);
+  for (const b of pat.blocks) decodeBlock(f, byName(b.attrs, 0xb4), b.data ?? new Uint8Array(0), px, st, b.jpeg ?? null);
   return { f, px };
 }
 
@@ -1256,7 +1305,8 @@ export function patternColor(pat) {
   if (c) return c;
   const { f, px } = patternPixels(pat);
   c = averageColor(f, px);
-  PATTERN_COLORS.set(pat, c);
+  // a JPEG block is decoded before the page is drawn: keep no color made without it
+  if (!pat.blocks.some((b) => b.jpeg === undefined && num(byName(b.attrs, 0xb4).CompressMode, 0) === 2)) PATTERN_COLORS.set(pat, c);
   return c;
 }
 

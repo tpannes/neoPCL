@@ -15,6 +15,7 @@ import { substituteLabel } from '../fonts/substitutes.js';
 import { XlScanner } from './scanner.js';
 import { multiply, apply } from './state.js';
 import { Passthrough } from './passthrough.js';
+import { imageFormat, newPixels, decodeBlock, blockProblems, coverageProblem } from './images.js';
 
 /** Operators whose embedded data the index keeps (fonts, characters, patterns, streams, passthrough). */
 /** Operators that draw or need the page's coordinate system: legal only inside a page (XL20 §3.3, App. K IllegalOperatorSequence). */
@@ -70,7 +71,7 @@ const BOX_PATH = new Set(['RectanglePath', 'RoundRectanglePath', 'EllipsePath', 
 function indexGs() {
   return {
     space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false, hasPath: false,
-    path: null, pathKnown: true, pathRect: false, image: null, clip: null, holes: [], ctm: [1, 0, 0, 1, 0, 0], cur: null, penWidth: 1,
+    path: null, pathKnown: true, pathRect: false, copy: null, image: null, clip: null, holes: [], ctm: [1, 0, 0, 1, 0, 0], cur: null, penWidth: 1,
   };
 }
 
@@ -176,8 +177,39 @@ export function clippedOut(name, a, g) {
   const scale = g.ctm ? Math.max(Math.hypot(g.ctm[0], g.ctm[1]), Math.hypot(g.ctm[2], g.ctm[3])) : 1;
   const pad = (g.nullPen ? 0 : g.penWidth * scale * 5) + 1;
   if (c && (box[2] + pad < c[0] || box[0] - pad > c[2] || box[3] + pad < c[1] || box[1] - pad > c[3])) return true;
-  // a figure inside a rectangle cut out of the clip region leaves no mark either
-  return (g.holes ?? []).some((h) => box[0] - pad >= h[0] && box[2] + pad <= h[2] && box[1] - pad >= h[1] && box[3] + pad <= h[3]);
+  // a figure inside rectangles cut out of the clip region leaves no mark either
+  return covered([box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad], g.holes ?? []);
+}
+
+/**
+ * True if rectangles together cover a box: what is left of the box after taking away each
+ * rectangle in turn is empty.
+ * @param {number[]} box Box.
+ * @param {number[][]} rects Rectangles.
+ * @returns {boolean} Covered.
+ */
+function covered(box, rects) {
+  if (!rects.length) return false;
+  let left = [box];
+  for (const h of rects) {
+    const next = [];
+    for (const b of left) {
+      if (h[2] <= b[0] || h[0] >= b[2] || h[3] <= b[1] || h[1] >= b[3]) {
+        next.push(b);
+        continue;
+      }
+      // up to four pieces around the rectangle
+      if (b[1] < h[1]) next.push([b[0], b[1], b[2], h[1]]);
+      if (h[3] < b[3]) next.push([b[0], h[3], b[2], b[3]]);
+      const y0 = Math.max(b[1], h[1]);
+      const y1 = Math.min(b[3], h[3]);
+      if (b[0] < h[0]) next.push([b[0], y0, h[0], y1]);
+      if (h[2] < b[2]) next.push([h[2], y0, b[2], y1]);
+    }
+    left = next;
+    if (left.length > 64) return false;
+  }
+  return left.length === 0;
 }
 
 /**
@@ -196,6 +228,45 @@ function imageBox(a, cur, m) {
   const far = [cur[0] + m[0] * size[0] + m[2] * size[1], cur[1] + m[1] * size[0] + m[3] * size[1]];
   const corners = [cur, far, [cur[0] + m[0] * size[0], cur[1] + m[1] * size[0]], [cur[0] + m[2] * size[1], cur[1] + m[3] * size[1]]];
   return boxOfPoints(corners);
+}
+
+/**
+ * A clip set from a copy of the clip region (SetPathToClip, XL20 p. 118): the region is a clip
+ * box (null: the page) without hole rectangles; what cannot be followed exactly is widened, so a
+ * figure is never taken as hidden when it is not.
+ * @param {object} g Index graphics state.
+ * @param {{clip: number[]|null, holes: number[][]}} copy The copied region.
+ * @param {boolean} interior Interior (else exterior) clip.
+ * @param {boolean} replace SetClipReplace (else SetClipIntersect).
+ * @returns {void}
+ */
+function clipWithCopy(g, copy, interior, replace) {
+  const same = g.clip === copy.clip && (g.holes ?? []) === copy.holes;
+  if (interior) {
+    // the copy itself, or its intersection with the clip region
+    g.clip = replace || !g.clip ? copy.clip : copy.clip ? combine(g.clip, copy.clip, false) : g.clip;
+    g.holes = replace ? [...copy.holes] : [...(g.holes ?? []), ...copy.holes];
+    return;
+  }
+  if (!replace && same) {
+    // a region less its own copy is empty
+    g.clip = EMPTY;
+    g.holes = [];
+    return;
+  }
+  // the outside of the copy: the outside of its box, or the holes when it has no box
+  let clip = null;
+  let holes = [];
+  if (copy.clip && !copy.holes.length) holes = [copy.clip];
+  else if (!copy.clip && copy.holes.length) clip = copy.holes.reduce((a, b) => combine(a, b, true));
+  if (replace) {
+    g.clip = clip;
+    g.holes = holes;
+  } else {
+    if (clip) g.clip = g.clip ? combine(g.clip, clip, false) : clip;
+    for (const h of holes) if (g.clip) g.clip = cutBox(g.clip, h);
+    g.holes = [...(g.holes ?? []), ...holes];
+  }
 }
 
 /**
@@ -250,12 +321,13 @@ function trackGeometry(name, a, g) {
       break;
     }
     case 'SetClipReplace':
-      g.clip = interior && path ? path : null;
-      // the outside of a single upright rectangle path is a hole in the page (XL20 §5.7)
-      g.holes = !interior && g.pathRect && path ? [path] : [];
-      break;
     case 'SetClipIntersect':
-      if (interior && path) g.clip = g.clip ? combine(g.clip, path, false) : path;
+      if (g.copy) clipWithCopy(g, g.copy, interior, name === 'SetClipReplace');
+      else if (name === 'SetClipReplace') {
+        g.clip = interior && path ? path : null;
+        // the outside of a single upright rectangle path is a hole in the page (XL20 §5.7)
+        g.holes = !interior && g.pathRect && path ? [path] : [];
+      } else if (interior && path) g.clip = g.clip ? combine(g.clip, path, false) : path;
       else if (!interior && g.pathRect && path) {
         if (g.clip) g.clip = cutBox(g.clip, path);
         g.holes = [...(g.holes ?? []), path];
@@ -288,6 +360,9 @@ function trackGeometry(name, a, g) {
     if (b) add = toDefault(m, b);
   } else if (name === 'SetPathToClip' && g.clip) add = g.clip;
   g.cur = cur;
+  // the path is a copy of the clip region (SetPathToClip) until the path changes
+  if (name === 'SetPathToClip') g.copy = { clip: g.clip, holes: g.holes ?? [] };
+  else if (PATH_ADD.has(name) || PATH_CLEAR.has(name)) g.copy = null;
   // the path is exactly one upright rectangle (its box is its area)
   const upright = m && ((m[1] === 0 && m[2] === 0) || (m[0] === 0 && m[3] === 0));
   if (PATH_ADD.has(name)) g.pathRect = name === 'RectanglePath' && !g.hasPath && !!upright && !!add;
@@ -302,6 +377,33 @@ function trackGeometry(name, a, g) {
 }
 
 const NEED_DATA = new Set([OP.get('ReadFontHeader'), OP.get('ReadChar'), OP.get('ReadRastPattern'), OP.get('ReadStream'), OP.get('PassThrough')]);
+/**
+ * Store key of a raster pattern: the same ID may be defined once in each of the three scopes
+ * (XL20 pp. 184-185).
+ * @param {number} id PatternDefineID.
+ * @param {number} persistence 0 temporary, 1 page, 2 session.
+ * @returns {string} Key.
+ */
+export function patternKey(id, persistence) {
+  return `${id}:${Math.max(0, Math.min(2, persistence))}`;
+}
+
+/**
+ * The raster pattern a PatternSelectID selects: a temporary pattern before a page pattern before
+ * a session pattern with the same ID (XL20 pp. 184-185).
+ * @param {object} store Resource store.
+ * @param {number} id Pattern ID.
+ * @param {number} at Byte offset.
+ * @returns {{value: object}|null} The store version, or null if none exists.
+ */
+export function patternVersion(store, id, at) {
+  for (const life of [0, 1, 2]) {
+    const v = store.version('xlpattern', patternKey(id, life), at);
+    if (v) return v;
+  }
+  return null;
+}
+
 /** Resource kinds owned by a PCL XL session. */
 export const XL_RESOURCES = Object.freeze(['xlfont', 'xlchar', 'xlpattern', 'xlstream']);
 
@@ -376,6 +478,8 @@ export class XlIndexer {
     this.pattern = null;
     /** Patterns with page persistence (removed at EndPage). */
     this.pagePatterns = [];
+    /** @type {{key: string, depth: number}[]} Temporary patterns and the graphics state depth that defined them. */
+    this.tempPatterns = [];
     /** Color space stack for raster patterns (the pattern keeps its palette). */
     this.gs = [indexGs()];
     this.reported = new Set();
@@ -456,6 +560,29 @@ export class XlIndexer {
         return row;
       }
     }
+  }
+
+  /**
+   * Reports what is wrong with the data of a raster pattern (XL20 pp. 187-188, FR-061): the
+   * pattern is still used with the lines that could be decoded. JPEG blocks are decoded later.
+   * @param {{begin: object[], color: object, blocks: {attrs: object[], data: Uint8Array|null, at: number, dataAt?: number}[]}} p
+   *   Pattern definition.
+   * @param {number} at Offset of EndRastPattern.
+   * @returns {void}
+   */
+  #checkPattern(p, at) {
+    const f = imageFormat(byName(p.begin, OP.get('BeginRastPattern')), { space: p.color.space, palette: p.color.palette });
+    if (!f.width || !f.height) return;
+    const px = newPixels(f);
+    const st = {};
+    for (const b of p.blocks) {
+      const a = byName(b.attrs, OP.get('ReadRastPattern'));
+      const jpeg = num(a.CompressMode, 0) === 2;
+      const r = decodeBlock(f, a, b.data ?? new Uint8Array(0), px, st, null);
+      for (const pr of blockProblems(f, a, r, 'raster pattern', jpeg)) this.#report(pr.code, pr.message, pr.data ? b.dataAt ?? b.at : b.at);
+    }
+    const missing = coverageProblem(f, st, 'raster pattern');
+    if (missing) this.#report(missing.code, missing.message, at);
   }
 
   /**
@@ -636,7 +763,12 @@ export class XlIndexer {
         this.gs.at(-1).nullBrush = a.NullBrush !== undefined;
         break;
       case 'PopGS':
-        if (this.gs.length > 1) this.gs.pop();
+        if (this.gs.length > 1) {
+          const depth = this.gs.length;
+          for (const t of this.tempPatterns.filter((x) => x.depth >= depth)) store.remove('xlpattern', t.key, at + 1);
+          this.tempPatterns = this.tempPatterns.filter((x) => x.depth < depth);
+          this.gs.pop();
+        }
         break;
       case 'SetColorSpace': {
         const g = this.gs.at(-1);
@@ -649,13 +781,17 @@ export class XlIndexer {
         this.pattern = { id: num(a.PatternDefineID, 0), persistence: num(a.PatternPersistence, 0), begin: e.attrs, color: { ...this.gs.at(-1) }, blocks: [], row, at };
         break;
       case 'ReadRastPattern':
-        if (this.pattern) this.pattern.blocks.push({ attrs: e.attrs, data: null });
+        if (this.pattern) this.pattern.blocks.push({ attrs: e.attrs, data: null, at });
         break;
       case 'EndRastPattern':
         if (this.pattern) {
           const p = this.pattern;
-          store.define('xlpattern', p.id, p, at);
-          if (p.persistence !== 2) this.pagePatterns.push(p.id);
+          this.#checkPattern(p, at);
+          const key = patternKey(p.id, p.persistence);
+          store.define('xlpattern', key, p, at);
+          // page patterns end with the page, temporary ones also when their graphics state is popped
+          if (p.persistence === 0) this.tempPatterns.push({ key, depth: this.gs.length });
+          else if (p.persistence !== 2) this.pagePatterns.push(key);
           this.pattern = null;
         }
         break;
@@ -821,7 +957,10 @@ export class XlIndexer {
       }
       case OP.get('ReadRastPattern'): {
         const b = this.pattern?.blocks.at(-1);
-        if (b) b.data = e.data.slice();
+        if (b) {
+          b.data = e.data.slice();
+          b.dataAt = e.dataOffset ?? e.offset;
+        }
         break;
       }
       default:
@@ -904,8 +1043,9 @@ export class XlIndexer {
     p.fonts = [...p.fontNames];
     delete p.fontNames;
     p.streams = [...p.streams];
-    for (const id of this.pagePatterns) this.o.store.remove('xlpattern', id, end);
+    for (const key of [...this.pagePatterns, ...this.tempPatterns.map((t) => t.key)]) this.o.store.remove('xlpattern', key, end);
     this.pagePatterns = [];
+    this.tempPatterns = [];
     this.pass?.close();
     const whole = p.wholeJob;
     delete p.wholeJob;

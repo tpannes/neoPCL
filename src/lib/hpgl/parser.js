@@ -132,14 +132,17 @@ export class HpglParser {
     }
     if (op === 'DT') {
       // DT t[,mode]: the terminator is the byte right after DT; "DT;" restores ETX
+      // the default is reported too: the HP-GL/2 state keeps it for the next block (TRM 23-44)
       if (i >= n) {
         if (!final) return -1;
         this.#setTerminator(3, 1);
+        this.on({ op, args: [3, 1], text: [], data: null, offset });
         return n;
       }
       const t = b[i];
       if (t === 0x3b) {
         this.#setTerminator(3, 1);
+        this.on({ op, args: [3, 1], text: [], data: null, offset });
         return i + 1;
       }
       let j = i + 1;
