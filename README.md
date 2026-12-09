@@ -1,4 +1,9 @@
-# neoPCL
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="src/viewer/assets/logos/neopcl-logo-dark.svg">
+    <img src="src/viewer/assets/logos/neopcl-logo.svg" alt="neoPCL" width="400">
+  </picture>
+</h1>
 
 A modern, web-based viewer for PCL print jobs (PCL 5e and PCL 5c, PCL XL (PCL 6) up to class 3.0,
 with PJL). Everything runs in the browser; files never leave your device — there is no server component, no upload and no
