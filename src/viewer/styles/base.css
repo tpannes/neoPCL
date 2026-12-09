@@ -9,6 +9,7 @@
   --bg: #f5f4f8;
   --surface: #ffffff;
   --surface-alt: #f0eef5;
+  --shine: rgba(255, 255, 255, 0.55);
   --border: #e0dce8;
   --text: #1c1726;
   --text-muted: #625b70;
@@ -40,6 +41,7 @@
     --bg: #141118;
     --surface: #1d1922;
     --surface-alt: #27222e;
+    --shine: rgba(255, 255, 255, 0.75);
     --border: #393142;
     --text: #ebe7f0;
     --text-muted: #a49cb0;
@@ -65,6 +67,7 @@
   --bg: #141118;
   --surface: #1d1922;
   --surface-alt: #27222e;
+  --shine: rgba(255, 255, 255, 0.75);
   --border: #393142;
   --text: #ebe7f0;
   --text-muted: #a49cb0;
@@ -747,10 +750,42 @@ dialog.fonts h3 {
   to { opacity: 1; transform: none; }
 }
 
-/* The large written-out logo as letterhead (about 88px high, narrower on phones). */
+/* The large written-out logo as letterhead (about 88px high, narrower on phones), with a glint
+   of light (app-shell.js shiningLogo): the shine layer lies exactly over the image and is masked
+   with the logo's shape, so only the logo lights up. A narrow, slanted band of light glides
+   across in about 3.5 s, rests, and comes again every 9 s, rising and falling a little. */
 .welcome .welcome-logo {
+  position: relative;
   display: block;
   width: min(315px, 100%);
+}
+
+.welcome-shine {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  mask-size: 100% 100%;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: 100% 100%;
+  -webkit-mask-repeat: no-repeat;
+  background: linear-gradient(105deg, transparent 43%, var(--shine) 50%, transparent 57%) no-repeat;
+  background-size: 300% 140%;
+  background-position: 150% 0;
+  animation: welcome-shine 9s ease-in-out 1.2s infinite;
+}
+
+@keyframes welcome-shine {
+  0% { background-position: 150% 0; }
+  20% { background-position: 75% 40%; }
+  40% { background-position: -50% 10%; }
+  100% { background-position: -50% 10%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .welcome-shine {
+    animation: none;
+    display: none;
+  }
 }
 
 .welcome .welcome-logo img {

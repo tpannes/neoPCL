@@ -222,7 +222,7 @@ export class AppShell extends HTMLElement {
       ...WELCOME_FEATURES.map((key) => el('li', {}, icon('check'),
         el('span', { className: 'welcome-feature' }, el('strong', { i18n: `welcome.feature.${key}` }), el('span', { i18n: `welcome.feature.${key}.text` })))));
     const sheet = el('article', { className: 'welcome-sheet', attrs: { 'aria-labelledby': 'welcome-title' } },
-      el('span', { className: 'welcome-logo' }, ...logo()),
+      shiningLogo(),
       el('h1', { i18n: 'welcome.title', attrs: { id: 'welcome-title' } }),
       drop, features,
       el('p', { className: 'privacy' }, icon('lock'), el('span', { i18n: 'welcome.privacy' })));
@@ -785,3 +785,18 @@ export class AppShell extends HTMLElement {
 
 customElements.define('neopcl-app', AppShell);
 export { applyTranslations };
+
+/**
+ * The large logo with a slow glint of light gliding across it (base.css `.welcome-shine`): a
+ * layer over the image, masked with the logo's own shape so the light falls only on the logo,
+ * not on the box around it. Without motion when the system asks for reduced motion.
+ * @returns {HTMLElement} Logo.
+ */
+function shiningLogo() {
+  const shine = el('span', { className: 'welcome-shine', attrs: { 'aria-hidden': 'true' } });
+  // the light and the dark logo have the same shape
+  const mask = 'url("src/viewer/assets/logos/neopcl-logo.svg")';
+  shine.style.maskImage = mask;
+  shine.style.webkitMaskImage = mask;
+  return el('span', { className: 'welcome-logo' }, ...logo(), shine);
+}
