@@ -12,7 +12,7 @@ import { mediaSize, customSize, duplexOf } from './media.js';
 import { pageSize, CUSTOM_PAGE_SIZES } from '../pcl/state.js';
 import { residentFont, parseFontHeader } from './fonts.js';
 import { substituteLabel } from '../fonts/substitutes.js';
-import { XlScanner } from './scanner.js';
+import { XlScanner, scanAll } from './scanner.js';
 import { multiply, apply } from './state.js';
 import { Passthrough } from './passthrough.js';
 import { imageFormat, newPixels, decodeBlock, blockProblems, coverageProblem } from './images.js';
@@ -62,6 +62,8 @@ export function marksPage(name, nullPen, nullBrush, hasPath = true) {
 export function decodeScanLines(data, count, le) {
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const lines = [];
+  // both counts are positive (XL20 pp. 190-194)
+  if (count < 1) return { lines, problem: `IllegalAttributeValue: ScanLineRel NumberOfScanLines ${count} (at least 1 expected)` };
   let p = 0;
   for (let l = 0; l < count; l++) {
     if (p + 8 > data.length) return { lines, problem: `MissingData: ScanLineRel data ends in scan line ${l + 1} of ${count}` };
@@ -71,6 +73,7 @@ export function decodeScanLines(data, count, le) {
     const n = dv.getUint16(p + 5, le);
     const type = data[p + 7];
     if (type !== 0 && type !== 2) return { lines, problem: `IllegalDataValue: ScanLineRel x pair data type ${type} (eUByte or eUInt16 expected)` };
+    if (n < 1) return { lines, problem: `IllegalDataValue: ScanLineRel scan line ${l + 1} has no x pairs (at least 1 expected)` };
     p += 8;
     const sz = type === 2 ? 2 : 1;
     if (p + 2 * sz * n > data.length) return { lines, problem: `MissingData: ScanLineRel data ends in the x pairs of scan line ${l + 1}` };
@@ -675,47 +678,31 @@ export class XlIndexer {
     this.#sequence(op.name, at, row);
     // consecutive PassThrough blocks are one PCL 5 stream (XL30 §2.2); any other operator ends it
     if (op.name !== 'PassThrough') this.pass?.close();
-    const g = this.gs.at(-1);
-    // NewPath leaves no current cursor until a new subpath starts (XL20 p. 83, App. K)
-    // (an image placed at the cursor too: BeginImage without DestinationBox)
-    const noCursor = g.noCursor && (CURSOR_OPS.has(op.name) || (op.name === 'BeginImage' && !a.DestinationBox));
-    if (noCursor) {
-      this.#report('xlSequence', `CurrentCursorUndefined: ${op.name} after NewPath has no current cursor; the operator is ignored`, at, { key: `nocur${at}`, commandRow: row });
-    }
-    if (op.name === 'BeginImage') this.imageIgnored = noCursor;
-    // scan lines belong between BeginScan and EndScan (XL20 pp. 190-195)
-    if (op.name === 'BeginScan') this.inScan = true;
-    else if (op.name === 'EndScan') this.inScan = false;
-    else if (op.name === 'BeginPage' || op.name === 'EndPage') {
+    if (op.name === 'BeginPage' || op.name === 'EndPage') {
       // a scan block ends with its page: the next page starts without one
       if (op.name === 'EndPage' && this.inScan) {
         this.#report('xlSequence', 'IllegalOperatorSequence: BeginScan without EndScan before EndPage', at, { key: `scanend${at}`, commandRow: row });
       }
       this.inScan = false;
     }
-    const strayScan = op.name === 'ScanLineRel' && !this.inScan;
+    // ExecStream marks the page when the stream's operators do, under the state at the call
+    // (XL30 §2.2.1.2.1); the other operators by themselves
+    let effect;
+    if (op.name === 'ExecStream') effect = { noCursor: false, strayScan: false, marks: this.#runStream(str(a.StreamName), at) };
+    else effect = this.#effect(op.name, a);
+    const { noCursor, strayScan } = effect;
+    if (noCursor) {
+      this.#report('xlSequence', `CurrentCursorUndefined: ${op.name} after NewPath has no current cursor; the operator is ignored`, at, { key: `nocur${at}`, commandRow: row });
+    }
     this.scanCount = op.name === 'ScanLineRel' && !strayScan && !noCursor ? num(a.NumberOfScanLines, 1) : null;
     if (strayScan) {
       this.#report('xlSequence', 'IllegalOperatorSequence: ScanLineRel outside BeginScan … EndScan; the operator is ignored', at, { key: `scan${at}`, commandRow: row });
     }
-    if (op.name === 'NewPath') g.noCursor = true;
-    else if (op.name === 'SetCursor' || (PATH_ADD.has(op.name) && !noCursor)) g.noCursor = false;
-    // a null brush leaves out what a ROP using the paint would draw: images, text and fills have
-    // no effect then (XL20 p. 125); with a ROP of the source alone they still print (XL20 p. 123)
-    const paintRop = ((g.rop >> 4) & 0x0f) !== (g.rop & 0x0f);
-    // ROP 170 (D) leaves the destination as it is (XL20 App. M); a stream marks only through
-    // the marking operators it runs
-    const noEffect = (op.name === 'ReadImage' && (this.imageIgnored || (g.nullBrush && paintRop))) || noCursor || strayScan
-      || (op.name === 'ExecStream' ? !this.#streamMarks(str(a.StreamName), at) : g.rop === 0xaa);
-    const nullBrush = g.nullBrush && paintRop;
-    if (this.page && !this.page.marked && !noEffect && marksPage(op.name, g.nullPen, nullBrush, g.hasPath) && !clippedOut(op.name, a, g)) {
+    if (this.page && !this.page.marked && effect.marks) {
       // the interpreter ends whole-job passthrough at the same operator
       this.page.marked = true;
       this.page.markAt = at;
     }
-    trackGeometry(op.name, a, g);
-    if (PATH_ADD.has(op.name)) g.hasPath = true;
-    else if (PATH_CLEAR.has(op.name)) g.hasPath = false;
     const lenAttr = DATA_LENGTH_ATTR[op.name];
     this.declared = lenAttr && typeof a[lenAttr] === 'number' ? { op: op.name, attr: lenAttr, n: a[lenAttr] } : null;
     switch (op.name) {
@@ -793,7 +780,7 @@ export class XlIndexer {
         break;
       }
       case 'BeginStream':
-        this.streamDef = { name: str(a.StreamName), parts: [], at, row, reading: false, size: 0, blocks: [], rows: new Map(), fonts: new Set(), calls: new Set(), marks: false, scanner: null, rest: null };
+        this.streamDef = { name: str(a.StreamName), parts: [], at, row, reading: false, size: 0, blocks: [], rows: new Map(), fonts: new Set(), calls: new Set(), scanner: null, rest: null };
         this.streamDefs.set(row, this.streamDef.name);
         break;
       case 'ExecStream': {
@@ -823,7 +810,7 @@ export class XlIndexer {
           const sd = this.streamDef;
           if (sd.rest?.length) this.#streamRows(new Uint8Array(0), at, this.#pageNumber(), true);
           store.define('xlstream', sd.name, {
-            name: sd.name, data: concat(sd.parts), row: sd.row, littleEndian: this.stream?.littleEndian ?? true, rows: sd.rows, fonts: [...sd.fonts], calls: [...sd.calls], marks: sd.marks,
+            name: sd.name, data: concat(sd.parts), row: sd.row, littleEndian: this.stream?.littleEndian ?? true, rows: sd.rows, fonts: [...sd.fonts], calls: [...sd.calls],
           }, at);
           this.streamDef = null;
         }
@@ -892,21 +879,99 @@ export class XlIndexer {
   }
 
   /**
-   * True if running a stored stream may mark the page: it, or a stream it runs, has a marking
-   * operator. An unknown stream marks nothing.
+   * Runs a stored stream's operators on the index graphics state (ExecStream, XL20 §5.11): what
+   * it changes (pen, brush, ROP, cursor, path, clip, scan block, the graphics state stack) holds
+   * after it, and it marks the page when one of its operators marks it under the state in
+   * effect then. Problems inside the stream are not reported again here.
    * @param {string} name Stream name.
    * @param {number} at Offset of ExecStream.
-   * @returns {boolean} Result.
+   * @param {number} [depth] Nesting depth.
+   * @returns {boolean} The stream marks the page.
    */
-  #streamMarks(name, at) {
-    const seen = new Set();
-    const visit = (n) => {
-      if (seen.has(n)) return false;
-      seen.add(n);
-      const def = this.o.store.get('xlstream', n, at);
-      return !!def && (def.marks || (def.calls ?? []).some(visit));
-    };
-    return visit(name);
+  #runStream(name, at, depth = 0) {
+    const def = this.o.store.get('xlstream', name, at);
+    if (!def || depth > 32) return false;
+    const header = def.data[0] === 0x28 || def.data[0] === 0x29 || def.data[0] === 0x27;
+    let marks = false;
+    for (const ev of scanAll(def.data, 0, { littleEndian: def.littleEndian, header })) {
+      if (ev.kind !== 'xlop') continue;
+      const opName = OPERATORS.get(ev.tag)?.name;
+      if (!opName) continue;
+      const a = byName(ev.attrs, ev.tag);
+      if (opName === 'ExecStream') {
+        if (this.#runStream(str(a.StreamName), at, depth + 1)) marks = true;
+        continue;
+      }
+      const effect = this.#effect(opName, a);
+      if (effect.marks) marks = true;
+      this.#stateOp(opName, a);
+    }
+    return marks;
+  }
+
+  /**
+   * The part of an operator's handling that depends on and changes the graphics state: the
+   * current cursor, the scan block, whether the operator marks the page, the tracked geometry
+   * and the current path.
+   * @param {string} name Operator name.
+   * @param {Record<string, *>} a Attributes.
+   * @returns {{noCursor: boolean, strayScan: boolean, marks: boolean}} What the operator does.
+   */
+  #effect(name, a) {
+    const g = this.gs.at(-1);
+    // NewPath leaves no current cursor until a new subpath starts (XL20 p. 83, App. K)
+    // (an image placed at the cursor too: BeginImage without DestinationBox)
+    const noCursor = g.noCursor && (CURSOR_OPS.has(name) || (name === 'BeginImage' && !a.DestinationBox));
+    if (name === 'BeginImage') this.imageIgnored = noCursor;
+    // scan lines belong between BeginScan and EndScan (XL20 pp. 190-195)
+    if (name === 'BeginScan') this.inScan = true;
+    else if (name === 'EndScan') this.inScan = false;
+    const strayScan = name === 'ScanLineRel' && !this.inScan;
+    if (name === 'NewPath') g.noCursor = true;
+    else if (name === 'SetCursor' || (PATH_ADD.has(name) && !noCursor)) g.noCursor = false;
+    // a null brush leaves out what a ROP using the paint would draw: images, text and fills have
+    // no effect then (XL20 p. 125); with a ROP of the source alone they still print (XL20 p. 123);
+    // ROP 170 (D) leaves the destination as it is (XL20 App. M)
+    const paintRop = ((g.rop >> 4) & 0x0f) !== (g.rop & 0x0f);
+    const noEffect = (name === 'ReadImage' && (this.imageIgnored || (g.nullBrush && paintRop))) || noCursor || strayScan || g.rop === 0xaa;
+    const marks = !noEffect && marksPage(name, g.nullPen, g.nullBrush && paintRop, g.hasPath) && !clippedOut(name, a, g);
+    trackGeometry(name, a, g);
+    if (PATH_ADD.has(name)) g.hasPath = true;
+    else if (PATH_CLEAR.has(name)) g.hasPath = false;
+    return { noCursor, strayScan, marks };
+  }
+
+  /**
+   * Graphics state operators (XL20 §5.4, §5.6): the stack, the default state, the ROP and null
+   * pen and brush sources.
+   * @param {string} name Operator name.
+   * @param {Record<string, *>} a Attributes.
+   * @returns {boolean} The operator was one of them.
+   */
+  #stateOp(name, a) {
+    switch (name) {
+      case 'PushGS':
+        this.gs.push({ ...this.gs.at(-1) });
+        return true;
+      case 'SetDefaultGS':
+        // the default graphics state (XL20 §5.4): RGB color space, black pen and brush
+        Object.assign(this.gs.at(-1), { space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false, rop: 252 });
+        return true;
+      case 'SetROP':
+        this.gs.at(-1).rop = num(a.ROP3, 252);
+        return true;
+      case 'SetPenSource':
+        this.gs.at(-1).nullPen = a.NullPen !== undefined;
+        return true;
+      case 'SetBrushSource':
+        this.gs.at(-1).nullBrush = a.NullBrush !== undefined;
+        return true;
+      case 'PopGS':
+        if (this.gs.length > 1) this.gs.pop();
+        return true;
+      default:
+        return false;
+    }
   }
 
   /**
@@ -958,9 +1023,6 @@ export class XlIndexer {
         else if (ev.kind === 'xlunknown') row = c.append(KIND.unknown, at, length, 0xffff, ev.reason === 'space' ? NaN : (ev.tag ?? NaN), pg, ev.reason === 'space' ? flags : flags | FLAG.malformed);
         else {
           row = c.append(KIND.xlop, at, length, XL_ID_BASE + ev.tag, ev.tag, pg, flags);
-          // a stream that draws nothing itself (comments, state only) leaves the page unmarked
-          const opName = OPERATORS.get(ev.tag)?.name;
-          if (MARKING.has(opName) && opName !== 'ExecStream') sd.marks = true;
           if (ev.tag === OP.get('SetFont')) {
             const a = byName(ev.attrs, ev.tag);
             if (a.FontName) sd.fonts.add(str(a.FontName));
@@ -1003,7 +1065,7 @@ export class XlIndexer {
       r = { ...residentFont(name), pages: new Set(), at };
       this.fontRequests.set(name, r);
       const how = r.known ? '' : ' (unknown name, chosen by its style)';
-      this.#report('fontSubstituted', `The printer font ${r.name} is not in the job; ${substituteLabel(r.file)} is used instead${how}`, at, { key: `xl${name}`, commandRow: row });
+      this.#report('fontSubstituted', `The printer font ${r.name} is not in the job; ${substituteLabel(r.file)} is used instead${how}`, at, { key: `xl${name}`, commandRow: row, params: { xlName: name } });
     }
     if (this.page) r.pages.add(this.page.number);
   }
@@ -1096,13 +1158,22 @@ export class XlIndexer {
   #beginPage(e, a) {
     const d = this.o.defaults();
     let media = null;
-    if (a.CustomMediaSize) media = customSize(a.CustomMediaSize, num(a.CustomMediaSizeUnits, 0));
+    // a page has a standard or a custom size, not both; a custom size needs its units
+    // (XL20 p. 48, App. K)
+    if (a.CustomMediaSize && a.MediaSize !== undefined) {
+      this.#report('xlAttribute', 'IllegalAttributeCombination: BeginPage has both MediaSize and CustomMediaSize; the custom size is used', e.offset, { severity: 'warning', key: `mediaboth${e.offset}` });
+    }
+    const customUnits = a.CustomMediaSize && a.CustomMediaSizeUnits === undefined;
+    if (customUnits) {
+      this.#report('xlAttribute', 'MissingAttribute: BeginPage has CustomMediaSize without CustomMediaSizeUnits; the custom size is ignored', e.offset, { severity: 'warning', key: `mediaunits${e.offset}` });
+    }
+    if (a.CustomMediaSize && !customUnits) media = customSize(a.CustomMediaSize, num(a.CustomMediaSizeUnits, 0));
     else if (a.MediaSize !== undefined) media = mediaSize(typeof a.MediaSize === 'number' ? a.MediaSize : str(a.MediaSize));
     if (!media && a.MediaSize !== undefined && num(a.MediaSize, -1) !== 96) {
       this.#report('xlAttribute', `IllegalAttributeValue: unknown MediaSize ${typeof a.MediaSize === 'number' ? a.MediaSize : str(a.MediaSize)}`, e.offset, { severity: 'warning' });
     }
     // an omitted MediaSize keeps the last size; an unknown one selects the default size (XL20 p. 52)
-    if (media) media = { ...media, custom: !!a.CustomMediaSize };
+    if (media) media = { ...media, custom: !!a.CustomMediaSize && !customUnits };
     else if (a.MediaSize === undefined) media = this.lastMedia;
     if (!media) {
       const s = pageSize(d.pageSize ?? 26) ?? pageSize(26);

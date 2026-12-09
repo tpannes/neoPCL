@@ -655,9 +655,96 @@ export class HpglContext {
       this.interp.marked = true;
       return;
     }
+    // hatching (FT 3) and cross-hatching (FT 4) are lines (TRM 22-9)
+    if (gl.ft.type === 3 || gl.ft.type === 4) {
+      const lines = this.#hatchLines(polys, rule);
+      if (lines) {
+        this.#emit(lines.map((p) => this.#devicePoints(p)), 'nonzero', this.#paint(this.#penColor(gl.sp), 1), 1);
+        return;
+      }
+    }
     const dev = polys.map((p) => this.#devicePoints(p));
     // a fill type of 2 (solid unidirectional) is drawn like 1
     this.#emit(dev, rule, this.#paint(this.#penColor(gl.sp), this.#fillDensity()), 2);
+  }
+
+  /**
+   * The lines of a hatched fill (FT 3; FT 4 adds the lines at right angles, TRM 22-9): parallel
+   * lines of the pen's width at the fill angle, `spacing` apart (current units; 0 means 1 % of
+   * the P1-P2 diagonal), through the anchor corner (AC), cut to the inside of the polygons.
+   * @param {number[][]} polys Polygons (plotter units).
+   * @param {'nonzero'|'evenodd'} rule Fill rule.
+   * @returns {number[][]|null} The lines as thin rectangles (plotter units), or null when there
+   *   would be too many to draw them one by one.
+   */
+  #hatchLines(polys, rule) {
+    const gl = this.gl;
+    const ft = gl.ft;
+    let spacing = ft.a > 0 ? Math.hypot(...this.#deltaToPlu(ft.a, 0)) : 0;
+    if (!(spacing > 0)) spacing = 0.01 * Math.hypot(gl.p2[0] - gl.p1[0], gl.p2[1] - gl.p1[1]);
+    if (!(spacing > 0)) return null;
+    const half = this.#lineWidth() / this.#dotsPerPlu() / 2;
+    const anchor = gl.ac ? this.#toPlu(gl.ac[0], gl.ac[1]) : [0, 0];
+    const out = [];
+    const angles = ft.type === 4 ? [ft.b, ft.b + 90] : [ft.b];
+    for (const deg of angles) {
+      const t = (deg * Math.PI) / 180;
+      const c = Math.cos(t);
+      const sn = Math.sin(t);
+      // u along the lines, v across them, measured from the anchor corner
+      const local = polys.map((p) => {
+        const q = new Array(p.length);
+        for (let i = 0; i < p.length; i += 2) {
+          const dx = p[i] - anchor[0];
+          const dy = p[i + 1] - anchor[1];
+          q[i] = dx * c + dy * sn;
+          q[i + 1] = -dx * sn + dy * c;
+        }
+        return q;
+      });
+      let v0 = Infinity;
+      let v1 = -Infinity;
+      for (const q of local) for (let i = 1; i < q.length; i += 2) {
+        v0 = Math.min(v0, q[i]);
+        v1 = Math.max(v1, q[i]);
+      }
+      const k0 = Math.ceil(v0 / spacing);
+      const k1 = Math.floor(v1 / spacing);
+      if (k1 - k0 > 20000) return null;
+      const back = (u, v) => [anchor[0] + u * c - v * sn, anchor[1] + u * sn + v * c];
+      for (let k = k0; k <= k1; k++) {
+        const v = k * spacing;
+        const cross = [];
+        for (const q of local) {
+          const n = q.length;
+          for (let i = 0; i < n; i += 2) {
+            const j = (i + 2) % n;
+            const va = q[i + 1];
+            const vb = q[j + 1];
+            if (va === vb || v < Math.min(va, vb) || v >= Math.max(va, vb)) continue;
+            cross.push([q[i] + ((v - va) * (q[j] - q[i])) / (vb - va), vb > va ? 1 : -1]);
+          }
+        }
+        cross.sort((a, b) => a[0] - b[0]);
+        const segment = (ua, ub) => {
+          if (ub > ua) out.push([...back(ua, v - half), ...back(ub, v - half), ...back(ub, v + half), ...back(ua, v + half)]);
+        };
+        if (rule === 'evenodd') {
+          for (let i = 0; i + 1 < cross.length; i += 2) segment(cross[i][0], cross[i + 1][0]);
+        } else {
+          // inside while the winding number is not 0
+          let wind = 0;
+          let from = 0;
+          for (const [u, d] of cross) {
+            const was = wind;
+            wind += d;
+            if (was === 0 && wind !== 0) from = u;
+            else if (was !== 0 && wind === 0) segment(from, u);
+          }
+        }
+      }
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------- vectors

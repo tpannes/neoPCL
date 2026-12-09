@@ -269,6 +269,8 @@ export class Interpreter {
     this.#endRaster(end);
     this.underlineLine = null;
     const s = this.s;
+    // an overstrike does not reach the next page
+    s.overstrike = null;
     // look the overlay up just before the page end: a reset at `end` deletes temporary macros
     if (s.overlay !== null && !this.inOverlay) this.#runMacro(s.overlay, Math.max(0, (this.depth > 0 ? this.callOffset : end - 1)), this.row, 'overlay');
     // a page that ends inside a macro (IG 18.7 rule 1) ends after the macro's call; the next
@@ -605,7 +607,12 @@ export class Interpreter {
         break;
       // 0 prints the current page without changing the source (IG 7-8)
       case '&lH':
-        if (iv !== 0) s.paperSource = iv;
+        // sources outside the range of the reference (-2 to 7) are not there: the paper comes
+        // from the default source (IG 7-8)
+        if (iv !== 0 && (iv < -2 || iv > 7)) {
+          this.report('unsupportedValue', `Paper source ${iv} is outside -2 to 7; the default source is used`, t.offset, { key: `source${iv}` });
+          s.paperSource = 1;
+        } else if (iv !== 0) s.paperSource = iv;
         else if (this.marked) this.#eject(t.offset + t.length, t.offset + t.length, 'paper');
         break;
       case '&aP': {
@@ -1079,7 +1086,7 @@ export class Interpreter {
       if (this.page) r.pages.add(this.page);
       const name = r.typefaceName ? `${r.typefaceName} (${sel.typeface})` : `typeface ${sel.typeface}`;
       this.report('fontSubstituted', `The printer font ${name} is not in the job; ${substituteLabel(file)} is used instead`, at, {
-        key: `sub${key}`, params: { typeface: sel.typeface, name: r.typefaceName, substitute: substituteLabel(file), bold, italic },
+        key: `sub${key}`, params: { request: key, typeface: sel.typeface, name: r.typefaceName, substitute: substituteLabel(file), bold, italic },
       });
     }
     if (this.indexing && !unicodeTable(sel.symbolSet)) this.#unknownSymbolSet(sel.symbolSet, 'Roman-8 is used instead', at);
@@ -1226,7 +1233,8 @@ export class Interpreter {
           const who = font.id !== null ? `font ID ${font.id}` : 'the substitute font';
           this.report('missingGlyph', `Character ${c} is not in ${who}`, offset, { key: `g${font.id}:${c}`, params: { id: font.id, code: c } });
         }
-        adv = advances ? advances[i] : s.hmi;
+        // a code the font does not have prints as a space (TRM 8-28)
+        adv = advances ? advances[i] : font.fixed ? s.hmi : font.advanceU(0x20, at) ?? s.hmi;
       } else {
         adv = advances ? advances[i] : font.fixed ? s.hmi : dx;
         if (c !== 0x20) this.marked = true;

@@ -120,6 +120,20 @@ export function renderMarks(marks, page, o) {
  * @returns {[number, number, number, number]} x0, y0, x1, y1 in device dots.
  */
 export function markBounds(m) {
+  const b = drawnBounds(m);
+  // a clip rectangle cuts the marks other than paths (they are cut by their region)
+  if (!m.clip || m.t === 'path') return b;
+  const x0 = Math.max(b[0], m.clip[0]);
+  const y0 = Math.max(b[1], m.clip[1]);
+  return [x0, y0, Math.max(x0, Math.min(b[2], m.clip[2])), Math.max(y0, Math.min(b[3], m.clip[3]))];
+}
+
+/**
+ * Device bounds of what a mark draws before clipping.
+ * @param {object} m Mark.
+ * @returns {[number, number, number, number]} x0, y0, x1, y1 in device dots.
+ */
+function drawnBounds(m) {
   if (m.t === 'rect') return [m.x, m.y, m.x + m.w, m.y + m.h];
   if (m.t === 'path' || m.t === 'image') return m.bounds;
   let u0;

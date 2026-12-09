@@ -18,6 +18,8 @@ import { macroIdAt } from '../pcl/command-detail.js';
  */
 export function hitTest(marks, x, y) {
   for (let i = marks.length - 1; i >= 0; i--) {
+    // ROP 170 (D) leaves the page as it is: the mark below shows (XL20 App. M)
+    if (marks[i].paint?.rop === 0xaa) continue;
     const b = markBounds(marks[i]);
     if (x >= b[0] && x < b[2] && y >= b[1] && y < b[3] && insideImage(marks[i], x, y) && opaqueAt(marks[i], x, y) && insideClip(marks[i], x, y) && insidePath(marks[i], x, y)) {
       return { commandRow: marks[i].row, macroCallRow: marks[i].callRow >= 0 ? marks[i].callRow : null, bounds: b };

@@ -89,6 +89,8 @@ export class PageSearch {
     const before = keep ? this.hits[this.position] : null;
     this.query = query;
     if (!query || this.jobId === null) {
+      // a search still running is dropped, and so is its status
+      this.busy = false;
       this.hits = [];
       this.position = -1;
       this.unsearchable = [];

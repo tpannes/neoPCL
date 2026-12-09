@@ -149,7 +149,22 @@ export class Job {
    * @returns {object[]} Diagnostics.
    */
   diagnostics(filter) {
-    return this.ix.diagnostics.list(filter);
+    const list = this.ix.diagnostics.list(filter);
+    // a printer font the user gave a font for is drawn with that font (FR-042)
+    for (const d of list) {
+      if (d.code !== 'fontSubstituted' || !this.userFonts.length) continue;
+      let user;
+      if (d.params.xlName !== undefined) user = xlUserFont(this.userFonts, d.params.xlName);
+      else if (d.params.request !== undefined) {
+        const r = this.ix.fontRequests?.get(d.params.request);
+        user = r ? this.#userFontFor(r) : undefined;
+      }
+      if (!user) continue;
+      d.message = d.message.replace(/; .* is used instead.*$/, `; the user font ${user.label} is used instead`);
+      d.params.substitute = user.label;
+      d.params.source = 'user';
+    }
+    return list;
   }
 
   /**

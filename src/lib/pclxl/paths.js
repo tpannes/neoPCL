@@ -277,24 +277,51 @@ export function fillPolygons(path) {
  *   device dots.
  */
 export function strokePolygons(gs) {
-  const k = meanScale(gs.ctm);
+  const m = gs.ctm;
+  const k = meanScale(m);
+  // the pen is a circle in user space (XL20 p. 112): a matrix that scales the axes differently
+  // or shears makes it an ellipse, so the path is stroked in user space and mapped back
+  const conformal = Math.abs(m[0] - m[3]) < 1e-9 * k && Math.abs(m[1] + m[2]) < 1e-9 * k
+    || Math.abs(m[0] + m[3]) < 1e-9 * k && Math.abs(m[1] - m[2]) < 1e-9 * k;
+  const user = !conformal && k > 0;
+  const det = m[0] * m[3] - m[1] * m[2];
+  const toUser = (pts) => {
+    const q = new Array(pts.length);
+    for (let i = 0; i < pts.length; i += 2) {
+      const x = pts[i] - m[4];
+      const y = pts[i + 1] - m[5];
+      q[i] = (m[3] * x - m[2] * y) / det;
+      q[i + 1] = (m[0] * y - m[1] * x) / det;
+    }
+    return q;
+  };
   // a zero width draws the thinnest line the device can (one dot)
-  const w = Math.max(1, gs.penWidth * k);
+  const w = user ? Math.max(1 / k, gs.penWidth) : Math.max(1, gs.penWidth * k);
+  // dash lengths keep the device size they had when the dash was set (XL20 p. 110)
+  const dashUnit = (gs.dashK ?? k) / (user ? k : 1);
   const la = { cap: CAPS[gs.cap] ?? 1, join: JOINS[gs.join] ?? 1, miter: gs.miter || 10 };
   const out = [];
   for (const sp of gs.path) {
     if (sp.pts.length < 2) continue;
+    const spts = user ? toUser(sp.pts) : sp.pts;
     if (gs.dash && gs.dash.length) {
-      const pattern = gs.dash.map((d) => Math.abs(d) * k);
+      // an odd number of lengths runs twice, drawn and gap swapping (XL20 p. 110)
+      const lengths = gs.dash.length % 2 ? [...gs.dash, ...gs.dash] : gs.dash;
+      const pattern = lengths.map((d) => Math.abs(d) * dashUnit);
       if (pattern.every((d) => d === 0)) continue;
-      const pts = sp.closed ? [...sp.pts, sp.pts[0], sp.pts[1]] : sp.pts;
-      for (const piece of dashPolyline(pts, pattern, { pos: gs.dashOffset * k })) out.push(...strokePolyline(piece, w, la, false));
-    } else if (sp.pts.length === 2) {
+      const pts = sp.closed ? [...spts, spts[0], spts[1]] : spts;
+      for (const piece of dashPolyline(pts, pattern, { pos: gs.dashOffset * dashUnit })) out.push(...strokePolyline(piece, w, la, false));
+    } else if (spts.length === 2) {
       // a lone point is drawn only for round and square caps
-      if (gs.cap === 1 || gs.cap === 2) out.push(...strokePolyline(sp.pts, w, la, false));
-    } else out.push(...strokePolyline(sp.pts, w, la, sp.closed));
+      if (gs.cap === 1 || gs.cap === 2) out.push(...strokePolyline(spts, w, la, false));
+    } else out.push(...strokePolyline(spts, w, la, sp.closed));
   }
-  return { polys: out, minW: w };
+  const polys = user ? out.map((p) => {
+    const q = new Array(p.length);
+    for (let i = 0; i < p.length; i += 2) [q[i], q[i + 1]] = apply(m, p[i], p[i + 1]);
+    return q;
+  }) : out;
+  return { polys, minW: user ? Math.max(1, w * k) : w };
 }
 
 /** PCL XL line caps (App. G LineCap) → geometry.js codes (1 butt, 2 square, 3 triangular, 4 round). */

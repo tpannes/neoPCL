@@ -311,6 +311,7 @@ export class XlInterpreter {
         } else {
           gs.dash = Array.from(a.LineDashStyle);
           gs.dashOffset = num(a.DashOffset, 0);
+          gs.dashK = meanScale(gs.ctm);
         }
         break;
       case 'SetFillMode':
@@ -600,12 +601,13 @@ export class XlInterpreter {
    * The rasterizer paint for a texture color with the current ROP and transparency modes.
    * @param {number[]} color Texture color (a pattern's average color).
    * @param {object|null} [texture] Dot image of a raster pattern (patternTexture).
-   * @param {number|null} [rop] ROP3 in place of the current one (strokes).
+   * @param {number|null} [rop] ROP3 in place of the current one (strokes; their pattern is opaque).
    * @returns {object} Paint.
    */
   #paintOf(color, texture = null, rop = null) {
     const gs = this.gs;
-    const p = { color: color.slice(), density: 1, image: null, rop: rop ?? gs.rop, st: gs.sourceTx === 1, pt: gs.patternTx === 1 };
+    // a stroke draws the white texels of its pattern too (XL20 pp. 124-125)
+    const p = { color: color.slice(), density: 1, image: null, rop: rop ?? gs.rop, st: gs.sourceTx === 1, pt: rop === null && gs.patternTx === 1 };
     if (texture) Object.assign(p, { texels: texture, ref: texture.ref, axes: texture.axes, dots: texture.dots });
     return p;
   }

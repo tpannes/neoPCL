@@ -141,6 +141,8 @@ export function defaultState(ctm, pageClip) {
     miter: 10,
     dash: null,
     dashOffset: 0,
+    // device dots per user unit when the dash was set (its lengths keep that size, XL20 p. 110)
+    dashK: 1,
     fillMode: 0, // eNonZeroWinding
     clipMode: 0,
     rop: 252,

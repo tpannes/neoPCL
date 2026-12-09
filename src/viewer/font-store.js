@@ -2,7 +2,8 @@
  * User fonts kept on the device (FR-042): font files the user assigned to printer fonts, stored
  * in IndexedDB and reused in later sessions. Nothing leaves the browser.
  *
- * A record: `key` (typeface number or PCL XL font name + bold/italic, e.g. "4101:b"), `typeface`, `bold`, `italic`,
+ * A record: `key` (typeface number, or "xl:" and a PCL XL font name, + bold/italic, e.g. "4101:b" or
+ * "xl:Courier:"), `typeface`, `bold`, `italic`,
  * `fileName`, `bytes` (ArrayBuffer), `source` ('file' or 'localFont'), `addedAt` (ms).
  * Without IndexedDB (private windows, blocked storage) the store is empty and changes last only
  * for the session.
@@ -55,13 +56,39 @@ async function run(mode, fn) {
 }
 
 /**
- * Key of a user font.
+ * Key of a user font. A PCL XL font name gets its own prefix, so that a name made of digits does
+ * not share the key of the PCL 5 typeface number.
  * @param {number|string} typeface Typeface number (PCL 5) or font name (PCL XL).
  * @param {boolean} bold Bold.
  * @param {boolean} italic Italic.
  * @returns {string} Key.
  */
-export const fontKey = (typeface, bold, italic) => `${typeface}:${bold ? 'b' : ''}${italic ? 'i' : ''}`;
+export const fontKey = (typeface, bold, italic) => `${typeof typeface === 'string' ? 'xl:' : ''}${typeface}:${bold ? 'b' : ''}${italic ? 'i' : ''}`;
+
+/**
+ * The stored user font of a printer font, if any.
+ * @param {number|string} typeface Typeface number (PCL 5) or font name (PCL XL).
+ * @param {boolean} bold Bold.
+ * @param {boolean} italic Italic.
+ * @returns {Promise<object|undefined>} Record.
+ */
+export async function findUserFont(typeface, bold, italic) {
+  return (await listUserFonts()).find((r) => r.typeface === typeface && !!r.bold === !!bold && !!r.italic === !!italic);
+}
+
+/**
+ * Removes the user font of a printer font, also one stored under the key of earlier versions
+ * (a PCL XL name without its prefix).
+ * @param {number|string} typeface Typeface number (PCL 5) or font name (PCL XL).
+ * @param {boolean} bold Bold.
+ * @param {boolean} italic Italic.
+ * @returns {Promise<void>} Done.
+ */
+export async function removeUserFontOf(typeface, bold, italic) {
+  const found = await findUserFont(typeface, bold, italic);
+  if (found && found.key !== fontKey(typeface, bold, italic)) await removeUserFont(found.key);
+  await removeUserFont(fontKey(typeface, bold, italic));
+}
 
 /**
  * All stored user fonts.
@@ -83,7 +110,10 @@ export async function listUserFonts() {
  * @returns {Promise<object>} The stored record.
  */
 export async function putUserFont(f) {
-  const rec = { ...f, key: fontKey(f.typeface, f.bold, f.italic), addedAt: Date.now() };
+  const rec = { ...f, key: fontKey(f.typeface, f.bold, f.italic), addedAt: f.addedAt ?? Date.now() };
+  // a record of the same printer font under an earlier key goes
+  const old = await findUserFont(f.typeface, f.bold, f.italic);
+  if (old && old.key !== rec.key) await removeUserFont(old.key);
   memory.set(rec.key, rec);
   try {
     await run('readwrite', (st) => st.put(rec));

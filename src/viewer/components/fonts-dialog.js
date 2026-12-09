@@ -7,7 +7,7 @@
 
 import { el } from '../dom.js';
 import { t } from '../i18n/i18n.js';
-import { putUserFont, removeUserFont, fontKey } from '../font-store.js';
+import { putUserFont, removeUserFontOf, findUserFont } from '../font-store.js';
 
 /**
  * The kind of a downloaded font for the table.
@@ -175,11 +175,14 @@ export class FontsDialog {
    * @returns {Promise<void>} Done.
    */
   async #store(target, fileName, bytes, source) {
+    // a file that cannot be read leaves the font assigned before in place
+    const before = await findUserFont(target.typeface, target.bold, target.italic);
     await putUserFont({ ...target, fileName, bytes, source });
     const errors = await this.#apply();
     const mine = errors.find((e) => e.fileName === fileName);
     if (mine) {
-      await removeUserFont(fontKey(target.typeface, target.bold, target.italic));
+      if (before) await putUserFont(before);
+      else await removeUserFontOf(target.typeface, target.bold, target.italic);
       await this.#apply();
       this.message.textContent = t('fonts.invalid', { name: fileName, message: mine.message });
     } else this.message.textContent = t('fonts.added', { name: fileName });
@@ -192,7 +195,7 @@ export class FontsDialog {
    * @returns {Promise<void>} Done.
    */
   async #remove(target) {
-    await removeUserFont(fontKey(target.typeface, target.bold, target.italic));
+    await removeUserFontOf(target.typeface, target.bold, target.italic);
     await this.#apply();
     this.message.textContent = t('fonts.removed');
     await this.refresh();

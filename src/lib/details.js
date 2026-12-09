@@ -171,9 +171,11 @@ export function pageFacts(job, p) {
   const n = p.number;
   const size = p.size ?? pageSize(p.pageSize);
   const sheet = job.sheets().find((s) => s.front === n || s.back === n);
-  const fonts = p.fonts.map((id) => {
-    const v = ix.store.version('font', id, p.end - 1) ?? ix.store.list('font').filter((x) => x.id === id).pop()?.version;
-    return v?.value?.header ? fontFacts(id, v, [n]) : { id, name: null };
+  // the font versions the page printed with (the index notes them), else the one at its end
+  const fonts = p.fonts.flatMap((id) => {
+    const used = p.fontDefs ? ix.store.list('font').filter((x) => x.id === id && p.fontDefs.includes(x.version.definedAt)).map((x) => x.version) : [];
+    const versions = used.length ? used : [ix.store.version('font', id, p.end - 1) ?? ix.store.list('font').filter((x) => x.id === id).pop()?.version];
+    return versions.map((v) => (v?.value?.header ? fontFacts(id, v, [n]) : { id, name: null }));
   });
   const printerFonts = [...(ix.fontRequests?.values() ?? [])].filter((r) => r.pages.has(n)).map((r) => ({
     typeface: r.typeface, typefaceName: r.typefaceName, bold: r.bold, italic: r.italic,
