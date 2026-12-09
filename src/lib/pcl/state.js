@@ -133,6 +133,10 @@ export function createState(defaults = {}) {
     // cursor in U, logical page coordinates (y measured from the top of the logical page)
     x: 0, y: 0,
     posStack: [],
+    // advance of the last printed character and a pending proportional overstrike after a
+    // backspace ({prevX, prevAdv, at, y} in U), for BS (TRM 6-9)
+    lastAdvance: 0,
+    overstrike: null,
     // fonts
     fontSel: [{ id: null, symbolSet: 277, spacing: 0, pitch: 10, height: 12, style: 0, weight: 0, typeface: 4099 },
       { id: null, symbolSet: 277, spacing: 0, pitch: 10, height: 12, style: 0, weight: 0, typeface: 4099 }],

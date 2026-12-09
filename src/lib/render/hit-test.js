@@ -144,14 +144,15 @@ function glyphOpaqueAt(m, x, y) {
 }
 
 /**
- * True unless the mark has a path clip region (PCL XL) that leaves the point out, e.g. a hole
- * cut by an exterior clip.
+ * True unless the mark's clip rectangle or path clip region (PCL XL) leaves the point out, e.g. a
+ * hole cut by an exterior clip.
  * @param {object} m Mark.
  * @param {number} x Device x.
  * @param {number} y Device y.
  * @returns {boolean} Result.
  */
 function insideClip(m, x, y) {
+  if (m.clip && !(x + 0.5 >= m.clip[0] && x + 0.5 < m.clip[2] && y + 0.5 >= m.clip[1] && y + 0.5 < m.clip[3])) return false;
   return typeof m.region?.contains !== 'function' || m.region.contains(x + 0.5, y + 0.5);
 }
 

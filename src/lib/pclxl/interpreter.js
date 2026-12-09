@@ -27,8 +27,8 @@ import { imageFormat, newPixels, decodeBlock, averageColor, pixelColors, blockPr
 import { ClipRegion } from '../render/clip-region.js';
 import { usesTexture, markBounds } from '../render/rasterizer.js';
 import { U } from '../pcl/state.js';
-import { parseFontHeader, parseChar, XlTrueType, residentFont } from './fonts.js';
-import { charKey, marksPage, patternVersion } from './xl-index.js';
+import { parseFontHeader, parseChar, XlTrueType, residentFont, xlUserFont } from './fonts.js';
+import { charKey, marksPage, patternVersion, decodeScanLines } from './xl-index.js';
 import { substituteFont } from '../fonts/substitutes.js';
 import { substituteLabel } from '../fonts/substitutes.js';
 import { outlinePolygons } from '../fonts/truetype.js';
@@ -192,7 +192,7 @@ export class XlInterpreter {
    */
   #firstMark(name, at) {
     const markAt = this.page?.markAt;
-    if (markAt === undefined) return marksPage(name, this.gs.pen.kind === 'null', !this.#fillSource(), this.gs.path.length > 0);
+    if (markAt === undefined) return (name === 'ExecStream' || this.gs.rop !== 0xaa) && marksPage(name, this.gs.pen.kind === 'null', !this.#fillSource(), this.gs.path.length > 0);
     return markAt !== null && at >= markAt;
   }
 
@@ -247,8 +247,9 @@ export class XlInterpreter {
         break;
       case 'SetDefaultGS': {
         // the default graphics state has no current path (XL30 "Default Graphics State", p. 5)
+        // and the page's default CTM, as at BeginPage (XL21 pp. 21, 24-25)
         const fresh = defaultState(gs.defaultCtm, gs.pageClip);
-        this.gs = { ...fresh, ctm: gs.ctm, cur: gs.cur };
+        this.gs = { ...fresh, cur: gs.cur };
         break;
       }
       case 'SetPageDefaultCTM':
@@ -873,32 +874,18 @@ export class XlInterpreter {
     // outside BeginScan … EndScan the operator is ignored (reported by the index)
     const fill = this.#fillSource();
     if (this.o.textOnly || !fill || !this.scan) return;
-    const lines = num(a.NumberOfScanLines, 1);
-    const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    const le = this.dataLe;
-    let p = 0;
+    // malformed or cut-off data ends the lines (reported by the index)
+    const { lines } = decodeScanLines(data, num(a.NumberOfScanLines, 1), this.dataLe);
     const polys = [];
-    for (let l = 0; l < lines; l++) {
-      if (p + 8 > data.length) break;
-      p += 1; // XStart/YStart type: eSInt16
-      const xs = dv.getInt16(p, le);
-      const ys = dv.getInt16(p + 2, le);
-      const pairs = dv.getUint16(p + 4, le);
-      const wide = data[p + 6] === 2;
-      p += 7;
-      const sz = wide ? 2 : 1;
-      let ref = xs;
-      for (let i = 0; i < pairs; i++) {
-        if (p + 2 * sz > data.length) break;
-        const x0 = wide ? dv.getUint16(p, le) : data[p];
-        const x1 = wide ? dv.getUint16(p + sz, le) : data[p + sz];
-        p += 2 * sz;
-        const sa = ref + x0;
-        const sb = ref + x1;
+    for (const { x, y, pairs } of lines) {
+      let ref = x;
+      for (let i = 0; i < pairs.length; i += 2) {
+        const sa = ref + pairs[i];
+        const sb = ref + pairs[i + 1];
         ref = sb;
         if (sb <= sa) continue;
         const poly = [];
-        for (const [x, y] of [[sa, ys], [sb, ys], [sb, ys + 1], [sa, ys + 1]]) poly.push(...apply(gs.ctm, x, y));
+        for (const [px, py] of [[sa, y], [sb, y], [sb, y + 1], [sa, y + 1]]) poly.push(...apply(gs.ctm, px, py));
         polys.push(poly);
       }
     }
@@ -925,6 +912,9 @@ export class XlInterpreter {
       return f;
     }
     const resident = residentFont(name);
+    // a font the user added for this name draws it instead of the substitute
+    const user = xlUserFont(this.o.userFonts, name);
+    if (user) return { kind: 'resident', resident, ttf: user.ttf, name, user: true };
     const ttf = substituteFont(resident.file);
     if (!ttf) {
       this.report('fontSubstituted', `The printer font ${resident.name} cannot be drawn: its substitute ${substituteLabel(resident.file)} is not loaded`, at);
@@ -1104,8 +1094,8 @@ export class XlInterpreter {
     // the characters are XL text: drawn with the brush (or the source alone, see #fillSource),
     // the ROP and the clip of the XL graphics state, and they move the cursor only by
     // XSpacingData and YSpacingData, an omitted one by 0 (XL20 p. 197, XL30 §2.3)
+    // with nothing to draw (a null brush and a ROP using it) the text still moves the cursor
     const fill = this.#fillSource();
-    if (!fill) return;
     const xs = a.XSpacingData ? Array.from(a.XSpacingData) : null;
     const ys = a.YSpacingData ? Array.from(a.YSpacingData) : null;
     const pt = this.#pass();
@@ -1115,8 +1105,8 @@ export class XlInterpreter {
       return [p[0] + v[0], p[1] + v[1]];
     }, at, this.row);
     const { clip, region } = this.#clipFields();
-    const paint = { ...this.#paintOf(fill.color, fill.texture ?? null), st: true };
-    for (const m of r.marks) {
+    const paint = fill ? { ...this.#paintOf(fill.color, fill.texture ?? null), st: true } : null;
+    for (const m of fill ? r.marks : []) {
       if (this.depth) m.callRow = this.callRow;
       if (!intersectBox(markBounds(m), clip, region)) continue;
       if (m.t === 'glyph') m.paint = paint;
@@ -1125,7 +1115,8 @@ export class XlInterpreter {
     gs.cur = r.cursor;
     const before = this.chars.length;
     this.#passChars();
-    this.#keepVisibleChars(this.chars.splice(before));
+    const chars = this.chars.splice(before);
+    if (fill) this.#keepVisibleChars(chars);
   }
 
   /**
@@ -1192,12 +1183,13 @@ export class XlInterpreter {
   }
 
   /**
-   * Adds characters to the page text whose box is inside the clip.
+   * Adds characters to the page text whose box is inside the clip, unless the ROP leaves the page unchanged.
    * @param {object[]} chars Characters noted by #noteChar.
    * @returns {void}
    */
   #keepVisibleChars(chars) {
-    if (!chars.length) return;
+    // ROP 170 (D) leaves the page as it is: the text is not seen (XL20 App. M)
+    if (!chars.length || this.gs.rop === 0xaa) return;
     const { clip, region } = this.#clipFields();
     for (const c of chars) {
       const b = c.box;
@@ -1465,14 +1457,14 @@ function intersectBox(b, clip, region) {
  * Interprets one PCL XL page.
  * @param {Uint8Array} bytes The page's bytes (BeginPage … EndPage).
  * @param {object} page Page entry.
- * @param {{store: object, deviceDpi: number, firstRow: number, rowAt?: (offset: number) => number, textOnly?: boolean, jpeg?: Map<number, object>}} o
+ * @param {{store: object, deviceDpi: number, firstRow: number, rowAt?: (offset: number) => number, textOnly?: boolean, jpeg?: Map<number, object>, userFonts?: object[]}} o
  *   Options.
  * @returns {XlInterpreter} Interpreter after the page (marks, chars, diagnostics).
  */
 export function interpretXlPage(bytes, page, o) {
   // a page split by whole-job passthrough is drawn with the PCL XL page's own paper
   const xlPage = page.passBase ? { ...page, ...page.passBase } : page;
-  const it = new XlInterpreter({ store: o.store, page: xlPage, deviceDpi: o.deviceDpi, textOnly: o.textOnly, jpeg: o.jpeg });
+  const it = new XlInterpreter({ store: o.store, page: xlPage, deviceDpi: o.deviceDpi, textOnly: o.textOnly, jpeg: o.jpeg, userFonts: o.userFonts });
   it.run(scanAll(bytes, page.start, { littleEndian: page.xl?.littleEndian ?? true }), o.firstRow, o.rowAt);
   it.closePass();
   if (page.passPages) {

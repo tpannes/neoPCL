@@ -108,9 +108,8 @@ export class FontsDialog {
       el('span', { className: `badge${user ? ' user' : ''}`, i18n: user ? 'fonts.userFont' : 'fonts.substitute' }),
       user ? el('div', { className: 'muted', text: r.substitute.fileName }) : null);
     const actions = el('td', { className: 'actions-cell' });
-    // user fonts replace printer fonts chosen by typeface number (PCL 5 only)
-    if (xl) return el('tr', {}, requested, el('td', { text: pageList(r.pages) }), drawn, actions);
-    const target = { typeface: r.drawnAs, bold: r.bold, italic: r.italic };
+    // user fonts replace printer fonts chosen by typeface number (PCL 5) or by name (PCL XL)
+    const target = { typeface: xl ? r.typeface : r.drawnAs, bold: r.bold, italic: r.italic };
     actions.append(el('button', { className: 'btn', i18n: 'fonts.addFile', attrs: { type: 'button' }, on: { click: () => this.#addFile(target) } }));
     if (typeof globalThis.queryLocalFonts === 'function') {
       actions.append(el('button', { className: 'btn', i18n: 'fonts.useInstalled', attrs: { type: 'button' }, on: { click: () => this.#pickInstalled(target, actions) } }));
@@ -123,7 +122,7 @@ export class FontsDialog {
 
   /**
    * Lets the user choose a font file for a printer font.
-   * @param {{typeface: number, bold: boolean, italic: boolean}} target Printer font.
+   * @param {{typeface: number|string, bold: boolean, italic: boolean}} target Printer font (typeface number, or PCL XL font name).
    * @returns {void}
    */
   #addFile(target) {
@@ -138,7 +137,7 @@ export class FontsDialog {
 
   /**
    * Shows a list of installed fonts (Local Font Access, FR-043) to choose from.
-   * @param {{typeface: number, bold: boolean, italic: boolean}} target Printer font.
+   * @param {{typeface: number|string, bold: boolean, italic: boolean}} target Printer font (typeface number, or PCL XL font name).
    * @param {HTMLElement} cell Cell to show the list in.
    * @returns {Promise<void>} Done.
    */
@@ -169,7 +168,7 @@ export class FontsDialog {
 
   /**
    * Stores a user font and applies it.
-   * @param {{typeface: number, bold: boolean, italic: boolean}} target Printer font.
+   * @param {{typeface: number|string, bold: boolean, italic: boolean}} target Printer font (typeface number, or PCL XL font name).
    * @param {string} fileName Name.
    * @param {ArrayBuffer} bytes Font data.
    * @param {'file'|'localFont'} source Source.
@@ -189,7 +188,7 @@ export class FontsDialog {
 
   /**
    * Removes the user font of a printer font.
-   * @param {{typeface: number, bold: boolean, italic: boolean}} target Printer font.
+   * @param {{typeface: number|string, bold: boolean, italic: boolean}} target Printer font (typeface number, or PCL XL font name).
    * @returns {Promise<void>} Done.
    */
   async #remove(target) {

@@ -248,3 +248,22 @@ export function residentFont(name) {
   const italic = /It|Krsv|Obl|Italic|Kursiv/i.test(enh) || /italic|oblique/i.test(trimmed);
   return { name: trimmed, base, known, cls, bold, italic, file: substituteFile(cls, bold, italic) };
 }
+
+/**
+ * The user font assigned to a printer font requested by name (FR-032): user fonts given for a
+ * name (a string typeface) match the name as sent, else its base name with the same weight and
+ * style.
+ * @param {{typeface: number|string}[]} user User fonts.
+ * @param {string} name Requested font name.
+ * @returns {object|undefined} User font.
+ */
+export function xlUserFont(user, name) {
+  const named = (user ?? []).filter((u) => typeof u.typeface === 'string');
+  if (!named.length) return undefined;
+  const r = residentFont(name);
+  return named.find((u) => residentFont(u.typeface).name === r.name)
+    ?? named.find((u) => {
+      const q = residentFont(u.typeface);
+      return q.base === r.base && q.bold === r.bold && q.italic === r.italic;
+    });
+}

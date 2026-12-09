@@ -84,6 +84,8 @@ export function createGlState(pf) {
  * @returns {void}
  */
 export function defaultValues(gl) {
+  // plotting mode absolute (TRM 19-21, table 19-7)
+  gl.abs = true;
   gl.sc = null;
   gl.iw = null;
   gl.iwUser = null;

@@ -13,7 +13,7 @@ import { decodeCommand, rasterRange } from './pcl/command-detail.js';
 import { hitTest, pageOfRow, pagesOfRow, marksOfRow } from './render/hit-test.js';
 import { glyphImage, rasterImage, patternImage } from './render/previews.js';
 import { writePdf } from './export/pdf-writer.js';
-import { jobSummary, pageFacts, xlSoftFonts } from './details.js';
+import { jobSummary, pageFacts, xlSoftFonts, versionPages } from './details.js';
 import { TrueTypeFont } from './fonts/truetype.js';
 import { loadSubstitutes, substituteFile, substituteLabel } from './fonts/substitutes.js';
 import { typefaceInfo } from './fonts/typefaces.js';
@@ -25,7 +25,7 @@ import { queryWords, searchPage } from './text/search.js';
 import { KIND } from './pcl/command-index.js';
 import { isXlRow, xlCommandView, xlCommandDetail, streamOrderAt, xlBeginRow, decodeXlRow } from './pclxl/command-detail.js';
 import { interpretXlPage, patternPixels } from './pclxl/interpreter.js';
-import { residentFont } from './pclxl/fonts.js';
+import { residentFont, xlUserFont } from './pclxl/fonts.js';
 import { scanAll } from './pclxl/scanner.js';
 import { byName, num, str } from './pclxl/attrs.js';
 import { OP, OPERATORS, XL_ID_BASE } from './pclxl/registry.js';
@@ -211,7 +211,7 @@ export class Job {
       if (resident.length) await loadSubstitutes(resident.map((name) => residentFont(name).file));
       // PCL 5 text in passthrough data may use any of the substitutes
       if (page.passthrough) await loadSubstitutes(['sans', 'serif', 'mono'].flatMap((c) => [false, true].flatMap((b) => [false, true].map((i) => substituteFile(c, b, i)))));
-      const it = interpretXlPage(bytes, page, { store: ix.store, deviceDpi: DEVICE_DPI, firstRow: Math.max(0, ix.commands.rowAt(page.start)), rowAt: (at) => ix.commands.rowAt(at), textOnly, jpeg });
+      const it = interpretXlPage(bytes, page, { store: ix.store, deviceDpi: DEVICE_DPI, firstRow: Math.max(0, ix.commands.rowAt(page.start)), rowAt: (at) => ix.commands.rowAt(at), textOnly, jpeg, userFonts: this.userFonts });
       // problems only drawing finds (undefined streams and characters…) go to the log once per page
       if (!this.xlDrawn.has(n)) {
         this.xlDrawn.add(n);
@@ -486,7 +486,7 @@ export class Job {
         id, name: h.name, format: h.format, bitmap: h.bitmap, scalable: h.scalable, symbolSet: symbolSetName(h.symbolSet),
         spacing: h.spacing === 0 ? 'fixed' : 'proportional', typeface: h.typeface, typefaceName: typefaceInfo(h.typeface).name,
         height: h.bitmap ? (h.height / 4) * (72 / h.yResolution) : null, characters: f.charCount, definedAt: version.definedAt,
-        pages: pagesOf.get(id) ?? [],
+        pages: versionPages(pagesOf.get(id) ?? [], this.ix.pages, version),
       });
     }
     const requested = [...(this.ix.fontRequests?.values() ?? [])].map((r) => {
@@ -500,20 +500,22 @@ export class Job {
     });
     for (const f of xlSoftFonts(this.ix)) soft.push(f);
     for (const r of this.ix.xlFontRequests?.values() ?? []) {
+      const user = xlUserFont(this.userFonts, r.name);
       requested.push({
         key: `xl${r.name}`, typeface: r.name, typefaceName: r.name, drawnAs: null, bold: r.bold, italic: r.italic,
         spacing: r.cls === 'mono' ? 'fixed' : 'proportional', symbolSet: null, sizes: [], known: r.known,
         pages: [...r.pages].sort((a, b) => a - b),
-        substitute: { source: 'substitute', name: substituteLabel(r.file), fileName: r.file },
+        substitute: user ? { source: 'user', name: user.label, fileName: user.fileName } : { source: 'substitute', name: substituteLabel(r.file), fileName: r.file },
       });
     }
     return { soft, requested };
   }
 
   /**
-   * Sets the fonts the user added for printer fonts (FR-042). Pages that use an affected
-   * printer font are drawn again.
-   * @param {{typeface: number, bold?: boolean, italic?: boolean, bytes: Uint8Array, fileName?: string,
+   * Sets the fonts the user added for printer fonts (FR-042): for a PCL 5 typeface number, or
+   * for a PCL XL font name (a string typeface, FR-032 of feature 002). Pages that use an
+   * affected printer font are drawn again.
+   * @param {{typeface: number|string, bold?: boolean, italic?: boolean, bytes: Uint8Array, fileName?: string,
    *   source?: string}[]} list User fonts.
    * @returns {{pagesInvalidated: number[], errors: {fileName: string, message: string}[]}} Pages to
    *   redraw and fonts that could not be read.
@@ -521,11 +523,17 @@ export class Job {
   setUserFonts(list) {
     const { fonts, errors } = parseUserFonts(list);
     const before = new Map(this.ix.fontRequests ? [...this.ix.fontRequests.values()].map((r) => [r.key, this.#userFontFor(r)]) : []);
+    const xlRequests = [...(this.ix.xlFontRequests?.values() ?? [])];
+    const xlBefore = xlRequests.map((r) => xlUserFont(this.userFonts, r.name));
     this.userFonts = fonts;
     const pages = new Set();
     for (const r of this.ix.fontRequests?.values() ?? []) {
       if (before.get(r.key) !== this.#userFontFor(r)) for (const p of r.pages) pages.add(p);
     }
+    // PCL XL fonts requested by name
+    xlRequests.forEach((r, i) => {
+      if (xlBefore[i] !== xlUserFont(fonts, r.name)) for (const p of r.pages) pages.add(p);
+    });
     for (const p of pages) {
       this.markCache.delete(p);
       this.charCache.delete(p);
@@ -965,7 +973,7 @@ export function pageInfo(p) {
 
 /**
  * Reads user font files.
- * @param {{typeface: number, bold?: boolean, italic?: boolean, bytes: Uint8Array, fileName?: string,
+ * @param {{typeface: number|string, bold?: boolean, italic?: boolean, bytes: Uint8Array, fileName?: string,
  *   source?: string}[]} list User fonts.
  * @returns {{fonts: object[], errors: {fileName: string, message: string}[]}} Parsed fonts and
  *   files that could not be read.

@@ -34,16 +34,19 @@ function pagesById(pages, key) {
 }
 
 /**
- * The pages a resource version is used on: pages that use its ID while it exists (data-model.md:
- * resources are versioned by offset, so a redefined ID does not share its pages).
+ * The pages a font version is used on: the pages that print with it, as the index noted them,
+ * else the pages that use its ID while it exists (data-model.md: resources are versioned by
+ * offset, so a redefined ID does not share its pages).
  * @param {number[]} pages Pages using the ID (from pagesById).
  * @param {object[]} entries Page entries.
  * @param {{definedAt: number, removedAt: number}} version Resource version.
  * @returns {number[]} Page numbers.
  */
-function versionPages(pages, entries, version) {
+export function versionPages(pages, entries, version) {
   return pages.filter((n) => {
     const p = entries[n - 1];
+    // the index notes the versions a page prints with
+    if (p?.fontDefs) return p.fontDefs.includes(version.definedAt);
     return !p || (version.definedAt < p.end && version.removedAt > p.start);
   });
 }
@@ -219,6 +222,7 @@ function xlPageFacts(job, p) {
   const sheet = job.sheets().find((s) => s.front === n || s.back === n);
   const src = x.mediaSource ?? 0;
   const pclSource = p.pclPaperSource ?? null;
+  const pjl = pjlSettingsAt(ix.pjl, p.end - 1);
   return {
     number: n,
     language: 'pclxl',
@@ -231,9 +235,10 @@ function xlPageFacts(job, p) {
     // whole-job passthrough may select a PCL paper source (`Esc&l#H`, XL30 §2.2.1.2.1)
     ...(pclSource !== null
       ? { paperSource: pclSource, paperSourceName: SOURCES[pclSource] ?? `Tray ${pclSource}` }
-      // eDefaultSource is the printer's default tray: the job's PJL MEDIASOURCE when it sets one
-      : { paperSource: src, paperSourceName: (src === 0 && ix.pjl.settings.mediaSource) || (enumValueName('MediaSource', src) ?? `MediaSource ${src}`) }),
-    resolution: { pjl: pjlSettingsAt(ix.pjl, p.end - 1).resolution, unitsPerInch: null, raster: null },
+      // eDefaultSource is the printer's default tray: the PJL MEDIASOURCE in effect for the
+      // page's section of the job when it sets one
+      : { paperSource: src, paperSourceName: (src === 0 && pjl.mediaSource) || (enumValueName('MediaSource', src) ?? `MediaSource ${src}`) }),
+    resolution: { pjl: pjl.resolution, unitsPerInch: null, raster: null },
     xl: {
       protocol: `${x.protocolClass}.${x.revision}`,
       binding: x.binding,

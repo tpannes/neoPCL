@@ -195,6 +195,8 @@ function drawBand(ctx, m, band) {
   const tex = textureOf(p);
   let depositor = makeDepositor(ctx, band, acc, bw, p, tex);
   if (m.region) depositor = clipDepositor(m.region, 1 / (4 * ctx.scale), depositor);
+  // the clip rectangle (PCL XL): paths cut their spans themselves, other marks are cut here
+  if (m.clip && m.t !== 'path') depositor = rectDepositor(m.clip, depositor);
   if (m.t === 'rect') {
     depositor(m.x, m.y, m.x + m.w, m.y + m.h, 0, 0, 0);
   } else if (m.t === 'glyph') {
@@ -228,6 +230,25 @@ function drawBand(ctx, m, band) {
       }
     }
   }
+}
+
+/**
+ * Wraps a depositor so that only the parts of rectangles inside a clip rectangle are deposited.
+ * @param {number[]} clip Clip rectangle [x0, y0, x1, y1] in device dots.
+ * @param {(x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => void} deposit
+ *   Depositor.
+ * @returns {(x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => void}
+ *   Clipped depositor.
+ */
+function rectDepositor(clip, deposit) {
+  const [cx0, cy0, cx1, cy1] = clip;
+  return (x0, y0, x1, y1, r, g, b) => {
+    const xa = Math.max(x0, cx0);
+    const ya = Math.max(y0, cy0);
+    const xb = Math.min(x1, cx1);
+    const yb = Math.min(y1, cy1);
+    if (xb > xa && yb > ya) deposit(xa, ya, xb, yb, r, g, b);
+  };
 }
 
 /** Edge lists of path marks, sorted by their upper end (built once per mark). */

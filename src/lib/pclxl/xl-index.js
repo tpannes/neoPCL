@@ -49,6 +49,38 @@ export function marksPage(name, nullPen, nullBrush, hasPath = true) {
   return true;
 }
 
+/**
+ * Decodes the data of ScanLineRel (XL20 pp. 190-195): per scan line the XStart/YStart data type
+ * (eSInt16), XStart, YStart, the number of x pairs and their data type (eUByte or eUInt16), then
+ * the pairs. Decoding stops at the first line that is malformed or cut off.
+ * @param {Uint8Array} data Data block.
+ * @param {number} count NumberOfScanLines.
+ * @param {boolean} le Little-endian data.
+ * @returns {{lines: {x: number, y: number, pairs: number[]}[], problem: string|null}} The
+ *   complete lines and what ended decoding early (an XL error message), if anything.
+ */
+export function decodeScanLines(data, count, le) {
+  const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const lines = [];
+  let p = 0;
+  for (let l = 0; l < count; l++) {
+    if (p + 8 > data.length) return { lines, problem: `MissingData: ScanLineRel data ends in scan line ${l + 1} of ${count}` };
+    if (data[p] !== 3) return { lines, problem: `IllegalDataValue: ScanLineRel XStart/YStart data type ${data[p]} (eSInt16 expected)` };
+    const x = dv.getInt16(p + 1, le);
+    const y = dv.getInt16(p + 3, le);
+    const n = dv.getUint16(p + 5, le);
+    const type = data[p + 7];
+    if (type !== 0 && type !== 2) return { lines, problem: `IllegalDataValue: ScanLineRel x pair data type ${type} (eUByte or eUInt16 expected)` };
+    p += 8;
+    const sz = type === 2 ? 2 : 1;
+    if (p + 2 * sz * n > data.length) return { lines, problem: `MissingData: ScanLineRel data ends in the x pairs of scan line ${l + 1}` };
+    const pairs = [];
+    for (let i = 0; i < 2 * n; i++, p += sz) pairs.push(sz === 2 ? dv.getUint16(p, le) : data[p]);
+    lines.push({ x, y, pairs });
+  }
+  return { lines, problem: null };
+}
+
 /** Operators that start at the current cursor (App. K CurrentCursorUndefined after NewPath). */
 const CURSOR_OPS = new Set(['SetCursorRel', 'LinePath', 'LineRelPath', 'BezierPath', 'BezierRelPath', 'Text', 'TextPath']);
 
@@ -351,7 +383,7 @@ function trackGeometry(name, a, g) {
         g.holes = [...(g.holes ?? []), path];
       } else if (!interior) g.exact = false;
       break;
-    case 'SetDefaultGS': Object.assign(g, { clip: null, holes: [], exact: true, penWidth: 1 }); break;
+    case 'SetDefaultGS': Object.assign(g, { clip: null, holes: [], exact: true, penWidth: 1, ctm: [1, 0, 0, 1, 0, 0] }); break;
     case 'BeginImage': g.image = imageBox(a, g.cur, m); break;
     default: break;
   }
@@ -394,7 +426,7 @@ function trackGeometry(name, a, g) {
   }
 }
 
-const NEED_DATA = new Set([OP.get('ReadFontHeader'), OP.get('ReadChar'), OP.get('ReadRastPattern'), OP.get('ReadStream'), OP.get('PassThrough')]);
+const NEED_DATA = new Set([OP.get('ReadFontHeader'), OP.get('ReadChar'), OP.get('ReadRastPattern'), OP.get('ReadStream'), OP.get('PassThrough'), OP.get('ScanLineRel')]);
 /**
  * Store key of a raster pattern: the same ID may be defined once in each of the three scopes
  * (XL20 pp. 184-185).
@@ -654,7 +686,15 @@ export class XlIndexer {
     // scan lines belong between BeginScan and EndScan (XL20 pp. 190-195)
     if (op.name === 'BeginScan') this.inScan = true;
     else if (op.name === 'EndScan') this.inScan = false;
+    else if (op.name === 'BeginPage' || op.name === 'EndPage') {
+      // a scan block ends with its page: the next page starts without one
+      if (op.name === 'EndPage' && this.inScan) {
+        this.#report('xlSequence', 'IllegalOperatorSequence: BeginScan without EndScan before EndPage', at, { key: `scanend${at}`, commandRow: row });
+      }
+      this.inScan = false;
+    }
     const strayScan = op.name === 'ScanLineRel' && !this.inScan;
+    this.scanCount = op.name === 'ScanLineRel' && !strayScan && !noCursor ? num(a.NumberOfScanLines, 1) : null;
     if (strayScan) {
       this.#report('xlSequence', 'IllegalOperatorSequence: ScanLineRel outside BeginScan … EndScan; the operator is ignored', at, { key: `scan${at}`, commandRow: row });
     }
@@ -663,7 +703,10 @@ export class XlIndexer {
     // a null brush leaves out what a ROP using the paint would draw: images, text and fills have
     // no effect then (XL20 p. 125); with a ROP of the source alone they still print (XL20 p. 123)
     const paintRop = ((g.rop >> 4) & 0x0f) !== (g.rop & 0x0f);
-    const noEffect = (op.name === 'ReadImage' && (this.imageIgnored || (g.nullBrush && paintRop))) || noCursor || strayScan;
+    // ROP 170 (D) leaves the destination as it is (XL20 App. M); a stream marks only through
+    // the marking operators it runs
+    const noEffect = (op.name === 'ReadImage' && (this.imageIgnored || (g.nullBrush && paintRop))) || noCursor || strayScan
+      || (op.name === 'ExecStream' ? !this.#streamMarks(str(a.StreamName), at) : g.rop === 0xaa);
     const nullBrush = g.nullBrush && paintRop;
     if (this.page && !this.page.marked && !noEffect && marksPage(op.name, g.nullPen, nullBrush, g.hasPath) && !clippedOut(op.name, a, g)) {
       // the interpreter ends whole-job passthrough at the same operator
@@ -750,7 +793,7 @@ export class XlIndexer {
         break;
       }
       case 'BeginStream':
-        this.streamDef = { name: str(a.StreamName), parts: [], at, row, reading: false, size: 0, blocks: [], rows: new Map(), fonts: new Set(), calls: new Set(), scanner: null, rest: null };
+        this.streamDef = { name: str(a.StreamName), parts: [], at, row, reading: false, size: 0, blocks: [], rows: new Map(), fonts: new Set(), calls: new Set(), marks: false, scanner: null, rest: null };
         this.streamDefs.set(row, this.streamDef.name);
         break;
       case 'ExecStream': {
@@ -780,7 +823,7 @@ export class XlIndexer {
           const sd = this.streamDef;
           if (sd.rest?.length) this.#streamRows(new Uint8Array(0), at, this.#pageNumber(), true);
           store.define('xlstream', sd.name, {
-            name: sd.name, data: concat(sd.parts), row: sd.row, littleEndian: this.stream?.littleEndian ?? true, rows: sd.rows, fonts: [...sd.fonts], calls: [...sd.calls],
+            name: sd.name, data: concat(sd.parts), row: sd.row, littleEndian: this.stream?.littleEndian ?? true, rows: sd.rows, fonts: [...sd.fonts], calls: [...sd.calls], marks: sd.marks,
           }, at);
           this.streamDef = null;
         }
@@ -849,6 +892,24 @@ export class XlIndexer {
   }
 
   /**
+   * True if running a stored stream may mark the page: it, or a stream it runs, has a marking
+   * operator. An unknown stream marks nothing.
+   * @param {string} name Stream name.
+   * @param {number} at Offset of ExecStream.
+   * @returns {boolean} Result.
+   */
+  #streamMarks(name, at) {
+    const seen = new Set();
+    const visit = (n) => {
+      if (seen.has(n)) return false;
+      seen.add(n);
+      const def = this.o.store.get('xlstream', n, at);
+      return !!def && (def.marks || (def.calls ?? []).some(visit));
+    };
+    return visit(name);
+  }
+
+  /**
    * Gives the operators inside a stream definition rows of their own (research X12; flagged
    * `inStream`). Blocks of one stream are scanned as one byte sequence; a row's job offset is
    * taken from the block it starts in. The rows are kept by their offset inside the stream so
@@ -897,6 +958,9 @@ export class XlIndexer {
         else if (ev.kind === 'xlunknown') row = c.append(KIND.unknown, at, length, 0xffff, ev.reason === 'space' ? NaN : (ev.tag ?? NaN), pg, ev.reason === 'space' ? flags : flags | FLAG.malformed);
         else {
           row = c.append(KIND.xlop, at, length, XL_ID_BASE + ev.tag, ev.tag, pg, flags);
+          // a stream that draws nothing itself (comments, state only) leaves the page unmarked
+          const opName = OPERATORS.get(ev.tag)?.name;
+          if (MARKING.has(opName) && opName !== 'ExecStream') sd.marks = true;
           if (ev.tag === OP.get('SetFont')) {
             const a = byName(ev.attrs, ev.tag);
             if (a.FontName) sd.fonts.add(str(a.FontName));
@@ -1000,6 +1064,14 @@ export class XlIndexer {
         if (!p.marked && !p.wholeJob) p.wholeJob = { ejects: [], copies: p.copies };
         this.pass.wholeJob = !p.marked;
         this.pass.run(e.data, e.dataOffset ?? e.offset, this.lastOpRow, null);
+        break;
+      }
+      case OP.get('ScanLineRel'): {
+        if (this.scanCount === null || this.scanCount === undefined) break;
+        const org = this.session?.dataOrg;
+        const le = org === 0 ? false : org === 1 ? true : this.stream?.littleEndian ?? true;
+        const { problem } = decodeScanLines(e.data, this.scanCount, le);
+        if (problem) this.#report('xlAttribute', problem, e.offset, { commandRow: this.lastOpRow });
         break;
       }
       case OP.get('ReadRastPattern'): {

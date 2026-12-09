@@ -86,7 +86,8 @@ export class ExportDialog {
     const pages = this.#pages();
     if (!pages.length) return;
     const run = ++this.runId;
-    const live = () => this.runId === run;
+    // the dialog closes at once, its close event comes later: a closed dialog ends the run too
+    const live = () => this.runId === run && this.element.open;
     this.startBtn.disabled = true;
     const dpi = Number(this.dpi.value);
     const base = this.job.name.replace(/\.[^.]+$/, '');

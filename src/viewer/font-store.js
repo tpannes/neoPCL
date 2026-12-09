@@ -2,7 +2,7 @@
  * User fonts kept on the device (FR-042): font files the user assigned to printer fonts, stored
  * in IndexedDB and reused in later sessions. Nothing leaves the browser.
  *
- * A record: `key` (typeface number + bold/italic, e.g. "4101:b"), `typeface`, `bold`, `italic`,
+ * A record: `key` (typeface number or PCL XL font name + bold/italic, e.g. "4101:b"), `typeface`, `bold`, `italic`,
  * `fileName`, `bytes` (ArrayBuffer), `source` ('file' or 'localFont'), `addedAt` (ms).
  * Without IndexedDB (private windows, blocked storage) the store is empty and changes last only
  * for the session.
@@ -56,7 +56,7 @@ async function run(mode, fn) {
 
 /**
  * Key of a user font.
- * @param {number} typeface Typeface number.
+ * @param {number|string} typeface Typeface number (PCL 5) or font name (PCL XL).
  * @param {boolean} bold Bold.
  * @param {boolean} italic Italic.
  * @returns {string} Key.
@@ -78,7 +78,7 @@ export async function listUserFonts() {
 
 /**
  * Stores a user font (replacing one with the same key).
- * @param {{typeface: number, bold: boolean, italic: boolean, fileName: string, bytes: ArrayBuffer,
+ * @param {{typeface: number|string, bold: boolean, italic: boolean, fileName: string, bytes: ArrayBuffer,
  *   source: 'file'|'localFont'}} f Font.
  * @returns {Promise<object>} The stored record.
  */
@@ -110,7 +110,7 @@ export async function removeUserFont(key) {
 /**
  * User fonts in the form the library expects.
  * @param {object[]} records Records.
- * @returns {{typeface: number, bold: boolean, italic: boolean, bytes: Uint8Array, fileName: string, source: string}[]}
+ * @returns {{typeface: number|string, bold: boolean, italic: boolean, bytes: Uint8Array, fileName: string, source: string}[]}
  *   Fonts.
  */
 export function toLibraryFonts(records) {

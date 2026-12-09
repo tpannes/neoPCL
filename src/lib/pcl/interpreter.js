@@ -101,8 +101,6 @@ export class Interpreter {
     this.macroEjects = 0;
     /** Transparent print data being printed while indexing (a page may end inside it). */
     this.dataToken = null;
-    /** Pending proportional overstrike after a backspace: {prevX, prevAdv, at} in U. */
-    this.overstrike = null;
     /** @type {Array<[number, number]>} Running macros (not overlays): ID and definition offset. */
     this.activeMacros = [];
     /** Page ejects to pass over (render mode, see InterpreterOptions). */
@@ -115,11 +113,12 @@ export class Interpreter {
     this.raster = null;
     this.paintCache = new Map();
     this.pageFonts = new Set();
+    /** Definition offsets of the soft font versions the page prints with. */
+    this.pageFontDefs = new Set();
     this.pageMacros = new Set();
     /** Definition offsets of the macro versions the page runs. */
     this.pageMacroDefs = new Set();
     this.done = false;
-    this.lastAdvance = 0;
     /** User fonts ({typeface, bold, italic, ttf, label}) and the substitute lookup. */
     this.fontEnv = { user: o.fonts?.user ?? [], face: o.fonts?.face ?? substituteFont };
     /** Printer fonts the job asked for (index mode): key → request. */
@@ -298,6 +297,7 @@ export class Interpreter {
     }
     this.marked = false;
     this.pageFonts = new Set();
+    this.pageFontDefs = new Set();
     this.pageMacros = new Set();
     this.pageMacroDefs = new Set();
     // macros still running go on drawing on the new page
@@ -466,11 +466,15 @@ export class Interpreter {
       case 0x08: { // BS (TRM 6-9)
         // beyond the right margin it goes just left of it
         const from = s.x > s.rightMargin ? s.rightMargin : s.x;
-        const back = this.lastAdvance || s.hmi;
+        // a fixed-spaced font moves back by the current HMI, a proportional one by the width
+        // of the last character
+        const font = this.#currentFont(offset);
+        const proportional = !!font && !font.fixed;
+        const back = proportional ? s.lastAdvance || s.hmi : s.hmi;
         // with a proportional font a single backspace centres the next character on the last
         // one and returns to where it was; a second one just moves back again
-        const font = this.overstrike ? null : this.#currentFont(offset);
-        this.overstrike = font && !font.fixed && from === s.x && from - back >= s.leftMargin ? { prevX: from, prevAdv: back, at: from - back } : null;
+        s.overstrike = proportional && !s.overstrike && from === s.x && from - back >= s.leftMargin
+          ? { prevX: from, prevAdv: back, at: from - back, y: s.y } : null;
         if (s.x > s.leftMargin) s.x = Math.max(s.leftMargin, from - back);
         break;
       }
@@ -479,7 +483,8 @@ export class Interpreter {
         const tab = 8 * s.hmi;
         if (tab > 0) {
           const x0 = s.x;
-          s.x = s.leftMargin + (Math.floor((s.x - s.leftMargin) / tab) + 1) * tab;
+          // left of the left margin the first tab stop is the margin itself
+          s.x = s.x < s.leftMargin ? s.leftMargin : s.leftMargin + (Math.floor((s.x - s.leftMargin) / tab) + 1) * tab;
           if (x0 <= s.rightMargin && s.x > s.rightMargin) s.x = s.rightMargin;
           if (s.underline && s.x > x0) this.#underlineSpan(this.#currentFont(offset), x0, s.x, offset);
         }
@@ -1177,7 +1182,7 @@ export class Interpreter {
   #text(bytes, start, length, offset, transparent = false, advances = null) {
     const s = this.s;
     const font = this.#currentFont(offset);
-    if (font?.id !== null && font?.id !== undefined) this.pageFonts.add(font.id);
+    this.#notePageFont(font, offset);
     const at = this.depth > 0 ? this.callOffset : offset;
     if (!font) {
       const sel = s.fontSel[s.activeFont];
@@ -1209,7 +1214,9 @@ export class Interpreter {
           // the page is drawn: the rest of the text belongs to the next one
           if (this.done) return;
           // a new page uses the font too
-          if (font.id !== null && font.id !== undefined) this.pageFonts.add(font.id);
+          this.#notePageFont(font, offset);
+          // and so does the new line, for its floating underline
+          if (!this.indexing && !this.textOnly) this.#noteLineFont(font);
           runStartX = s.x;
         }
       }
@@ -1227,10 +1234,10 @@ export class Interpreter {
       // the character after a single proportional backspace is centred on the last one, and the
       // cursor returns to where it was before the backspace (TRM 6-9)
       let back = null;
-      const os = this.overstrike;
+      const os = s.overstrike;
       if (os) {
-        this.overstrike = null;
-        if (!advances && Math.abs(s.x - os.at) < 1e-6) {
+        s.overstrike = null;
+        if (!advances && Math.abs(s.x - os.at) < 1e-6 && Math.abs(s.y - os.y) < 1e-6) {
           s.x = os.prevX - (os.prevAdv + adv) / 2;
           back = os.prevX;
         }
@@ -1249,9 +1256,23 @@ export class Interpreter {
       }
       s.x += adv;
       if (back !== null) s.x = back;
-      else this.lastAdvance = adv;
+      else s.lastAdvance = adv;
     }
     if (!advances) this.#underlineSpan(font, runStartX, s.x, offset);
+  }
+
+  /**
+   * Notes a soft font the page prints with: its ID and the definition offset of the version in
+   * use, so that a redefined ID does not share the pages of the old version.
+   * @param {object|null} font Font.
+   * @param {number} offset Offset of the text.
+   * @returns {void}
+   */
+  #notePageFont(font, offset) {
+    if (font?.id === null || font?.id === undefined) return;
+    this.pageFonts.add(font.id);
+    const v = this.store.version('font', font.id, this.depth > 0 ? this.callOffset : offset);
+    if (v) this.pageFontDefs.add(v.definedAt);
   }
 
   /**

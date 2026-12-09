@@ -35,6 +35,7 @@ export const SLICE_SIZE = 4 * 1024 * 1024;
  * @property {number} unit Size of one PCL unit in U when the page ended (`Esc&u#D`).
  * @property {number} rasterRes Raster resolution in dpi when the page ended (`Esc*t#R`).
  * @property {number[]} fonts Font IDs used.
+ * @property {number[]} [fontDefs] Definition offsets of the soft font versions used.
  * @property {number[]} macros Macro IDs used.
  * @property {number[]} macroDefs Definition offsets of the macro versions used.
  * @property {string} reason Why the page ended.
@@ -85,7 +86,7 @@ export async function buildIndex(source, o = {}) {
         pageSize: s.pageSize, orientation: s.orientation, paperSource: s.paperSource, unit: s.unit, rasterRes: s.rasterRes,
         // custom sizes (Esc&f#I/J) are not in the size table: the page keeps its own
         ...(CUSTOM_PAGE_SIZES.includes(s.pageSize) ? { size: { code: s.pageSize, name: 'Custom', width: s.physW, length: s.physH } } : {}),
-        fonts: [...interp.pageFonts], macros: [...interp.pageMacros], macroDefs: [...interp.pageMacroDefs],
+        fonts: [...interp.pageFonts], fontDefs: [...interp.pageFontDefs], macros: [...interp.pageMacros], macroDefs: [...interp.pageMacroDefs],
       };
       pages.push(page);
       o.onPage?.(page);
