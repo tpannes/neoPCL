@@ -32,6 +32,7 @@ import { decodeCid, componentsToRGB, pixelToRGB, paletteColor } from '../color/c
 import { shadingPercent, crossHatch, decodeUserPattern, density } from '../color/patterns.js';
 import { decodeRow, decodeAdaptive, adaptiveRows } from '../raster/decoders.js';
 import { decodeCrd, crdAtResolution, crdStripRows, crdPlaneBytes } from '../raster/crd.js';
+import { HPGL_LANGUAGES } from '../detect.js';
 
 /** Deepest macro nesting the reference allows (IG 18.7 rule 2: two levels, three active macros). */
 const MAX_MACRO_DEPTH = 2;
@@ -101,6 +102,13 @@ export class Interpreter {
     this.macroEjects = 0;
     /** Transparent print data being printed while indexing (a page may end inside it). */
     this.dataToken = null;
+    // index mode: where the HP-GL/2 block being read was entered, with the state there (a page
+    // that PG ends inside the block is followed by one drawn from there, passing over the earlier
+    // ejects), and the last UEL (where the HP-GL/2 personality's first block is entered from);
+    // the personality itself (PJL ENTER LANGUAGE=HPGL2) is kept in the defaults, which every
+    // page carries
+    this.glEntry = null;
+    this.lastUel = null;
     /** @type {Array<[number, number]>} Running macros (not overlays): ID and definition offset. */
     this.activeMacros = [];
     /** Page ejects to pass over (render mode, see InterpreterOptions). */
@@ -182,6 +190,9 @@ export class Interpreter {
         this.#param(t);
         break;
       case 'uel':
+        this.defaults.glPersonality = false;
+        this.glEntry = null;
+        if (this.indexing && this.depth === 0) this.lastUel = { start: t.offset, state: structuredClone(this.s) };
         this.#endRaster(t.offset);
         if (this.marked) this.#eject(t.offset, t.offset, 'uel');
         this.#reset(t.offset);
@@ -194,6 +205,7 @@ export class Interpreter {
         break;
       case 'hpgl':
         this.hpgl.endBlock();
+        this.glEntry = null;
         break;
       case 'foreign':
         // a PCL XL part that cannot be read: the PCL XL index has reported why
@@ -251,6 +263,14 @@ export class Interpreter {
     } else if (c.command === 'ENTER' && !this.marked) {
       this.#reset(t.offset, false);
     }
+    // the HP-GL/2 personality starts in HP-GL/2 and returns there after each reset
+    if (c.command === 'ENTER') {
+      this.defaults.glPersonality = HPGL_LANGUAGES.has(t.language);
+      if (this.defaults.glPersonality) {
+        if (this.indexing && this.depth === 0 && this.lastUel) this.glEntry = { ...this.lastUel, ejects: 0 };
+        this.hpgl.enter(0);
+      }
+    }
     if (c.command === 'ENTER' && t.language === 'PCL3GUI') {
       this.report('pclDialect', 'PCL3GUI is read as PCL 5; inkjet-only commands may be ignored', t.offset, { key: 'PCL3GUI', params: { language: t.language } });
     }
@@ -262,7 +282,7 @@ export class Interpreter {
    * Ends the current page.
    * @param {number} end Offset where the page's bytes end.
    * @param {number} nextStart Offset where the next page starts.
-   * @param {string} reason Why the page ends (ff, reset, uel, format, end).
+   * @param {string} reason Why the page ends (ff, reset, uel, format, pg, end).
    * @returns {void}
    */
   #eject(end, nextStart, reason) {
@@ -284,6 +304,10 @@ export class Interpreter {
       end = this.dataToken.end;
       nextStart = this.dataToken.start;
       resume = { state: this.dataToken.entry, skipEjects: ++this.dataToken.ejects };
+    } else if (this.glEntry && this.indexing && reason === 'pg') {
+      // inside an HP-GL/2 block the next page is drawn from the block's entry
+      nextStart = this.glEntry.start;
+      resume = { state: this.glEntry.state, skipEjects: ++this.glEntry.ejects };
     }
     const skipped = !this.indexing && this.skipEjects > 0;
     if (!skipped) this.hooks.onPageEnd?.({ end, reason, marked: this.marked });
@@ -377,6 +401,16 @@ export class Interpreter {
       case 3: return [(s.physW - ly) * k + rx, x * k + ry];
       default: return [x * k + rx, ly * k + ry];
     }
+  }
+
+  /**
+   * PG in the HP-GL/2 personality (TRM 19-26; standalone HP-GL/2): ends a marked page. In
+   * HP-GL/2 inside PCL 5 the instruction is ignored.
+   * @param {number} at Offset of the instruction.
+   * @returns {void}
+   */
+  advancePage(at) {
+    if (this.defaults.glPersonality && this.marked) this.#eject(at, at, 'pg');
   }
 
   /**
@@ -522,11 +556,17 @@ export class Interpreter {
   #twoChar(t) {
     const s = this.s;
     switch (t.char) {
-      case 'E':
+      case 'E': {
+        const before = this.defaults.glPersonality && this.indexing && this.depth === 0 ? structuredClone(this.s) : null;
         this.#endRaster(t.offset);
         if (this.marked) this.#eject(t.offset, t.offset, 'reset');
         this.#reset(t.offset);
+        if (this.defaults.glPersonality) {
+          if (before) this.glEntry = { start: t.offset, state: before, ejects: 0 };
+          this.hpgl.enter(0);
+        }
         return;
+      }
       case '9':
         s.leftMargin = 0;
         s.rightMargin = s.logW;
@@ -826,7 +866,10 @@ export class Interpreter {
         } else if (iv === 6 && s.paletteCtlId !== s.paletteId) s.savedPalettes[s.paletteCtlId] = structuredClone(s.palette);
         break;
       // ---- HP-GL/2 and the picture frame (TRM 18)
-      case '%B': this.hpgl.enter(iv); break;
+      case '%B':
+        if (this.indexing && this.depth === 0) this.glEntry = { start: t.offset, state: structuredClone(this.s), ejects: 0 };
+        this.hpgl.enter(iv);
+        break;
       case '%A': this.hpgl.leave(iv); break;
       case '*cX': s.pf.w = v > 0 ? v * 10 : s.oriW; frameChanged(s.gl, s.pf); break;
       case '*cY': s.pf.h = v > 0 ? v * 10 : Math.max(U / 10, s.oriH - U); frameChanged(s.gl, s.pf); break;
@@ -1619,7 +1662,15 @@ export class Interpreter {
       this.report('truncated', 'Configure Raster Data is cut off', t.offset);
       return;
     }
-    const { crd, error, format } = decodeCrd(t.data);
+    const { crd, rgb, error, format } = decodeCrd(t.data);
+    if (rgb) {
+      // format 6: 24-bit RGB pixel by pixel, as Configure Image Data with direct by pixel
+      // encoding sets it, at the resolution and with the compression of the block
+      this.#configureImageData({ ...t, data: Uint8Array.of(0, 3, 24, 8, 8, 8) });
+      s.rasterRes = rgb.h;
+      if ([0, 1, 2, 3, 9, 10].includes(rgb.compression)) s.rasterCompression = rgb.compression;
+      return;
+    }
     if (format !== undefined) {
       this.report('unsupportedValue', `Configure Raster Data format ${format} is not supported`, t.offset, { key: `crd${format}`, params: { value: format } });
       return;
@@ -1764,6 +1815,14 @@ export class Interpreter {
     this.raster = null;
     const s = this.s;
     s.rasterLeft = 0;
+    // an image with a raster height set is that high: rows not sent are blank and the cursor
+    // moves below them (IG 13-6 to 13-8; drivers leave out blank rows at the end)
+    if (Number.isFinite(r.maxRows) && r.rows > 0 && r.rows < r.maxRows) {
+      const n = r.maxRows - r.rows;
+      if (!this.indexing && !this.textOnly) for (let i = 0; i < n; i++) r.data.push(null);
+      r.rows = r.maxRows;
+      s.y += n * r.dot;
+    }
     if (this.indexing || this.textOnly || r.rows === 0 || r.width === 0) return;
     const stride = r.kind === 'bits' ? Math.ceil(r.width / 8) : r.kind === 'index' ? r.width : r.width * 3;
     const data = new Uint8Array(stride * r.rows);
@@ -1835,7 +1894,7 @@ export class Interpreter {
     const s = this.s;
     if (t.truncated) this.report('truncated', 'Raster data is cut off', t.offset);
     const method = r.method;
-    if (![0, 1, 2, 3, 5, 9].includes(method)) {
+    if (![0, 1, 2, 3, 5, 9, 10].includes(method)) {
       this.report('unsupportedCompression', `Raster compression method ${method} is not defined`, t.offset, { key: `m${method}`, params: { method } });
     }
     this.marked = true;
@@ -1860,12 +1919,15 @@ export class Interpreter {
       decodeAdaptive(data, r.seeds[0], (seed) => this.#emitRow(r, [seed]));
       return;
     }
-    const plane = Math.min(r.plane, r.planes - 1);
-    decodeRow(method, data, r.seeds[plane]);
+    // planes beyond the pixel encoding's number are dropped (IG 13-10)
+    if (r.plane < r.planes) decodeRow(method, data, r.seeds[r.plane]);
     if (!lastPlane) {
       r.plane++;
       return;
     }
+    // a row ended before its last plane: the planes not sent are zero, except with delta row
+    // compression, where a plane not sent repeats its seed row like an empty one (IG 13-10)
+    if (method !== 3 && method !== 9) for (let i = r.plane + 1; i < r.planes; i++) r.seeds[i].fill(0);
     this.#emitRow(r, r.seeds);
     r.plane = 0;
   }
@@ -2083,11 +2145,12 @@ export class Interpreter {
 }
 
 /** Job defaults that PJL environment variables set. */
-const PJL_KEYS = ['pageSize', 'orientation', 'duplex', 'binding', 'copies'];
+const PJL_KEYS = ['pageSize', 'orientation', 'duplex', 'binding', 'copies', 'customSize'];
 
 /**
  * Applies the variables of a PJL SET or DEFAULT line to job defaults (PJL TRM ch. 6; PAPER,
- * ORIENTATION, DUPLEX, BINDING, COPIES, QTY).
+ * ORIENTATION, DUPLEX, BINDING, COPIES, QTY; PAPERWIDTH and PAPERLENGTH in decipoints, the size
+ * of the custom page sizes, as CUPS writes them).
  * @param {object} d Job defaults.
  * @param {Record<string,string>} v Variables.
  * @returns {void}
@@ -2101,6 +2164,14 @@ function applyPjlVariables(d, v) {
     if (d.duplex) d.duplex = d.binding;
   }
   if (v.COPIES || v.QTY) d.copies = parseInt(v.COPIES || v.QTY, 10) || 1;
+  const width = parseFloat(v.PAPERWIDTH);
+  const length = parseFloat(v.PAPERLENGTH);
+  if (width > 0 || length > 0) {
+    d.customSize = {
+      width: width > 0 ? width * (U / 720) : d.customSize?.width ?? 0,
+      length: length > 0 ? length * (U / 720) : d.customSize?.length ?? 0,
+    };
+  }
 }
 
 /**

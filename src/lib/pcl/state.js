@@ -105,15 +105,17 @@ export const PJL_PAPER = Object.freeze({
 
 /**
  * Creates the default printer state (IG 6-2: state after a reset).
- * @param {{pageSize?: number, deviceDpi?: number, orientation?: number}} [defaults] Job-level
- *   defaults (from PJL).
+ * @param {{pageSize?: number, deviceDpi?: number, orientation?: number, customSize?: {width: number,
+ *   length: number}}} [defaults] Job-level defaults (from PJL).
  * @returns {object} New state.
  */
 export function createState(defaults = {}) {
   const s = {
     // page format
     pageSize: defaults.pageSize ?? 26, // printer default when the job sets none: A4 (European printers)
-    customSize: null, // {width, length} in U from Esc&f#I / Esc&f#J, for the custom page sizes
+    // {width, length} in U from Esc&f#I / Esc&f#J or PJL PAPERWIDTH / PAPERLENGTH, for the
+    // custom page sizes
+    customSize: defaults.customSize?.width > 0 && defaults.customSize?.length > 0 ? { ...defaults.customSize } : null,
     orientation: defaults.orientation ?? 0, // 0 portrait, 1 landscape, 2 reverse portrait, 3 reverse landscape
     printDirection: 0, // degrees counter-clockwise (Esc&a#P), relative to the orientation
     paperSource: 1,

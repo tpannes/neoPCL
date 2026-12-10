@@ -108,8 +108,10 @@ test('CRD: other formats are reported, invalid data is rejected, Simple Color an
     assert.deepEqual([...inks(await j.renderPage(1, { scale: 1 })).keys()], [color], name);
     await j.close();
   }
+  // format 6 (24-bit RGB of CUPS rastertopclx) is drawn; another layout of it is reported
   const j = await openJob(fromBytes(one([withData('*g', 'W', u8(6, 31, 0, 1, 1, 44, 1, 44, 10, 1, 32, 1))]), 'f6.pcl'));
-  assert.deepEqual(j.diagnostics().filter((d) => d.code !== 'fontSubstituted').map((d) => d.code), ['unsupportedValue']);
+  assert.deepEqual(j.diagnostics().filter((d) => d.code !== 'fontSubstituted').map((d) => d.code), []);
+  assert.equal(decodeCrd(u8(6, 31, 0, 3, 1, 44, 1, 44, 10, 1, 32, 1)).format, 6);
   await j.close();
 });
 

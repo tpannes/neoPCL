@@ -25,7 +25,7 @@ import { crossHatch, density } from '../color/patterns.js';
 import { outlinePolygons } from '../fonts/truetype.js';
 
 /** Instructions that are accepted without effect on a page image. */
-const IGNORED = new Set(['CO', 'PG', 'RP', 'BP', 'QL', 'PS', 'OI', 'OP', 'OW', 'OE', 'OS', 'OT', 'PP', 'EC', 'FR', 'NR', 'MG', 'VS']);
+const IGNORED = new Set(['CO', 'RP', 'BP', 'QL', 'PS', 'OI', 'OP', 'OW', 'OE', 'OS', 'OT', 'PP', 'EC', 'FR', 'NR', 'MG', 'VS', 'MT']);
 
 /**
  * Executes HP-GL/2 for one interpreter.
@@ -146,6 +146,8 @@ export class HpglContext {
     switch (op) {
       // ---- configuration and status group (TRM 19)
       case 'IN': this.#initialize(); break;
+      // a page advance in the HP-GL/2 personality only (ignored inside PCL 5, TRM 19-26)
+      case 'PG': this.#flushLine(); this.interp.advancePage(this.at); break;
       case 'DF': defaultValues(gl); gl.label.crPoint = gl.pen.slice(); this.parser.term = 3; this.parser.printTerminator = false; break;
       case 'IP': this.#inputP1P2(a, false); break;
       case 'IR': this.#inputP1P2(a, true); break;

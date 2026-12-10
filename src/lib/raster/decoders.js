@@ -1,18 +1,19 @@
 /**
  * Raster row decompression (IG 13-13, Compression Method `Esc*b#M`): method 0 unencoded, 1 run
- * length, 2 TIFF PackBits, 3 delta row, 5 adaptive (several rows per block) and 9 compressed
- * replacement delta row (PCL 5 Color).
+ * length, 2 TIFF PackBits, 3 delta row, 5 adaptive (several rows per block), 9 compressed
+ * replacement delta row (PCL 5 Color) and 10, the near-lossless RGB replacement delta row of HP
+ * inkjet printers (24-bit RGB rows, as CUPS rastertopclx writes them).
  *
  * Every decoder writes into a "seed row": the previous row, which methods 3, 5 and 9 modify
  * and methods 0, 1 and 2 replace (bytes not sent are zero = white).
  */
 
 /** Compression methods this module decodes. */
-export const SUPPORTED_METHODS = Object.freeze([0, 1, 2, 3, 5, 9]);
+export const SUPPORTED_METHODS = Object.freeze([0, 1, 2, 3, 5, 9, 10]);
 
 /**
  * Decodes one row into the seed row.
- * @param {number} method Compression method (0, 1, 2, 3 or 9; use decodeAdaptive for 5).
+ * @param {number} method Compression method (0, 1, 2, 3, 9 or 10; use decodeAdaptive for 5).
  * @param {Uint8Array} data Row data.
  * @param {Uint8Array} seed Seed row of the raster width in bytes; updated in place.
  * @returns {boolean} False if the method is not supported.
@@ -37,8 +38,111 @@ export function decodeRow(method, data, seed) {
     case 9:
       if (data.length > 0) replacementDelta(data, seed);
       return true;
+    case 10:
+      if (data.length > 0) rgbDelta(data, seed);
+      return true;
     default:
       return false;
+  }
+}
+
+/**
+ * Method 10: runs of RGB pixels (3 bytes) replacing those of the seed row. A command byte holds
+ * CMD (bit 7: 0 literal pixels, 1 a repeated pixel), SRC (bits 6-5: where the first pixel comes
+ * from: 0 the data, 1 the pixel to the left, 2 the seed row pixel to the upper right, 3 the last
+ * pixel read from the data), an offset in pixels (bits 4-3; 3 is followed by bytes added to it,
+ * 255 meaning another follows) and a count (bits 2-0: literal runs have count + 1 pixels,
+ * repeated ones count + 2; the highest value is followed by bytes added in the same way: for a
+ * literal run after its first 8 pixels and then after every further 255, for a repeated one after
+ * its pixel). A pixel from the data
+ * is either a difference to the seed row pixel above (2 bytes, bit 7 set: red and green −16 to
+ * 15, blue −16 to 15 in steps of 2) or a 23-bit color (3 bytes: 7 bits red, 8 green, 8 blue
+ * with the lowest bit of blue not sent).
+ * @param {Uint8Array} d Data.
+ * @param {Uint8Array} seed Seed row (RGB); updated.
+ * @returns {void}
+ */
+function rgbDelta(d, seed) {
+  const n = Math.floor(seed.length / 3);
+  const prev = seed.slice();
+  let i = 0;
+  let x = 0;
+  let cache = [255, 255, 255];
+  const extra = (base) => {
+    let v = base;
+    let b = 255;
+    while (b === 255 && i < d.length) {
+      b = d[i++];
+      v += b;
+    }
+    return v;
+  };
+  // a pixel from the data, relative to the seed row pixel at x
+  const read = (px) => {
+    if (i >= d.length) return null;
+    const b0 = d[i];
+    const o = px * 3;
+    if (b0 & 0x80) {
+      if (i + 1 >= d.length) return null;
+      const b1 = d[i + 1];
+      i += 2;
+      const sx = (v) => (v & 0x10 ? v - 32 : v);
+      const r = sx((b0 >> 2) & 0x1f);
+      const g = sx(((b0 & 3) << 3) | (b1 >> 5));
+      const b = sx(b1 & 0x1f);
+      const p = [prev[o] + r, prev[o + 1] + g, prev[o + 2] + 2 * b].map((v) => Math.max(0, Math.min(255, v)));
+      cache = p;
+      return p;
+    }
+    if (i + 2 >= d.length) return null;
+    const b1 = d[i + 1];
+    const b2 = d[i + 2];
+    i += 3;
+    const blue = (b2 & 0x7f) << 1;
+    const p = [(b0 << 1) | (b1 >> 7), ((b1 & 0x7f) << 1) | (b2 >> 7), blue | (blue >> 7)];
+    cache = p;
+    return p;
+  };
+  const source = (src, px) => {
+    if (src === 1) return px > 0 ? [seed[px * 3 - 3], seed[px * 3 - 2], seed[px * 3 - 1]] : [255, 255, 255];
+    if (src === 2) return px + 1 < n ? [prev[px * 3 + 3], prev[px * 3 + 4], prev[px * 3 + 5]] : [255, 255, 255];
+    if (src === 3) return cache;
+    return read(px);
+  };
+  const put = (px, p) => {
+    if (px < n) seed.set(p, px * 3);
+  };
+  while (i < d.length && x < n) {
+    const c = d[i++];
+    const rle = (c & 0x80) !== 0;
+    const src = (c >> 5) & 3;
+    let off = (c >> 3) & 3;
+    if (off === 3) off = extra(3);
+    x += off;
+    const cnt = c & 7;
+    if (rle) {
+      const p = source(src, x);
+      if (!p) return;
+      const count = cnt === 7 ? extra(9) : cnt + 2;
+      for (let k = 0; k < count; k++) put(x + k, p);
+      x += count;
+      continue;
+    }
+    let count = cnt + 1;
+    // a long literal run: a count byte follows its first 8 pixels, and while it is 255 another
+    // one follows each further 255 pixels
+    let check = cnt === 7 ? 7 : -1;
+    for (let k = 0; k < count; k++) {
+      const p = k === 0 ? source(src, x) : read(x);
+      if (!p) return;
+      put(x, p);
+      x++;
+      if (k === check && i < d.length) {
+        const b = d[i++];
+        count += b;
+        check = b === 255 ? k + 255 : -1;
+      }
+    }
   }
 }
 

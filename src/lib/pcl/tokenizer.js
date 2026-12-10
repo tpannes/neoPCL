@@ -28,7 +28,7 @@
 
 import { lookupParam, lookupTwoChar, CONTROL_KEYS, BY_KEY } from './registry/index.js';
 import { XlScanner } from '../pclxl/scanner.js';
-import { PCL5_LANGUAGES } from '../detect.js';
+import { PCL5_LANGUAGES, HPGL_LANGUAGES } from '../detect.js';
 
 const ESC = 0x1b;
 
@@ -73,9 +73,10 @@ export class Tokenizer {
   /**
    * @param {(token: Token) => void} onToken Called for each token. The token object is reused;
    *   copy what you keep.
-   * @param {{startMode?: 'pcl'|'hpgl', keepData?: boolean, holdData?: boolean, xlNeedData?: (opTag: number,
+   * @param {{startMode?: 'pcl'|'hpgl', glPersonality?: boolean, keepData?: boolean, holdData?: boolean, xlNeedData?: (opTag: number,
    *   length: number) => boolean, needData?: (entry: object|null) => boolean}} [options] Mode at the
-   *   start (default PCL); `keepData` keeps every data block whole (used when drawing a page, whose
+   *   start (default PCL); `glPersonality` for a page inside the HP-GL/2 personality (Esc E stays in
+   *   HP-GL/2); `keepData` keeps every data block whole (used when drawing a page, whose
    *   bytes are all in memory); `xlNeedData` decides which PCL XL data blocks are kept while
    *   indexing, `needData` which other PCL data blocks; `holdData` with
    *   `keepData` waits for the rest of a data block that does not end in the bytes fed so far.
@@ -87,6 +88,8 @@ export class Tokenizer {
     this.holdData = options.holdData === true;
     /** @type {'pcl'|'pjl'|'hpgl'|'foreign'|'pclxl'} */
     this.mode = options.startMode ?? 'pcl';
+    // the HP-GL/2 personality: Esc E goes on in HP-GL/2 (a page drawn within it gets it here)
+    this.glPersonality = options.glPersonality === true;
     this.xlNeedData = options.xlNeedData;
     /** Asks whether the data block of a command is needed while indexing (adaptive raster rows). */
     this.needData = options.needData;
@@ -322,8 +325,12 @@ export class Tokenizer {
     this.#emit({ kind: 'pjl', offset: base + i, length: end - i, text, entry: null, language: m ? m[1].toUpperCase() : undefined });
     if (m) {
       const lang = m[1].toUpperCase();
+      this.glPersonality = HPGL_LANGUAGES.has(lang);
       if (PCL5_LANGUAGES.has(lang)) {
         this.mode = 'pcl';
+      } else if (this.glPersonality) {
+        this.mode = 'hpgl';
+        this.sectionStart = base + end;
       } else if (lang === 'PCLXL') {
         this.#enterXl();
       } else {
@@ -354,11 +361,17 @@ export class Tokenizer {
     if (isUel(buf, i)) {
       this.#emit({ kind: 'uel', offset: base + i, length: 9, entry: BY_KEY.get('%X'), param: '%', group: '', term: 'X', value: -12345, raw: '-12345' });
       this.mode = 'pjl';
+      this.glPersonality = false;
       return i + 9;
     }
     if (c >= 0x30 && c <= 0x7e) {
       const char = String.fromCharCode(c);
       this.#emit({ kind: 'esc2', offset: base + i, length: 2, char, entry: lookupTwoChar(char) ?? null });
+      // the HP-GL/2 personality stays in HP-GL/2 after a reset
+      if (char === 'E' && this.glPersonality) {
+        this.mode = 'hpgl';
+        this.sectionStart = base + i + 2;
+      }
       return i + 2;
     }
     if (c < 0x21 || c > 0x2f) {

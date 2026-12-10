@@ -28,8 +28,7 @@ export { setFontLoader } from './fonts/substitutes.js';
  *   `state: 'rejected'`.
  */
 export async function openJob(source, options = {}) {
-  const head = await source.read(0, 4096);
-  const det = detectLanguage(head);
+  const det = detectLanguage(await source.read(await leadingNulls(source), 4096));
   if (det.language !== 'pcl5' && det.language !== 'pclxl' && !det.viaPjl) {
     const diagnostics = new DiagnosticList();
     if (det.language === 'unknown') diagnostics.add('notPcl', 'The file does not contain PCL', { offset: 0, params: { reason: det.reason } });
@@ -51,6 +50,26 @@ export async function openJob(source, options = {}) {
   const job = new Job(source, index, { name: options.name, userFonts, language, state, decodeJpeg: options.decodeJpeg });
   if (options.encodingOverrides) job.setEncodings(options.encodingOverrides);
   return job;
+}
+
+/**
+ * Number of null bytes at the start of a job (drivers may send some before it, e.g. CUPS
+ * rastertopclx with cupsInitialNulls); the language is detected from the first other byte, the
+ * offsets of the job stay those of the file. At most 1 MB is skipped.
+ * @param {import('./io/byte-source.js').ByteSource} source The job's bytes.
+ * @returns {Promise<number>} Offset of the first byte that is not 0.
+ */
+async function leadingNulls(source) {
+  const limit = Math.min(source.size, 1 << 20);
+  let at = 0;
+  while (at < limit) {
+    const block = await source.read(at, Math.min(65536, limit - at));
+    if (!block.length) break;
+    const i = block.findIndex((b) => b !== 0);
+    if (i >= 0) return at + i;
+    at += block.length;
+  }
+  return 0;
 }
 
 /**

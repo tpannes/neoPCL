@@ -16,6 +16,13 @@ const ESC = 0x1b;
 export const PCL5_LANGUAGES = new Set(['PCL', 'PCL5', 'PCL5C', 'PCL5E', 'PCL3GUI']);
 
 /**
+ * `ENTER LANGUAGE` names of the HP-GL/2 personality: the job starts in HP-GL/2, `Esc%#A` goes on
+ * in PCL 5 and `Esc E` resets the printer without leaving HP-GL/2 (as CUPS rastertopclx writes
+ * for HP-GL/2 printers).
+ */
+export const HPGL_LANGUAGES = new Set(['HPGL2', 'HPGL']);
+
+/**
  * Looks at the start of a file.
  * @param {Uint8Array} head The first bytes (4 KB are enough).
  * @returns {{language: string, reason: string, viaPjl?: boolean}} Result: 'pcl5', 'pclxl',
@@ -32,7 +39,7 @@ export function detectLanguage(head) {
   // PJL: the first ENTER LANGUAGE of the PJL header (PJL Technical Reference, chapter 4)
   const enter = pjlEnterLanguage(text);
   if (enter) {
-    if (PCL5_LANGUAGES.has(enter)) {
+    if (PCL5_LANGUAGES.has(enter) || HPGL_LANGUAGES.has(enter)) {
       return { language: 'pcl5', reason: `@PJL ENTER LANGUAGE=${enter}` };
     }
     if (enter === 'PCLXL') return { language: 'pclxl', reason: '@PJL ENTER LANGUAGE=PCLXL' };
