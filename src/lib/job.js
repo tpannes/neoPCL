@@ -245,7 +245,7 @@ export class Job {
     interp.backSide = this.#backSides().has(n);
     let row = Math.max(0, ix.commands.rowAt(page.start));
     // HP-GL/2 data has no row of its own: it belongs to the block command that follows it
-    const tk = new Tokenizer((t) => interp.token(t, t.kind === 'hpgldata' ? row : row++), { keepData: true, glPersonality: page.defaults?.glPersonality === true });
+    const tk = new Tokenizer((t) => interp.token(t, t.kind === 'hpgldata' ? row : row++), { keepData: true, glPersonality: page.defaults?.glPersonality === true, ...interp.textOptions() });
     tk.feed(bytes, page.start, true);
     tk.finish(page.end);
     interp.finish(page.end);

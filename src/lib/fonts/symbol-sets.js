@@ -11,6 +11,10 @@ import { TABLES } from './symbol-set-tables.js';
 
 /** Symbol set value of Symbol (19M) and Wingdings (579L). */
 const SYMBOL_FONTS = { 621: 'Symbol', 18540: 'Wingdings' };
+/** Symbol set value of Unicode (18N): character codes are Unicode code points (IG 9-6). */
+export const UNICODE_SET = 590;
+/** @type {Uint16Array|null} Code → code point table of 18N (the Basic Multilingual Plane). */
+let identity = null;
 
 /**
  * Symbol set value from its name.
@@ -26,11 +30,21 @@ export function symbolSetValue(id) {
 /**
  * Unicode table of a symbol set.
  * @param {number} value Symbol set value.
- * @returns {Uint16Array|null} 256 code points (0xFFFF = not mapped), or null if unknown.
+ * @returns {Uint16Array|null} 256 code points (0xFFFF = not mapped; 65536 for Unicode, whose
+ *   codes are code points, e.g. from UTF-8 text), or null if unknown.
  */
 export function unicodeTable(value) {
   const t = TABLES[value];
   if (t) return t[2];
+  if (value === UNICODE_SET) {
+    if (!identity) {
+      identity = new Uint16Array(0x10000);
+      for (let c = 0; c < 0x10000; c++) identity[c] = c;
+      for (let c = 0; c < 0x20; c++) identity[c] = 0xffff;
+      identity[0x7f] = 0xffff;
+    }
+    return identity;
+  }
   if (SYMBOL_FONTS[value]) {
     const a = new Uint16Array(256).fill(0xffff);
     for (let c = 0x20; c < 256; c++) a[c] = 0xf000 + c;
@@ -45,7 +59,7 @@ export function unicodeTable(value) {
  * @returns {string|null} Name, e.g. "HP Roman-8".
  */
 export function symbolSetLabel(value) {
-  return TABLES[value]?.[0] ?? SYMBOL_FONTS[value] ?? null;
+  return TABLES[value]?.[0] ?? SYMBOL_FONTS[value] ?? (value === UNICODE_SET ? 'Unicode' : null);
 }
 
 /**

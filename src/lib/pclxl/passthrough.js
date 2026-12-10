@@ -256,7 +256,7 @@ export class Passthrough {
       // a reset (Esc E) returns to the defaults, which hold the page's paper and orientation
       it.token(t, this.row);
     };
-    this.tk = new Tokenizer(onToken, { keepData: true, holdData: true });
+    this.tk = new Tokenizer(onToken, { keepData: true, holdData: true, ...it.textOptions() });
     this.tk.atStart = false; // PCL 5 data, never a PCL XL stream header
     return this.tk;
   }

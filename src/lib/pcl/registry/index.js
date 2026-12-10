@@ -89,7 +89,7 @@ const TABLE = [
   ['*oW', 'Driver Function Configuration', 'job', 'IG 6-17', { dataKind: 'binary' }],
   ['&iW', 'Underware Function Configuration', 'job', 'IG 6-20', { dataKind: 'binary' }],
   ['&aN', 'Negative Motion', 'job', 'IG 6-8'],
-  ['&aW', 'Define Logical Page', 'page', 'PCLParaphernalia (PCLComplexSeqs.cs)', { dataKind: 'binary', source: 'external' }],
+  ['&aW', 'Define Logical Page', 'page', 'PCLParaphernalia (PCLComplexSeqs.cs)', { dataKind: 'logicalPage', source: 'external' }],
   ['z', 'Self Test', 'status', 'IG 6-12'],
   ['(@', 'Designate Primary Font', 'font', 'IG 6-16'],
   [')@', 'Designate Secondary Font', 'font', 'IG 6-16'],
@@ -132,7 +132,7 @@ const TABLE = [
   ['&pX', 'Transparent Print Data', 'text', 'IG 5-11', { dataKind: 'text' }],
   ['&pW', 'Escapement Encapsulated Text', 'text', 'IG 5-14', { dataKind: 'eet' }],
   ['&sC', 'End-of-Line Wrap', 'text', 'IG 5-13', { values: { 0: 'Enable', 1: 'Disable' } }],
-  ['&tP', 'Text Parsing Method', 'text', 'IG 5-17', { values: { 0: '1-byte', 1: '1-byte', 21: '2-byte', 31: 'Shift-JIS', 38: '1/2-byte Asian', 83: 'UTF-8' } }],
+  ['&tP', 'Text Parsing Method', 'text', 'IG 5-17', { values: { 0: '1-byte', 1: '1-byte', 2: 'strict 2-byte', 21: '1/2-byte Asian 7-bit', 31: 'Shift-JIS', 38: '1/2-byte Asian 8-bit', 83: 'UTF-8', 1008: 'UTF-8' } }],
   ['Y', 'Display Functions On', 'text', 'IG 5-11'],
   ['Z', 'Display Functions Off', 'text', 'IG 5-11'],
 
@@ -251,7 +251,7 @@ const TABLE = [
   ['*sM', 'Free Memory Space', 'status', 'IG 19-10'],
   ['&rF', 'Flush All Pages', 'status', 'IG 19-11'],
   ['*sX', 'Echo', 'status', 'IG 19-12'],
-  ['&nW', 'Alphanumeric ID', 'misc', 'IG A-2', { dataKind: 'binary' }],
+  ['&nW', 'Alphanumeric ID', 'misc', 'IG A-2', { dataKind: 'alphaId' }],
   ['&cW', 'Cluster Printing', 'misc', 'IG A-6', { dataKind: 'binary' }],
 
   // Obsolete codes (IG chapter 20): recognized and ignored

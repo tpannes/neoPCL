@@ -112,12 +112,15 @@ export class ScalableTextFont {
   }
 
   /**
-   * True if the font prints a code: everything except the control range.
+   * True if the font prints a code: everything except the control range, whose codes print only
+   * in symbol sets of the PC-8 type (IG 5-10: only 0x00, 0x07-0x0F and Esc do not print there;
+   * those never reach the font as text).
    * @param {number} code Character code.
    * @returns {boolean} Printable.
    */
   printable(code) {
-    return code >= 0x20 && code !== 0x7f;
+    if (code >= 0x20 && code !== 0x7f) return true;
+    return !!this.unicode && this.unicode[code] !== 0xffff;
   }
 
   /**

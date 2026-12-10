@@ -28,6 +28,8 @@ export class ResourceStore {
     /** @type {Record<string, Map<number, Version[]>>} */
     this.kinds = {};
     for (const k of RESOURCE_KINDS) this.kinds[k] = new Map();
+    /** @type {Map<number, string>} String macro IDs (`Esc&n#W`) in effect at macro commands, by offset. */
+    this.macroNames = new Map();
   }
 
   /**

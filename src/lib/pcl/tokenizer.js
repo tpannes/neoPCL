@@ -2,6 +2,12 @@
  * PCL tokenizer: splits a job's bytes into PJL lines, escape sequences, control codes, text runs,
  * HP-GL/2 blocks and sections in other languages (research R2, R3).
  *
+ * Text follows the text parsing method (IG 5-17): with a method of more than one byte per
+ * character, the bytes after a first byte belong to the character even if they look like Esc or a
+ * control code; in strict 2-byte parsing escape sequences and control codes are sent after a null
+ * byte. In display functions mode (IG 5-11, `Esc Y`) everything but CR and `Esc Z` is text. The
+ * tokenizer asks the interpreter for both, as they change with the tokens it emits.
+ *
  * Escape sequence syntax (IG chapter 4):
  * - two-character sequences: Esc followed by one character 0x30–0x7E (e.g. `Esc E`);
  * - parameterized sequences: Esc, a parameterized character 0x21–0x2F, an optional group
@@ -29,11 +35,13 @@
 import { lookupParam, lookupTwoChar, CONTROL_KEYS, BY_KEY } from './registry/index.js';
 import { XlScanner } from '../pclxl/scanner.js';
 import { PCL5_LANGUAGES, HPGL_LANGUAGES } from '../detect.js';
+import { charLength } from './text-parsing.js';
 
 const ESC = 0x1b;
+const CR = 0x0d;
 
 /** Data kinds whose bytes the library reads; these blocks are kept whole in one buffer. */
-const NEEDED_DATA = new Set(['fontHeader', 'charDescriptor', 'symbolSet', 'cid', 'crd', 'pattern', 'text', 'eet']);
+const NEEDED_DATA = new Set(['fontHeader', 'charDescriptor', 'symbolSet', 'cid', 'crd', 'pattern', 'text', 'eet', 'alphaId', 'logicalPage']);
 /** Largest needed data block that is collected across slices (bigger ones are skipped). */
 const MAX_NEEDED = 1 << 20;
 /** Control bytes that always act as control codes (never printed as text). */
@@ -80,6 +88,8 @@ export class Tokenizer {
    *   bytes are all in memory); `xlNeedData` decides which PCL XL data blocks are kept while
    *   indexing, `needData` which other PCL data blocks; `holdData` with
    *   `keepData` waits for the rest of a data block that does not end in the bytes fed so far.
+   * @param {() => number} [options.textMethod] The text parsing method in force (default 0).
+   * @param {() => boolean} [options.displayMode] Whether display functions mode is on.
    */
   constructor(onToken, options = {}) {
     this.onToken = onToken;
@@ -93,6 +103,8 @@ export class Tokenizer {
     this.xlNeedData = options.xlNeedData;
     /** Asks whether the data block of a command is needed while indexing (adaptive raster rows). */
     this.needData = options.needData;
+    this.textMethod = options.textMethod ?? (() => 0);
+    this.displayMode = options.displayMode ?? (() => false);
     /** @type {XlScanner|null} Scanner of the current PCL XL part. */
     this.xl = null;
     /** Bytes still to skip of a data block that started in an earlier slice. */
@@ -190,15 +202,35 @@ export class Tokenizer {
         i = r;
         continue;
       }
-      if (b === ESC) {
-        const r = this.#escape(buf, base, i, final);
+      if (this.displayMode()) {
+        const r = this.#displayText(buf, base, i, final);
         if (r < 0) return i;
         i = r;
         continue;
       }
-      if (CONTROL[b]) {
-        this.#emit({ kind: 'control', offset: base + i, length: 1, byte: b, entry: BY_KEY.get(CONTROL_KEYS[b]) });
-        i++;
+      const m = this.textMethod();
+      // position of an escape sequence or control code here: in strict 2-byte parsing after a
+      // null byte (IG 5-17), which belongs to no command
+      let k = i;
+      if (m === 2) {
+        if (b === 0 && i + 1 >= n && !final) return i;
+        k = b === 0 && i + 1 < n && (buf[i + 1] === ESC || CONTROL[buf[i + 1]]) ? i + 1 : -1;
+      }
+      if (k >= 0 && buf[k] === ESC) {
+        const r = this.#escape(buf, base, k, final);
+        if (r < 0) return i;
+        i = r;
+        continue;
+      }
+      if (k >= 0 && CONTROL[buf[k]]) {
+        this.#emit({ kind: 'control', offset: base + k, length: 1, byte: buf[k], entry: BY_KEY.get(CONTROL_KEYS[buf[k]]) });
+        i = k + 1;
+        continue;
+      }
+      if (m > 1) {
+        const r = this.#multiByteText(buf, base, i, final, m);
+        if (r < 0) return i;
+        i = r;
         continue;
       }
       let j = i + 1;
@@ -209,6 +241,64 @@ export class Tokenizer {
       i = j;
     }
     return n;
+  }
+
+  /**
+   * Emits a text run read with a text parsing method of more than one byte per character: it
+   * ends before an escape sequence or control code that starts a character (in strict 2-byte
+   * parsing, before a null byte followed by Esc or a control code).
+   * @param {Uint8Array} buf Slice.
+   * @param {number} base Offset of buf[0].
+   * @param {number} i First byte of the run.
+   * @param {boolean} final End of job reached.
+   * @param {number} m Text parsing method.
+   * @returns {number} New position, or −1 if more bytes are needed.
+   */
+  #multiByteText(buf, base, i, final, m) {
+    const n = buf.length;
+    let j = i;
+    while (j < n) {
+      const b = buf[j];
+      if (m === 2 ? b === 0 && j + 1 < n && (buf[j + 1] === ESC || CONTROL[buf[j + 1]]) : j > i && (b === ESC || CONTROL[b])) break;
+      const len = charLength(b, m);
+      if (j + len > n) {
+        // a character cut by the slice end: the run goes on in the next slice; at the end of
+        // the job its bytes are dropped with it (IG 5-18)
+        if (final) j = n;
+        break;
+      }
+      j += len;
+    }
+    // a run reaching the slice end may continue in the next slice: keep it whole
+    if ((j >= n && !final && j - i < 65536) || j === i) return -1;
+    this.#emit({ kind: 'text', offset: base + i, length: j - i, entry: BY_KEY.get('TEXT'), bytes: buf, start: i });
+    return j;
+  }
+
+  /**
+   * Emits text in display functions mode (IG 5-11): every byte up to a CR or `Esc Z` is printed;
+   * those two are emitted as a control code and a two-character sequence.
+   * @param {Uint8Array} buf Slice.
+   * @param {number} base Offset of buf[0].
+   * @param {number} i Position.
+   * @param {boolean} final End of job reached.
+   * @returns {number} New position, or −1 if more bytes are needed.
+   */
+  #displayText(buf, base, i, final) {
+    const n = buf.length;
+    if (buf[i] === CR) {
+      this.#emit({ kind: 'control', offset: base + i, length: 1, byte: CR, entry: BY_KEY.get(CONTROL_KEYS[CR]) });
+      return i + 1;
+    }
+    if (buf[i] === ESC) {
+      if (i + 1 >= n && !final) return -1;
+      if (buf[i + 1] === 0x5a || isUel(buf, i)) return this.#escape(buf, base, i, final);
+    }
+    let j = i + 1;
+    while (j < n && buf[j] !== CR && !(buf[j] === ESC && (j + 1 >= n || buf[j + 1] === 0x5a || isUel(buf, j)))) j++;
+    if (j >= n && !final && j - i < 65536) return -1;
+    this.#emit({ kind: 'text', offset: base + i, length: j - i, entry: BY_KEY.get('TEXT'), bytes: buf, start: i });
+    return j;
   }
 
   /**

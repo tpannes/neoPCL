@@ -17,7 +17,7 @@
  * (fonts), 13 (raster), 14 (color), 16 (print model and area fill), 18 (macros).
  */
 
-import { createState, applyFormat, homeCursor, resetPalette, U, PJL_PAPER, pageSize, CUSTOM_PAGE_SIZES, fromDirection, toDirection, setPrintDirection } from './state.js';
+import { createState, applyFormat, homeCursor, resetPalette, U, PJL_PAPER, pageSize, CUSTOM_PAGE_SIZES, fromDirection, toDirection, setPrintDirection, macroName } from './state.js';
 import { HpglContext } from '../hpgl/hpgl.js';
 import { frameChanged } from '../hpgl/state.js';
 import { Tokenizer } from './tokenizer.js';
@@ -33,6 +33,7 @@ import { shadingPercent, crossHatch, decodeUserPattern, density } from '../color
 import { decodeRow, decodeAdaptive, adaptiveRows } from '../raster/decoders.js';
 import { decodeCrd, crdAtResolution, crdStripRows, crdPlaneBytes } from '../raster/crd.js';
 import { HPGL_LANGUAGES } from '../detect.js';
+import { parsingMethod, decodeText } from './text-parsing.js';
 
 /** Deepest macro nesting the reference allows (IG 18.7 rule 2: two levels, three active macros). */
 const MAX_MACRO_DEPTH = 2;
@@ -178,7 +179,7 @@ export class Interpreter {
     switch (t.kind) {
       case 'text':
         this.#endRasterImplicit(t.offset);
-        this.#text(t.bytes, t.start, t.length, t.offset);
+        this.#text(t.bytes, t.start, t.length, t.offset, this.s.display);
         break;
       case 'control':
         this.#control(t.byte, t.offset);
@@ -390,6 +391,7 @@ export class Interpreter {
     const s = this.s;
     const k = this.k;
     const x = s.logX + lx;
+    ly += s.logY;
     // registration offsets move the image right and down on the physical page (IG 6-6); on the
     // back of a sheet they move it left with long-edge binding and up with short-edge binding
     // (TRM 4-7, 4-8)
@@ -401,6 +403,15 @@ export class Interpreter {
       case 3: return [(s.physW - ly) * k + rx, x * k + ry];
       default: return [x * k + rx, ly * k + ry];
     }
+  }
+
+  /**
+   * Tokenizer options that follow the text parsing method and display functions mode in force
+   * (IG 5-11, 5-17).
+   * @returns {{textMethod: () => number, displayMode: () => boolean}} Options.
+   */
+  textOptions() {
+    return { textMethod: () => this.s.textParsing, displayMode: () => this.s.display };
   }
 
   /**
@@ -485,6 +496,13 @@ export class Interpreter {
   #control(b, offset) {
     const s = this.s;
     if (b !== 0x0e && b !== 0x0f) this.#endRasterImplicit(offset);
+    // in display functions mode a CR prints, then acts as CR + LF (IG 5-11)
+    if (s.display && b === 0x0d) {
+      this.#text(Uint8Array.of(b), 0, 1, offset, true);
+      s.x = s.leftMargin;
+      this.#lineFeed(offset);
+      return;
+    }
     switch (b) {
       case 0x0d: // CR (line termination 1 and 3: CR = CR + LF; IG 5-7)
         s.x = s.leftMargin;
@@ -574,6 +592,17 @@ export class Interpreter {
       case '=':
         s.y += s.vmi / 2;
         return;
+      case 'Y':
+        // display functions mode: control codes and escape sequences print (IG 5-11)
+        s.display = true;
+        return;
+      case 'Z':
+        // the sequence prints when it ends the mode
+        if (s.display) {
+          s.display = false;
+          this.#text(Uint8Array.of(0x1b, 0x5a), 0, 2, t.offset, true);
+        }
+        return;
       default:
         if (!t.entry) this.report('unknownSequence', `Unknown escape sequence Esc${t.char}`, t.offset, { key: `esc2${t.char}`, params: { sequence: `Esc${t.char}` } });
     }
@@ -616,6 +645,7 @@ export class Interpreter {
         // the sign selects the mounting position (IG 7-4); one-position devices ignore it
         if (this.#knownPageSize(Math.abs(iv))) {
           s.overlay = null; // IG 18.7 rule 5
+          s.logicalPage = null;
           s.pageSize = Math.abs(iv);
           applyFormat(s);
           homeCursor(s);
@@ -631,6 +661,7 @@ export class Interpreter {
           const match = iv === 0 ? this.defaults.pageSize ?? 26 : this.#pageLengthSize(iv);
           if (match) {
             s.overlay = null;
+            s.logicalPage = null;
             s.pageSize = match;
             applyFormat(s);
             homeCursor(s);
@@ -640,6 +671,7 @@ export class Interpreter {
       case '&lO':
         if (iv >= 0 && iv <= 3) {
           s.overlay = null;
+          s.logicalPage = null;
           s.orientation = iv;
           applyFormat(s);
           homeCursor(s);
@@ -702,6 +734,7 @@ export class Interpreter {
       case '&lD': if (v > 0) s.vmi = U / v; else if (v === 0) s.vmi = U / 6; break;
       case '&kH': s.hmi = Math.max(0, v) * (U / 120); break;
       case '&kG': s.lineTermination = iv; break;
+      case '&tP': s.textParsing = parsingMethod(iv); break;
       case '&sC': s.wrap = iv === 0; break;
       // ---- cursor (IG 8)
       case '&aC': this.#moveX(t, v * s.hmi); break;
@@ -753,9 +786,18 @@ export class Interpreter {
       case ')sW': this.#fontHeader(t); break;
       case '(sW': this.#charDescriptor(t); break;
       case '*cR': s.symbolSetId = iv; break;
+      case '&nW': this.#alphanumericId(t); break;
+      case '&aW': this.#defineLogicalPage(t); break;
       case '(fW':
-        if (this.indexing && t.data) this.store.define('symbolSet', s.symbolSetId, { bytes: t.data.slice() }, t.offset);
+        if (this.indexing && t.data) {
+          const err = symbolSetError(t.data);
+          if (err) this.report('invalidData', `Symbol set ${symbolSetName(s.symbolSetId)} cannot be used: ${err}`, t.offset, { key: `ssdef${s.symbolSetId}` });
+          else this.store.define('symbolSet', s.symbolSetId, { bytes: t.data.slice() }, t.offset);
+        }
+        // fonts chosen before take the new set (or the version in force when drawing)
+        this.fontGen++;
         break;
+      case '*cS': this.#symbolSetControl(iv, t.offset); break;
       case '&pX':
         this.#endRasterImplicit(t.offset);
         // the bytes there are printed; the missing rest is reported (TRM 8-28)
@@ -1075,7 +1117,7 @@ export class Interpreter {
     }
     // unbound fonts (symbol set 1X = 56, IG 10-11; type 11 = characters downloaded by Unicode
     // number): text codes go through the selected symbol set to the downloaded characters
-    const unicode = unicodeTable(sel.symbolSet);
+    const unicode = this.#symbolTable(sel.symbolSet, at);
     const unbound = h.symbolSet === 56 || h.fontType >= 10;
     if (unbound && !unicode) this.#unknownSymbolSet(sel.symbolSet, 'character codes are used as Unicode', at);
     const codeToGid = unbound && unicode
@@ -1085,6 +1127,48 @@ export class Interpreter {
       ttf: tt.ttf, source: 'soft', id: soft.id, fixed: h.spacing === 0, height: sel.height, pitch: sel.pitch,
       unicode, codeToGid, dpi: this.dpi, U, name: h.name?.trim() || `Font ID ${soft.id}`, symbolSet: h.symbolSet,
     });
+  }
+
+  /**
+   * Code → Unicode table of a symbol set: one the job downloaded (IG 12-6, `Esc(f#W`), in force
+   * at an offset, or a built-in one.
+   * @param {number} value Symbol set value.
+   * @param {number} at Offset.
+   * @returns {Uint16Array|null} Table, or null if the set is unknown.
+   */
+  #symbolTable(value, at) {
+    const def = this.store.get('symbolSet', value, this.depth > 0 ? this.callOffset : at);
+    if (def) {
+      def.table ??= decodeSymbolSet(def.bytes);
+      return def.table;
+    }
+    return unicodeTable(value);
+  }
+
+  /**
+   * Symbol Set Control (IG 12-11, `Esc*c#S`): deletes downloaded symbol sets or makes the
+   * current one (`Esc*c#R`) temporary or permanent.
+   * @param {number} v Operation.
+   * @param {number} at Offset.
+   * @returns {void}
+   */
+  #symbolSetControl(v, at) {
+    this.fontGen++;
+    if (!this.indexing) return;
+    const st = this.store;
+    const id = this.s.symbolSetId;
+    switch (v) {
+      case 0: st.removeAll('symbolSet', at, false); break;
+      case 1: st.removeAll('symbolSet', at, true); break;
+      case 2: st.remove('symbolSet', id, at); break;
+      case 4:
+      case 5: {
+        const ver = st.version('symbolSet', id, at);
+        if (ver) ver.permanent = v === 5;
+        break;
+      }
+      default: break;
+    }
   }
 
   /**
@@ -1132,11 +1216,12 @@ export class Interpreter {
         key: `sub${key}`, params: { request: key, typeface: sel.typeface, name: r.typefaceName, substitute: substituteLabel(file), bold, italic },
       });
     }
-    if (this.indexing && !unicodeTable(sel.symbolSet)) this.#unknownSymbolSet(sel.symbolSet, 'Roman-8 is used instead', at);
+    const table = this.#symbolTable(sel.symbolSet, at);
+    if (this.indexing && !table) this.#unknownSymbolSet(sel.symbolSet, 'Roman-8 is used instead', at);
     const ttf = user?.ttf ?? this.fontEnv.face(file);
     return new ScalableTextFont({
       ttf, source: user ? 'user' : 'substitute', id: null, fixed: c.spacing === 0, height: sel.height, pitch: sel.pitch,
-      unicode: unicodeTable(sel.symbolSet) ?? unicodeTable(277), dpi: this.dpi, U,
+      unicode: table ?? unicodeTable(277), dpi: this.dpi, U,
       name: typefaceInfo(sel.typeface).name ?? `Typeface ${sel.typeface}`, symbolSet: sel.symbolSet,
     });
   }
@@ -1218,8 +1303,9 @@ export class Interpreter {
   // ---------------------------------------------------------------- text
 
   /**
-   * Prints text with the current font (IG 5-1): every byte selects a character; the cursor
-   * moves by the character's advance (proportional fonts) or the HMI (fixed pitch).
+   * Prints text with the current font (IG 5-1): every character code selects a character (one
+   * byte, or more with a text parsing method of n-byte characters, IG 5-17); the cursor moves by
+   * the character's advance (proportional fonts) or the HMI (fixed pitch).
    * @param {Uint8Array} bytes Buffer.
    * @param {number} start First byte.
    * @param {number} length Number of bytes.
@@ -1248,8 +1334,11 @@ export class Interpreter {
     const paint = this.indexing ? null : this.#paint(s.patternType, s.patternId, offset);
     let runStartX = s.x;
     if (!this.indexing && !this.textOnly) this.#noteLineFont(font);
-    for (let i = 0; i < length; i++) {
-      const c = bytes[start + i];
+    // characters of more than one byte (text spacing data is a list of codes already)
+    const multi = !advances && s.textParsing > 1 ? decodeText(bytes, start, length, s.textParsing) : null;
+    const count = multi ? multi.codes.length : length;
+    for (let i = 0; i < count; i++) {
+      const c = multi ? multi.codes[i] : bytes[start + i];
       if (!transparent && !font.printable(c)) continue;
       const dx = font.advanceU(c, at);
       // end-of-line wrap (TRM 24-12): a character that would pass the right margin goes to the
@@ -1260,7 +1349,7 @@ export class Interpreter {
           this.#underlineSpan(font, runStartX, s.x, offset);
           s.x = s.leftMargin;
           // the new line (and page) starts at this character's byte
-          this.#lineFeed((this.depth > 0 ? this.callOffset : offset + i) - 1);
+          this.#lineFeed((this.depth > 0 ? this.callOffset : offset + (multi ? multi.at[i] : i)) - 1);
           // the page is drawn: the rest of the text belongs to the next one
           if (this.done) return;
           // a new page uses the font too
@@ -2031,6 +2120,62 @@ export class Interpreter {
   // ---------------------------------------------------------------- macros
 
   /**
+   * Alphanumeric ID (IG A-2, `Esc&n#W`): operation 4 makes a string the current macro ID, 5
+   * gives the current numeric macro ID that string as a second name (PCLParaphernalia,
+   * PrnParsePCLBinary.cs); string IDs are kept apart from numeric ones. Font operations are
+   * reported as not supported.
+   * @param {import('./tokenizer.js').Token} t Token.
+   * @returns {void}
+   */
+  #alphanumericId(t) {
+    const d = t.data;
+    if (!d || d.length < 1) return;
+    const op = d[0];
+    const name = macroName(d.subarray(1));
+    const s = this.s;
+    if (op === 4) s.macroId = s.macroAlias?.[name] ?? name;
+    else if (op === 5) {
+      if (typeof s.macroId === 'number') s.macroAlias = { ...s.macroAlias, [name]: s.macroId };
+    } else if (op === 21) {
+      if (s.macroAlias?.[name] !== undefined) {
+        const { [name]: _, ...rest } = s.macroAlias;
+        s.macroAlias = rest;
+      }
+    } else if (this.indexing) {
+      this.report('unsupportedValue', `Alphanumeric ID operation ${op} is not supported`, t.offset, { key: `alpha${op}` });
+    }
+  }
+
+  /**
+   * Define Logical Page (`Esc&a#W`, 10 bytes: left and top offset, orientation, reserved, width
+   * and length, in decipoints; PCLParaphernalia, PCLWriter.defLogPage): replaces the logical
+   * page of the paper size; margins and cursor are reset as by a change of orientation.
+   * @param {import('./tokenizer.js').Token} t Token.
+   * @returns {void}
+   */
+  #defineLogicalPage(t) {
+    const d = t.data;
+    if (!d || d.length !== 10) {
+      this.report('invalidData', `Define Logical Page needs 10 data bytes, not ${d?.length ?? 0}`, t.offset, { key: 'logpage' });
+      return;
+    }
+    const v = new DataView(d.buffer, d.byteOffset, 10);
+    const k = U / 720;
+    const width = v.getUint16(6) * k;
+    const height = v.getUint16(8) * k;
+    if (width <= 0 || height <= 0 || d[4] > 3) {
+      this.report('invalidData', 'Define Logical Page has an empty size or an orientation above 3', t.offset, { key: 'logpage' });
+      return;
+    }
+    const s = this.s;
+    s.overlay = null;
+    s.orientation = d[4];
+    s.logicalPage = { left: v.getInt16(0) * k, top: v.getInt16(2) * k, width, height };
+    applyFormat(s);
+    homeCursor(s);
+  }
+
+  /**
    * Macro control (IG 18-4, `Esc&f#X`).
    * @param {number} v Operation.
    * @param {import('./tokenizer.js').Token} t Token.
@@ -2040,6 +2185,7 @@ export class Interpreter {
     const s = this.s;
     const st = this.store;
     const id = s.macroId;
+    if (this.indexing && typeof id === 'string') st.macroNames.set(t.offset, id);
     switch (v) {
       case 0:
         if (this.depth > 0) {
@@ -2124,7 +2270,7 @@ export class Interpreter {
     this.depth++;
     let k = 0;
     // macros of PCL data inside PCL XL have no rows of their own: they trace to the call's row
-    const tk = new Tokenizer((t) => this.token(t, m.firstRow < 0 ? row : m.firstRow + (t.kind === 'hpgldata' ? k : k++)), { keepData: true });
+    const tk = new Tokenizer((t) => this.token(t, m.firstRow < 0 ? row : m.firstRow + (t.kind === 'hpgldata' ? k : k++)), { keepData: true, ...this.textOptions() });
     tk.feed(m.bytes, m.start, true);
     tk.finish(m.end);
     this.#endRaster(m.end);
@@ -2215,4 +2361,40 @@ function defaultTextLength(s) {
   if (!(s.vmi > 0)) return s.textLength;
   const lines = Math.floor((s.logH - s.topMargin - U / 2) / s.vmi);
   return Math.max(1, lines >= 0 ? lines : Math.floor((s.logH - s.topMargin) / s.vmi));
+}
+
+/**
+ * Checks a symbol set definition (IG 12-6): an 18-byte header and two bytes per code from the
+ * first to the last code, mapped to Unicode (format 3; MSL numbers, format 1, cannot be mapped).
+ * @param {Uint8Array} d Data block.
+ * @returns {string|null} Problem, or null.
+ */
+function symbolSetError(d) {
+  if (d.length < 18) return `the header has ${d.length} bytes, not 18`;
+  const size = (d[0] << 8) | d[1];
+  const first = (d[6] << 8) | d[7];
+  const last = (d[8] << 8) | d[9];
+  if (d[4] !== 3) return `format ${d[4]} is not Unicode (3)`;
+  if (size < 18 || last < first) return 'the header is invalid';
+  if (d.length < size + (last - first + 1) * 2) return `the codes ${first} to ${last} need ${(last - first + 1) * 2} bytes after the header`;
+  return null;
+}
+
+/**
+ * Code → Unicode table of a downloaded symbol set (IG 12-6, format 3).
+ * @param {Uint8Array} d Data block (checked by symbolSetError).
+ * @returns {Uint16Array} Table up to the last code (0xFFFF = not mapped).
+ */
+function decodeSymbolSet(d) {
+  const size = (d[0] << 8) | d[1];
+  const first = (d[6] << 8) | d[7];
+  const last = (d[8] << 8) | d[9];
+  const t = new Uint16Array(Math.max(256, last + 1)).fill(0xffff);
+  for (let c = first; c <= last; c++) {
+    const i = size + (c - first) * 2;
+    const cp = (d[i] << 8) | d[i + 1];
+    // control codes stay control codes
+    t[c] = cp < 0x20 ? 0xffff : cp;
+  }
+  return t;
 }

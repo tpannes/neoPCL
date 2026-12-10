@@ -145,11 +145,14 @@ export function createState(defaults = {}) {
     activeFont: 0, // 0 primary, 1 secondary
     hmiFont: null, // font the HMI was last taken from (IG 5-10)
     underline: 0, // 0 off, 1 fixed, 3 floating
-    textParsing: 0,
+    textParsing: 0, // text parsing method (IG 5-17)
+    display: false, // display functions mode (IG 5-11)
+    logicalPage: null, // logical page set by Esc&a#W: {left, top, width, height} in U
     // font management
     fontId: 0, charCode: 0, symbolSetId: 0,
     // macros
-    macroId: 0,
+    macroId: 0, // a number, or a string set by Esc&n#W (IG A-2)
+    macroAlias: null, // string ID → numeric macro ID (Esc&n#W operation 5)
     overlay: null, // macro ID enabled as overlay
     // rectangle / pattern
     rectW: 0, rectH: 0,
@@ -212,6 +215,14 @@ export function applyFormat(s) {
     s.logX = off;
   }
   s.logY = 0;
+  // a logical page defined by Esc&a#W replaces the printer's (PCLParaphernalia, defLogPage)
+  const def = s.logicalPage;
+  if (def) {
+    s.logX = def.left;
+    s.logY = def.top;
+    s.logW = def.width;
+    s.logH = def.height;
+  }
   s.oriW = s.logW;
   s.oriH = s.logH;
   s.printDirection = 0; // page size and orientation default the print direction (IG 7-4)
@@ -355,4 +366,14 @@ export function resetPalette(s, mode) {
  */
 export function snapshot(s) {
   return structuredClone(s);
+}
+
+/**
+ * A string macro ID as text (IG A-2): its bytes as Latin-1. A string ID is a JavaScript string
+ * and a numeric one a number, so the two never share a macro.
+ * @param {Uint8Array} bytes ID bytes.
+ * @returns {string} ID, e.g. "A".
+ */
+export function macroName(bytes) {
+  return String.fromCharCode(...bytes);
 }

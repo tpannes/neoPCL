@@ -14,7 +14,7 @@ import { decodeCid, COLOR_SPACES, ENCODINGS } from '../color/color.js';
 import { decodeCrd } from '../raster/crd.js';
 import { decodeUserPattern } from '../color/patterns.js';
 
-const ID = Object.fromEntries(['*cD', '*cE', '&fY', '&fX', '*bM', '*rA', '*rC', '*rB', '*bW', '*bV', '*vA', '*vB', '*vC', '*rS', '*cG']
+const ID = Object.fromEntries(['*cD', '*cE', '&fY', '&fX', '*bM', '*rA', '*rC', '*rB', '*bW', '*bV', '*vA', '*vB', '*vC', '*rS', '*cG', 'E', '%X']
   .map((k) => [k, BY_KEY.get(k).id]));
 
 /** How far back a related setting (font ID, character code, compression) is looked for. */
@@ -92,8 +92,9 @@ export function decodeCommand(c, row, bytes, store) {
       break;
     }
     case '&fX': {
-      const id = macroIdAt(c, row);
-      if (id !== null) f('Macro ID', id);
+      // a string ID set by Esc&n#W is noted while indexing (IG A-2)
+      const id = store.macroNames?.get(c.offset[row]) ?? macroIdAt(c, row);
+      if (id !== null) f('Macro ID', typeof id === 'string' ? `"${id}"` : id);
       if (value === 0 || value === 1) {
         const other = value === 0 ? findForward(c, row, ID['&fX'], 1) : findBack(c, row, ID['&fX']);
         if (other >= 0) {
@@ -228,8 +229,8 @@ function decodeData(kind, data, c, row, store, out, f, link) {
   } else if (kind === 'raster') {
     const range = rasterRange(c, row);
     out.raster = range !== null;
-    const mr = findBack(c, row, ID['*bM'], range ? range.first : Math.max(0, row - LOOK_BACK));
-    f('Compression method', mr >= 0 ? `${c.value[mr]} (${REGISTRY[ID['*bM']].values[c.value[mr]] ?? 'unknown'})` : '0 (Unencoded)');
+    const method = compressionAt(c, row);
+    f('Compression method', `${method} (${REGISTRY[ID['*bM']].values[method] ?? 'unknown'})`);
     if (range) {
       let n = 0;
       for (let r = range.first; r <= row; r++) if (c.registryId[r] === ID['*bW']) n++;
@@ -258,6 +259,24 @@ function decodeData(kind, data, c, row, store, out, f, link) {
     if (error) f('Problem', error);
     if (!crd) return;
     for (const k of crd.comps) f(`Component ${k.name}`, `${k.h} × ${k.v} ppi, ${k.levels} levels`);
+  } else if (kind === 'alphaId') {
+    // Alphanumeric ID (IG A-2): operation byte, then the string ID
+    if (data.length < 1) return;
+    const ops = { 0: 'set font ID', 1: 'associate font ID', 2: 'select primary font', 3: 'select secondary font', 4: 'set macro ID', 5: 'associate macro ID', 20: 'delete font association', 21: 'delete macro association', 100: 'media select' };
+    f('Operation', `${data[0]} (${ops[data[0]] ?? 'unknown'})`);
+    f('String ID', `"${String.fromCharCode(...data.subarray(1))}"`);
+  } else if (kind === 'logicalPage') {
+    // Define Logical Page: offsets, orientation, size in decipoints (PCLParaphernalia)
+    if (data.length !== 10) {
+      f('Problem', `10 data bytes expected, not ${data.length}`);
+      return;
+    }
+    const v = new DataView(data.buffer, data.byteOffset, 10);
+    f('Left offset', `${v.getInt16(0)} decipoints`);
+    f('Top offset', `${v.getInt16(2)} decipoints`);
+    f('Orientation', data[4]);
+    f('Width', `${v.getUint16(6)} decipoints`);
+    f('Length', `${v.getUint16(8)} decipoints`);
   } else if (kind === 'pattern') {
     const pr = findBack(c, row, ID['*cG']);
     if (pr >= 0) {
@@ -281,6 +300,24 @@ function decodeData(kind, data, c, row, store, out, f, link) {
     const { error } = decodeUserPattern(data);
     if (error) f('Problem', error);
   }
+}
+
+/**
+ * The compression method in effect at a raster row (IG 13-12): the last `Esc*bM` before it,
+ * also one sent before Start Raster Graphics; End Raster Graphics (`Esc*rC`), a reset and a UEL
+ * return it to 0.
+ * @param {import('./command-index.js').CommandIndex} c Command index.
+ * @param {number} row Row.
+ * @returns {number} Method.
+ */
+function compressionAt(c, row) {
+  const stop = Math.max(0, row - LOOK_BACK);
+  for (let r = row - 1; r >= stop; r--) {
+    const id = c.registryId[r];
+    if (id === ID['*bM']) return c.value[r];
+    if (id === ID['*rC'] || id === ID.E || id === ID['%X']) return 0;
+  }
+  return 0;
 }
 
 /**
