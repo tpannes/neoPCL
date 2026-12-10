@@ -147,12 +147,13 @@ export function createState(defaults = {}) {
     underline: 0, // 0 off, 1 fixed, 3 floating
     textParsing: 0, // text parsing method (IG 5-17)
     display: false, // display functions mode (IG 5-11)
+    rgbRaster: null, // CRD format 6 (CUPS): {h, v} resolutions of its 24-bit RGB rows
     logicalPage: null, // logical page set by Esc&a#W: {left, top, width, height} in U
     // font management
     fontId: 0, charCode: 0, symbolSetId: 0,
     // macros
     macroId: 0, // a number, or a string set by Esc&n#W (IG A-2)
-    macroAlias: null, // string ID → numeric macro ID (Esc&n#W operation 5)
+    macroAlias: null, // Map: string ID → numeric macro ID (Esc&n#W operation 5)
     overlay: null, // macro ID enabled as overlay
     // rectangle / pattern
     rectW: 0, rectH: 0,

@@ -180,7 +180,7 @@ const TABLE = [
   ['*rS', 'Source Raster Width', 'raster', 'IG 13-8', { unit: 'pixels' }],
   ['*rT', 'Source Raster Height', 'raster', 'IG 13-9', { unit: 'rows' }],
   ['*bY', 'Raster Y Offset', 'raster', 'IG 13-9', { unit: 'rows' }],
-  ['*bM', 'Compression Method', 'raster', 'IG 13-12', { values: { 0: 'Unencoded', 1: 'Run-length', 2: 'TIFF (PackBits)', 3: 'Delta row', 5: 'Adaptive', 9: 'Replacement delta row' } }],
+  ['*bM', 'Compression Method', 'raster', 'IG 13-12', { values: { 0: 'Unencoded', 1: 'Run-length', 2: 'TIFF (PackBits)', 3: 'Delta row', 5: 'Adaptive', 9: 'Replacement delta row', 10: 'Near-lossless RGB (CUPS)' } }],
   ['*bV', 'Transfer Raster by Plane', 'raster', 'IG 13-10', { dataKind: 'raster' }],
   ['*bW', 'Transfer Raster by Row/Block', 'raster', 'IG 13-11', { dataKind: 'raster' }],
   ['*bS', 'Seed Row Source', 'raster', 'IG 13-21'],

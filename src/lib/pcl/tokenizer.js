@@ -35,7 +35,7 @@
 import { lookupParam, lookupTwoChar, CONTROL_KEYS, BY_KEY } from './registry/index.js';
 import { XlScanner } from '../pclxl/scanner.js';
 import { PCL5_LANGUAGES, HPGL_LANGUAGES } from '../detect.js';
-import { charLength } from './text-parsing.js';
+import { charSpan } from './text-parsing.js';
 
 const ESC = 0x1b;
 const CR = 0x0d;
@@ -260,7 +260,7 @@ export class Tokenizer {
     while (j < n) {
       const b = buf[j];
       if (m === 2 ? b === 0 && j + 1 < n && (buf[j + 1] === ESC || CONTROL[buf[j + 1]]) : j > i && (b === ESC || CONTROL[b])) break;
-      const len = charLength(b, m);
+      const len = charSpan(buf, j, n, m);
       if (j + len > n) {
         // a character cut by the slice end: the run goes on in the next slice; at the end of
         // the job its bytes are dropped with it (IG 5-18)
@@ -276,8 +276,10 @@ export class Tokenizer {
   }
 
   /**
-   * Emits text in display functions mode (IG 5-11): every byte up to a CR or `Esc Z` is printed;
-   * those two are emitted as a control code and a two-character sequence.
+   * Emits text in display functions mode (IG 5-11): every character up to a CR or `Esc Z` is
+   * printed; those two are emitted as a control code and a two-character sequence. They are
+   * found only where a character starts under the text parsing method (IG 5-17): in strict
+   * 2-byte parsing as 0x00 0x0D and 0x00 0x1B 0x5A, the null byte belonging to no command.
    * @param {Uint8Array} buf Slice.
    * @param {number} base Offset of buf[0].
    * @param {number} i Position.
@@ -286,19 +288,52 @@ export class Tokenizer {
    */
   #displayText(buf, base, i, final) {
     const n = buf.length;
-    if (buf[i] === CR) {
-      this.#emit({ kind: 'control', offset: base + i, length: 1, byte: CR, entry: BY_KEY.get(CONTROL_KEYS[CR]) });
-      return i + 1;
+    const m = this.textMethod();
+    const stop = this.#displayStop(buf, i, final, m);
+    if (stop === -2) return -1;
+    if (stop >= 0) {
+      if (buf[stop] === CR) {
+        this.#emit({ kind: 'control', offset: base + stop, length: 1, byte: CR, entry: BY_KEY.get(CONTROL_KEYS[CR]) });
+        return stop + 1;
+      }
+      return this.#escape(buf, base, stop, final);
     }
-    if (buf[i] === ESC) {
-      if (i + 1 >= n && !final) return -1;
-      if (buf[i + 1] === 0x5a || isUel(buf, i)) return this.#escape(buf, base, i, final);
+    let j = i;
+    while (j < n) {
+      const len = m > 1 ? charSpan(buf, j, n, m) : 1;
+      if (j + len > n) {
+        if (final) j = n;
+        break;
+      }
+      j += len;
+      if (j < n && this.#displayStop(buf, j, final, m) !== -1) break;
     }
-    let j = i + 1;
-    while (j < n && buf[j] !== CR && !(buf[j] === ESC && (j + 1 >= n || buf[j + 1] === 0x5a || isUel(buf, j)))) j++;
-    if (j >= n && !final && j - i < 65536) return -1;
+    if ((j >= n && !final && j - i < 65536) || j === i) return -1;
     this.#emit({ kind: 'text', offset: base + i, length: j - i, entry: BY_KEY.get('TEXT'), bytes: buf, start: i });
     return j;
+  }
+
+  /**
+   * Whether a character position in display functions mode holds a CR or the `Esc Z` (or UEL)
+   * that ends the mode.
+   * @param {Uint8Array} buf Slice.
+   * @param {number} i Character position.
+   * @param {boolean} final End of job reached.
+   * @param {number} m Text parsing method.
+   * @returns {number} Position of the CR or Esc, −1 if none, −2 if more bytes are needed.
+   */
+  #displayStop(buf, i, final, m) {
+    const n = buf.length;
+    let k = i;
+    if (m === 2) {
+      if (buf[i] !== 0) return -1;
+      if (i + 1 >= n) return final ? -1 : -2;
+      k = i + 1;
+    }
+    if (buf[k] === CR) return k;
+    if (buf[k] !== ESC) return -1;
+    if (k + 1 >= n || (buf[k + 1] === 0x25 && k + 9 > n)) return final ? -1 : -2;
+    return buf[k + 1] === 0x5a || isUel(buf, k) ? k : -1;
   }
 
   /**

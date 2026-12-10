@@ -30,6 +30,8 @@ export class ResourceStore {
     for (const k of RESOURCE_KINDS) this.kinds[k] = new Map();
     /** @type {Map<number, string>} String macro IDs (`Esc&n#W`) in effect at macro commands, by offset. */
     this.macroNames = new Map();
+    /** @type {Map<number, number>} Compression methods set by Configure Raster Data, by offset. */
+    this.crdMethods = new Map();
   }
 
   /**

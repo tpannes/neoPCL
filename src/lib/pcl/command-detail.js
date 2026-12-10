@@ -14,7 +14,7 @@ import { decodeCid, COLOR_SPACES, ENCODINGS } from '../color/color.js';
 import { decodeCrd } from '../raster/crd.js';
 import { decodeUserPattern } from '../color/patterns.js';
 
-const ID = Object.fromEntries(['*cD', '*cE', '&fY', '&fX', '*bM', '*rA', '*rC', '*rB', '*bW', '*bV', '*vA', '*vB', '*vC', '*rS', '*cG', 'E', '%X']
+const ID = Object.fromEntries(['*cD', '*cE', '&fY', '&fX', '*bM', '*rA', '*rC', '*rB', '*bW', '*bV', '*vA', '*vB', '*vC', '*rS', '*cG', 'E', '%X', '*gW']
   .map((k) => [k, BY_KEY.get(k).id]));
 
 /** How far back a related setting (font ID, character code, compression) is looked for. */
@@ -229,7 +229,7 @@ function decodeData(kind, data, c, row, store, out, f, link) {
   } else if (kind === 'raster') {
     const range = rasterRange(c, row);
     out.raster = range !== null;
-    const method = compressionAt(c, row);
+    const method = compressionAt(c, row, store);
     f('Compression method', `${method} (${REGISTRY[ID['*bM']].values[method] ?? 'unknown'})`);
     if (range) {
       let n = 0;
@@ -304,17 +304,19 @@ function decodeData(kind, data, c, row, store, out, f, link) {
 
 /**
  * The compression method in effect at a raster row (IG 13-12): the last `Esc*bM` before it,
- * also one sent before Start Raster Graphics; End Raster Graphics (`Esc*rC`), a reset and a UEL
- * return it to 0.
+ * also one sent before Start Raster Graphics, or the method of a CRD format 6 block (noted while
+ * indexing); End Raster Graphics (`Esc*rC`), a reset and a UEL return it to 0.
  * @param {import('./command-index.js').CommandIndex} c Command index.
  * @param {number} row Row.
+ * @param {import('./resource-store.js').ResourceStore} store Resources (CRD methods).
  * @returns {number} Method.
  */
-function compressionAt(c, row) {
+function compressionAt(c, row, store) {
   const stop = Math.max(0, row - LOOK_BACK);
   for (let r = row - 1; r >= stop; r--) {
     const id = c.registryId[r];
     if (id === ID['*bM']) return c.value[r];
+    if (id === ID['*gW'] && store?.crdMethods?.has(c.offset[r])) return store.crdMethods.get(c.offset[r]);
     if (id === ID['*rC'] || id === ID.E || id === ID['%X']) return 0;
   }
   return 0;

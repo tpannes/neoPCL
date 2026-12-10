@@ -790,7 +790,7 @@ export class Interpreter {
       case '&aW': this.#defineLogicalPage(t); break;
       case '(fW':
         if (this.indexing && t.data) {
-          const err = symbolSetError(t.data);
+          const err = symbolSetError(t.data, s.symbolSetId);
           if (err) this.report('invalidData', `Symbol set ${symbolSetName(s.symbolSetId)} cannot be used: ${err}`, t.offset, { key: `ssdef${s.symbolSetId}` });
           else this.store.define('symbolSet', s.symbolSetId, { bytes: t.data.slice() }, t.offset);
         }
@@ -1730,6 +1730,7 @@ export class Interpreter {
     this.s.palette = palette;
     this.s.fgRGB = [0, 0, 0];
     this.s.crd = null; // CID overrides a CRD configuration (IG 15-2)
+    this.s.rgbRaster = null;
   }
 
   /**
@@ -1743,6 +1744,7 @@ export class Interpreter {
     if (t.value === 0) {
       // resets the resolution to 75 ppi and the raster mode to one-bit monochrome (IG 15-2)
       s.crd = null;
+      s.rgbRaster = null;
       s.rasterRes = 75;
       resetPalette(s, 1);
       return;
@@ -1756,8 +1758,14 @@ export class Interpreter {
       // format 6: 24-bit RGB pixel by pixel, as Configure Image Data with direct by pixel
       // encoding sets it, at the resolution and with the compression of the block
       this.#configureImageData({ ...t, data: Uint8Array.of(0, 3, 24, 8, 8, 8) });
+      // rows at the vertical resolution; rows left out are white (rastertopclx)
+      s.rgbRaster = { h: rgb.h, v: rgb.v };
       s.rasterRes = rgb.h;
-      if ([0, 1, 2, 3, 9, 10].includes(rgb.compression)) s.rasterCompression = rgb.compression;
+      if ([0, 1, 2, 3, 9, 10].includes(rgb.compression)) {
+        s.rasterCompression = rgb.compression;
+        // the inspector shows the method this block sets
+        if (this.indexing) this.store.crdMethods.set(t.offset, rgb.compression);
+      }
       return;
     }
     if (format !== undefined) {
@@ -1769,6 +1777,7 @@ export class Interpreter {
       return;
     }
     s.crd = crd;
+    s.rgbRaster = null;
     s.rasterRes = crd.minH;
   }
 
@@ -1825,8 +1834,11 @@ export class Interpreter {
       return;
     }
     const rowBytes = encodingRowBytes(p.encoding, width, bits);
+    // CRD format 6: a vertical resolution of its own; rows left out are white
+    const six = s.rgbRaster;
     this.raster = {
-      x: s.rasterLeft, y: s.y, dot, width, rows: 0, maxRows: this.#rasterRowLimit(1),
+      x: s.rasterLeft, y: s.y, dot: six ? U / six.v : dot, dotX: six ? dot : undefined, white: !!six,
+      width, rows: 0, maxRows: this.#rasterRowLimit(1),
       planes, bits, kind, rowBytes, plane: 0, method: s.rasterCompression,
       seeds: Array.from({ length: planes }, () => new Uint8Array(rowBytes)),
       data: [], palette: p.colors.map((c) => c.slice()), encoding: p.encoding, pal: p,
@@ -1906,20 +1918,22 @@ export class Interpreter {
     s.rasterLeft = 0;
     // an image with a raster height set is that high: rows not sent are blank and the cursor
     // moves below them (IG 13-6 to 13-8; drivers leave out blank rows at the end)
-    if (Number.isFinite(r.maxRows) && r.rows > 0 && r.rows < r.maxRows) {
+    // (also with no row sent at all: the cursor still moves below the image)
+    const sent = r.rows > 0;
+    if (Number.isFinite(r.maxRows) && r.rows < r.maxRows && r.width > 0) {
       const n = r.maxRows - r.rows;
       if (!this.indexing && !this.textOnly) for (let i = 0; i < n; i++) r.data.push(null);
       r.rows = r.maxRows;
       s.y += n * r.dot;
     }
-    if (this.indexing || this.textOnly || r.rows === 0 || r.width === 0) return;
+    if (this.indexing || this.textOnly || !sent || r.rows === 0 || r.width === 0) return;
     const stride = r.kind === 'bits' ? Math.ceil(r.width / 8) : r.kind === 'index' ? r.width : r.width * 3;
     const data = new Uint8Array(stride * r.rows);
     let o = 0;
     for (const row of r.data) {
       if (row) data.set(row, o);
       // rows skipped by a Y offset have zero components: no ink for CRD (CMYK) data
-      else if (r.crd) data.fill(255, o, o + stride);
+      else if (r.crd || r.white) data.fill(255, o, o + stride);
       o += stride;
     }
     const [ax, ay] = this.toDevice(r.x, r.y);
@@ -1959,7 +1973,9 @@ export class Interpreter {
     const r = this.raster;
     // a CRD strip sent in part is completed with zeros first (IG 15-2)
     if (r.crd && r.plane > 0) this.#crdEndStrip(r);
-    for (const seed of r.seeds) seed.fill(0);
+    // the RGB rows of CRD format 6 with method 10 keep the last row sent as the seed: the CUPS
+    // encoder compares the next row with it after leaving out blank rows (rastertopclx.c)
+    if (!(r.white && r.method === 10)) for (const seed of r.seeds) seed.fill(0);
     r.plane = 0;
     if (n <= 0) return;
     // with CRD the offset counts strips (rows of the lowest vertical resolution)
@@ -2133,13 +2149,14 @@ export class Interpreter {
     const op = d[0];
     const name = macroName(d.subarray(1));
     const s = this.s;
-    if (op === 4) s.macroId = s.macroAlias?.[name] ?? name;
+    // a Map: names such as "constructor" or "__proto__" are IDs like any other
+    if (op === 4) s.macroId = s.macroAlias?.get(name) ?? name;
     else if (op === 5) {
-      if (typeof s.macroId === 'number') s.macroAlias = { ...s.macroAlias, [name]: s.macroId };
+      if (typeof s.macroId === 'number') s.macroAlias = new Map(s.macroAlias ?? []).set(name, s.macroId);
     } else if (op === 21) {
-      if (s.macroAlias?.[name] !== undefined) {
-        const { [name]: _, ...rest } = s.macroAlias;
-        s.macroAlias = rest;
+      if (s.macroAlias?.has(name)) {
+        s.macroAlias = new Map(s.macroAlias);
+        s.macroAlias.delete(name);
       }
     } else if (this.indexing) {
       this.report('unsupportedValue', `Alphanumeric ID operation ${op} is not supported`, t.offset, { key: `alpha${op}` });
@@ -2364,36 +2381,47 @@ function defaultTextLength(s) {
 }
 
 /**
- * Checks a symbol set definition (IG 12-6): an 18-byte header and two bytes per code from the
+ * Checks a symbol set definition (IG 12-6 to 12-8): an 18-byte header whose designator is the
+ * symbol set code (`Esc*c#R`), type 0 to 2, codes from 0 to 255, and two bytes per code from the
  * first to the last code, mapped to Unicode (format 3; MSL numbers, format 1, cannot be mapped).
+ * An invalid definition is ignored.
  * @param {Uint8Array} d Data block.
+ * @param {number} code Symbol set code in force.
  * @returns {string|null} Problem, or null.
  */
-function symbolSetError(d) {
+function symbolSetError(d, code) {
   if (d.length < 18) return `the header has ${d.length} bytes, not 18`;
   const size = (d[0] << 8) | d[1];
+  const designator = (d[2] << 8) | d[3];
   const first = (d[6] << 8) | d[7];
   const last = (d[8] << 8) | d[9];
+  if (designator !== code) return `its designator ${symbolSetName(designator)} is not the symbol set code ${symbolSetName(code)}`;
   if (d[4] !== 3) return `format ${d[4]} is not Unicode (3)`;
-  if (size < 18 || last < first) return 'the header is invalid';
+  if (d[5] > 2) return `symbol set type ${d[5]} is not 0, 1 or 2`;
+  if (size < 18) return `the header size ${size} is below 18`;
+  if (last > 255 || last < first) return `the codes ${first} to ${last} are not within 0 to 255`;
   if (d.length < size + (last - first + 1) * 2) return `the codes ${first} to ${last} need ${(last - first + 1) * 2} bytes after the header`;
   return null;
 }
 
 /**
- * Code → Unicode table of a downloaded symbol set (IG 12-6, format 3).
+ * Code → Unicode table of a downloaded symbol set (IG 12-6 to 12-8, format 3). Codes the symbol
+ * set type does not print are left unmapped: type 0 prints 32–127, type 1 also 160–255, type 2
+ * (PC-8) every code but the control codes.
  * @param {Uint8Array} d Data block (checked by symbolSetError).
- * @returns {Uint16Array} Table up to the last code (0xFFFF = not mapped).
+ * @returns {Uint16Array} Table of 256 codes (0xFFFF = not mapped).
  */
 function decodeSymbolSet(d) {
   const size = (d[0] << 8) | d[1];
+  const type = d[5];
   const first = (d[6] << 8) | d[7];
   const last = (d[8] << 8) | d[9];
-  const t = new Uint16Array(Math.max(256, last + 1)).fill(0xffff);
+  const t = new Uint16Array(256).fill(0xffff);
   for (let c = first; c <= last; c++) {
+    const printable = type === 2 ? c !== 0 && (c < 7 || c > 15) && c !== 27 : c >= 32 && (c < 128 || (type === 1 && c >= 160));
+    if (!printable) continue;
     const i = size + (c - first) * 2;
     const cp = (d[i] << 8) | d[i + 1];
-    // control codes stay control codes
     t[c] = cp < 0x20 ? 0xffff : cp;
   }
   return t;

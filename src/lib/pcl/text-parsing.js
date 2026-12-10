@@ -49,6 +49,26 @@ export function charLength(b, m) {
 }
 
 /**
+ * Number of bytes a character takes at a position: as charLength, but a UTF-8 sequence ends
+ * before the first byte that is no continuation byte (0x80–0xBF), which starts the next
+ * character or command. A sequence cut by `end` keeps its full length (more bytes may follow).
+ * @param {Uint8Array} bytes Buffer.
+ * @param {number} i First byte.
+ * @param {number} end End of the bytes available.
+ * @param {number} m Method.
+ * @returns {number} Bytes of the character.
+ */
+export function charSpan(bytes, i, end, m) {
+  const len = charLength(bytes[i], m);
+  if (m !== 83 && m !== 1008) return len;
+  for (let k = 1; k < len; k++) {
+    if (i + k >= end) return len;
+    if ((bytes[i + k] & 0xc0) !== 0x80) return k;
+  }
+  return len;
+}
+
+/**
  * Character code of the bytes of one character: the bytes as a big-endian number, or for UTF-8
  * the code point (0xFFFD for a malformed sequence).
  * @param {Uint8Array} bytes Buffer.
@@ -72,7 +92,7 @@ export function charCode(bytes, i, len, m) {
 
 /**
  * Splits text bytes into characters. A character cut off by the end of the bytes is dropped
- * (IG 5-18).
+ * (IG 5-18), as is a malformed UTF-8 sequence (the byte that ends it starts the next character).
  * @param {Uint8Array} bytes Buffer.
  * @param {number} start First byte.
  * @param {number} length Number of bytes.
@@ -84,10 +104,12 @@ export function decodeText(bytes, start, length, m) {
   const at = [];
   const end = start + length;
   for (let i = start; i < end;) {
-    const len = charLength(bytes[i], m);
+    const len = charSpan(bytes, i, end, m);
     if (i + len > end) break;
-    codes.push(charCode(bytes, i, len, m));
-    at.push(i - start);
+    if (len === charLength(bytes[i], m)) {
+      codes.push(charCode(bytes, i, len, m));
+      at.push(i - start);
+    }
     i += len;
   }
   return { codes, at };
