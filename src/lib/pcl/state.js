@@ -153,7 +153,7 @@ export function createState(defaults = {}) {
     fontId: 0, charCode: 0, symbolSetId: 0,
     // macros
     macroId: 0, // a number, or a string set by Esc&n#W (IG A-2)
-    macroAlias: null, // Map: string ID → numeric macro ID (Esc&n#W operation 5)
+    macroAlias: null, // Map: macro ID → string ID of the macro it also names (Esc&n#W operation 5)
     overlay: null, // macro ID enabled as overlay
     // rectangle / pattern
     rectW: 0, rectH: 0,
@@ -325,7 +325,7 @@ export function homeCursor(s) {
 
 /**
  * Sets the palette for a simple color space (IG 14-8, `Esc*r#U`) or the default black and white
- * palette.
+ * palette. The foreground color stays until the next `Esc*v#S` (Color TRM 3-18).
  * @param {object} s State.
  * @param {number} mode 1 = black and white (K), 3 = RGB (8 colors), −3 = CMY (8 colors), −4 = KCMY
  *   (16 colors: plane 1 is the black pen, planes 2 to 4 the CMY pens, IG 14-14).
@@ -355,9 +355,6 @@ export function resetPalette(s, mode) {
     colors,
     simple: true,
   };
-  s.fg = 0;
-  s.fgRGB = mode === 1 ? [0, 0, 0] : colors[0].slice();
-  if (mode < 0 || mode === 1) s.fgRGB = [0, 0, 0];
 }
 
 /**

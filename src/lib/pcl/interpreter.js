@@ -39,6 +39,21 @@ import { parsingMethod, decodeText } from './text-parsing.js';
 const MAX_MACRO_DEPTH = 2;
 /** Commands allowed inside raster mode without ending it (IG 13-4). */
 const RASTER_MODE_KEYS = new Set(['*bM', '*bW', '*bV', '*bY', '*bS']);
+/**
+ * Commands locked out while raster mode is on: they are ignored and do not end it (IG 13-4).
+ * The raster resolution is an exception with CRD data, where it ends raster mode (IG 15-2).
+ */
+const RASTER_LOCKED_KEYS = new Set([
+  '*vI', '*vA', '*vB', '*vC', '*vW', '*vS', '*gW', '*tH', '*tV', '*tI', '*tJ', '*tK', '*tR', '*lO', '*lE', '*lR',
+  '*pP', '*rF', '*rS', '*rT', '*rU', '*rA', '*mW', '*iW', '&bM', '&pS', '&pI', '&pC',
+]);
+/** Widest source row of a scaled image, whose width no page size limits. */
+const MAX_SCALED_WIDTH = 65535;
+/** Most blank rows added below the rows sent, and the most bytes an image with them may take. */
+const MAX_BLANK_ROWS = 65535;
+const MAX_PADDED_BYTES = 1 << 28;
+/** A blank row that is white whatever value 0 stands for (see #rasterYOffset). */
+const WHITE_ROW = new Uint8Array(0);
 /** Commands that end the page first if it has marks (IG 8-3, "conditional page eject"). */
 const CONDITIONAL_EJECT = new Set(['&lA', '&lO', '&lP', '&lH', '&lS', '&aG']);
 const WHITE = [255, 255, 255];
@@ -99,6 +114,10 @@ export class Interpreter {
     this.callEnd = -1;
     /** State before the outermost running macro started (index mode). */
     this.macroEntry = null;
+    /** How the bytes at the outermost running macro's call are read (Reentry). */
+    this.callReentry = null;
+    /** Token of the job being processed (not those of a macro body). */
+    this.current = null;
     /** Page ejects so far inside the outermost running macro (index mode). */
     this.macroEjects = 0;
     /** Transparent print data being printed while indexing (a page may end inside it). */
@@ -168,6 +187,7 @@ export class Interpreter {
   token(t, row) {
     if (this.done) return;
     this.row = row;
+    if (this.depth === 0) this.current = t;
     if (this.defining) {
       if (t.kind === 'param' && t.entry?.key === '&fX' && Math.trunc(t.value) === 1) this.#endMacroDefinition(t);
       else if (t.kind === 'uel' || (t.kind === 'esc2' && t.char === 'E')) {
@@ -193,7 +213,7 @@ export class Interpreter {
       case 'uel':
         this.defaults.glPersonality = false;
         this.glEntry = null;
-        if (this.indexing && this.depth === 0) this.lastUel = { start: t.offset, state: structuredClone(this.s) };
+        if (this.indexing && this.depth === 0) this.lastUel = { start: t.offset, state: structuredClone(this.s), reentry: t.reentry };
         this.#endRaster(t.offset);
         if (this.marked) this.#eject(t.offset, t.offset, 'uel');
         this.#reset(t.offset);
@@ -297,17 +317,21 @@ export class Interpreter {
     // a page that ends inside a macro (IG 18.7 rule 1) ends after the macro's call; the next
     // one is drawn by running the macro again from its call, passing over the earlier ejects
     let resume = null;
+    let reentry = this.#reentryAt(nextStart);
     if (this.depth > 0 && this.indexing) {
+      reentry = this.callReentry;
       end = this.callEnd;
       nextStart = this.callOffset;
       resume = { state: this.macroEntry, skipEjects: ++this.macroEjects };
     } else if (this.dataToken && this.indexing) {
       end = this.dataToken.end;
       nextStart = this.dataToken.start;
+      reentry = this.dataToken.reentry;
       resume = { state: this.dataToken.entry, skipEjects: ++this.dataToken.ejects };
     } else if (this.glEntry && this.indexing && reason === 'pg') {
       // inside an HP-GL/2 block the next page is drawn from the block's entry
       nextStart = this.glEntry.start;
+      reentry = this.glEntry.reentry ?? null;
       resume = { state: this.glEntry.state, skipEjects: ++this.glEntry.ejects };
     }
     const skipped = !this.indexing && this.skipEjects > 0;
@@ -339,7 +363,20 @@ export class Interpreter {
     // page: the top margin is ignored (IG 7-22)
     s.y = (reason === 'lf' && !s.perforationSkip ? 0 : s.topMargin) + 0.75 * s.vmi;
     s.side = 0;
-    if (!skipped) this.hooks.onPageStart?.({ start: nextStart, resume });
+    if (!skipped) this.hooks.onPageStart?.({ start: nextStart, resume, reentry });
+  }
+
+  /**
+   * How the bytes of a page are read that starts at an offset: at a later part of a combined
+   * sequence (`Esc&l0e26A` ejects before `26A`), or at an Esc after its null byte.
+   * @param {number} at Offset where the page starts.
+   * @returns {import('./tokenizer.js').Reentry|null} Reentry, or null for an ordinary start.
+   */
+  #reentryAt(at) {
+    const t = this.current;
+    if (!t) return null;
+    if (at === t.offset) return t.reentry ?? null;
+    return t.last === false && at === t.offset + t.length ? { cont: { param: t.param, group: t.group } } : null;
   }
 
   /**
@@ -580,7 +617,7 @@ export class Interpreter {
         if (this.marked) this.#eject(t.offset, t.offset, 'reset');
         this.#reset(t.offset);
         if (this.defaults.glPersonality) {
-          if (before) this.glEntry = { start: t.offset, state: before, ejects: 0 };
+          if (before) this.glEntry = { start: t.offset, state: before, reentry: t.reentry, ejects: 0 };
           this.hpgl.enter(0);
         }
         return;
@@ -623,6 +660,7 @@ export class Interpreter {
       this.report('unknownSequence', `Unknown escape sequence ${seq}`, t.offset, { key: `${t.param}${t.group}${t.term}`, params: { sequence: seq } });
       return;
     }
+    if (this.raster && RASTER_LOCKED_KEYS.has(key) && !(key === '*tR' && this.s.crd)) return;
     if (this.raster && !RASTER_MODE_KEYS.has(key)) this.#endRasterImplicit(t.offset);
     const v = t.value;
     const iv = Math.trunc(v);
@@ -808,7 +846,7 @@ export class Interpreter {
         // command: the next page is drawn by running the command again from its start, passing
         // over the earlier ejects (like a macro)
         this.dataToken = this.indexing && this.depth === 0 && this.s.wrap
-          ? { start: t.offset, end: t.offset + t.length, entry: structuredClone(this.s), ejects: 0 } : null;
+          ? { start: t.offset, end: t.offset + t.length, entry: structuredClone(this.s), reentry: t.reentry, ejects: 0 } : null;
         if (t.data) this.#text(t.data, 0, t.data.length, t.dataOffset ?? t.offset, true);
         else if (t.bytes) this.#text(t.bytes, t.start, t.dataLength, t.dataOffset ?? t.offset, true);
         this.dataToken = null;
@@ -837,7 +875,12 @@ export class Interpreter {
       case '*rB':
       case '*rC':
         this.#endRaster(t.offset);
-        if (key === '*rC') s.rasterCompression = 0;
+        // Esc*rC also defaults the compression method and the left raster margin; Esc*rB and an
+        // implicit end keep both (Color TRM 6-39, IG 13-4)
+        if (key === '*rC') {
+          s.rasterCompression = 0;
+          s.rasterLeft = 0;
+        }
         break;
       case '*bM': s.rasterCompression = iv; if (this.raster) this.raster.method = iv; break;
       case '*bY': this.#rasterYOffset(iv, t.offset); break;
@@ -864,7 +907,9 @@ export class Interpreter {
       case '*rU':
         if (iv === 1 || iv === 3 || iv === -3 || iv === -4) {
           resetPalette(s, iv);
-          s.crd = null; // Simple Color overrides a CRD configuration (IG 15-2)
+          // Simple Color overrides a CRD configuration (IG 15-2)
+          s.crd = null;
+          s.rgbRaster = null;
         }
         else this.report('unsupportedValue', `Simple color mode ${iv} is not defined`, t.offset, { key: `rU${iv}` });
         break;
@@ -884,7 +929,8 @@ export class Interpreter {
         if (iv === 0 && s.paletteStack.length < 32) s.paletteStack.push(structuredClone(s.palette));
         else if (iv === 1 && s.paletteStack.length) s.palette = s.paletteStack.pop();
         break;
-      case '&pI': s.paletteCtlId = iv; break;
+      // an ID out of range is ignored (Color TRM 3-8)
+      case '&pI': if (iv >= 0 && iv <= 32767) s.paletteCtlId = iv; break;
       case '&pS':
         // the active palette stays in the store; an unknown ID or the active one is ignored
         // (Color TRM 3-7)
@@ -909,7 +955,7 @@ export class Interpreter {
         break;
       // ---- HP-GL/2 and the picture frame (TRM 18)
       case '%B':
-        if (this.indexing && this.depth === 0) this.glEntry = { start: t.offset, state: structuredClone(this.s), ejects: 0 };
+        if (this.indexing && this.depth === 0) this.glEntry = { start: t.offset, state: structuredClone(this.s), reentry: t.reentry, ejects: 0 };
         this.hpgl.enter(iv);
         break;
       case '%A': this.hpgl.leave(iv); break;
@@ -1125,7 +1171,7 @@ export class Interpreter {
       : tt.codeToGid;
     return new ScalableTextFont({
       ttf: tt.ttf, source: 'soft', id: soft.id, fixed: h.spacing === 0, height: sel.height, pitch: sel.pitch,
-      unicode, codeToGid, dpi: this.dpi, U, name: h.name?.trim() || `Font ID ${soft.id}`, symbolSet: h.symbolSet,
+      unicode, codeToGid, printType: unbound ? this.#symbolSetType(sel.symbolSet, at) : undefined, dpi: this.dpi, U, name: h.name?.trim() || `Font ID ${soft.id}`, symbolSet: h.symbolSet,
     });
   }
 
@@ -1143,6 +1189,17 @@ export class Interpreter {
       return def.table;
     }
     return unicodeTable(value);
+  }
+
+  /**
+   * Type of a downloaded symbol set (IG 12-7): it says which codes print as text; transparent
+   * print data prints every code the set maps (IG 12-8).
+   * @param {number} value Symbol set value.
+   * @param {number} at Offset.
+   * @returns {number|undefined} Type 0 to 2, or undefined for a built-in set.
+   */
+  #symbolSetType(value, at) {
+    return this.store.get('symbolSet', value, this.depth > 0 ? this.callOffset : at)?.bytes[5];
   }
 
   /**
@@ -1221,7 +1278,7 @@ export class Interpreter {
     const ttf = user?.ttf ?? this.fontEnv.face(file);
     return new ScalableTextFont({
       ttf, source: user ? 'user' : 'substitute', id: null, fixed: c.spacing === 0, height: sel.height, pitch: sel.pitch,
-      unicode: table ?? unicodeTable(277), dpi: this.dpi, U,
+      unicode: table ?? unicodeTable(277), printType: this.#symbolSetType(sel.symbolSet, at), dpi: this.dpi, U,
       name: typefaceInfo(sel.typeface).name ?? `Typeface ${sel.typeface}`, symbolSet: sel.symbolSet,
     });
   }
@@ -1727,8 +1784,8 @@ export class Interpreter {
       this.report('invalidData', `Invalid Configure Image Data: ${error}`, t.offset, { key: error });
       return;
     }
+    // the foreground color stays until the next Esc*v#S (Color TRM 3-18)
     this.s.palette = palette;
-    this.s.fgRGB = [0, 0, 0];
     this.s.crd = null; // CID overrides a CRD configuration (IG 15-2)
     this.s.rgbRaster = null;
   }
@@ -1758,7 +1815,7 @@ export class Interpreter {
       // format 6: 24-bit RGB pixel by pixel, as Configure Image Data with direct by pixel
       // encoding sets it, at the resolution and with the compression of the block
       this.#configureImageData({ ...t, data: Uint8Array.of(0, 3, 24, 8, 8, 8) });
-      // rows at the vertical resolution; rows left out are white (rastertopclx)
+      // rows at the vertical resolution (rastertopclx)
       s.rgbRaster = { h: rgb.h, v: rgb.v };
       s.rasterRes = rgb.h;
       if ([0, 1, 2, 3, 9, 10].includes(rgb.compression)) {
@@ -1809,7 +1866,10 @@ export class Interpreter {
     const dot = U / s.rasterRes;
     let width = s.rasterSrcW ?? 0;
     const maxW = Math.max(0, Math.floor((s.logW - s.rasterLeft) / dot));
-    if (!width || width > maxW) width = maxW;
+    // a scaled image is clipped at its destination size: the source width is not limited by the
+    // resolution, which scaling ignores (IG 13-3, 13-6)
+    if (scaled && width) width = Math.min(width, MAX_SCALED_WIDTH);
+    else if (!width || width > maxW) width = maxW;
     let planes = 1;
     let bits = 1;
     let kind = 'bits'; // 1 bit per pixel, palette index 0/1
@@ -1834,11 +1894,11 @@ export class Interpreter {
       return;
     }
     const rowBytes = encodingRowBytes(p.encoding, width, bits);
-    // CRD format 6: a vertical resolution of its own; rows left out are white
+    // CRD format 6: a vertical resolution of its own (rows left out: see #whiteBlankRows)
     const six = s.rgbRaster;
     this.raster = {
       x: s.rasterLeft, y: s.y, dot: six ? U / six.v : dot, dotX: six ? dot : undefined, white: !!six,
-      width, rows: 0, maxRows: this.#rasterRowLimit(1),
+      width, rows: 0, beyond: 0, moved: false, maxRows: this.#rasterRowLimit(1),
       planes, bits, kind, rowBytes, plane: 0, method: s.rasterCompression,
       seeds: Array.from({ length: planes }, () => new Uint8Array(rowBytes)),
       data: [], palette: p.colors.map((c) => c.slice()), encoding: p.encoding, pal: p,
@@ -1883,7 +1943,7 @@ export class Interpreter {
     const c = s.crd;
     const strip = c.maxV / c.minV;
     this.raster = {
-      x: s.rasterLeft, y: s.y, dot: U / c.maxV, dotX: U / c.maxH, width: (width * c.maxH) / c.minH, rows: 0,
+      x: s.rasterLeft, y: s.y, dot: U / c.maxV, dotX: U / c.maxH, width: (width * c.maxH) / c.minH, rows: 0, beyond: 0, moved: false,
       maxRows: this.#rasterRowLimit(strip), strip, crd: c, srcWidth: width,
       planes: c.slots.length, bits: 1, kind: 'rgb', plane: 0, method: s.rasterCompression,
       seeds: c.slots.map((sl) => new Uint8Array(crdPlaneBytes(c, sl.comp, width))),
@@ -1903,7 +1963,8 @@ export class Interpreter {
   }
 
   /**
-   * End Raster Graphics (IG 13-7): the image becomes a mark; the cursor moves below it.
+   * End Raster Graphics (IG 13-7): the image becomes a mark; the cursor moves below
+   * the raster area, in every mode by the same rule.
    * @param {number} at Offset.
    * @returns {void}
    */
@@ -1915,51 +1976,68 @@ export class Interpreter {
     if (r.crd && r.plane > 0) this.#crdEndStrip(r);
     this.raster = null;
     const s = this.s;
-    s.rasterLeft = 0;
     // an image with a raster height set is that high: rows not sent are blank and the cursor
     // moves below them (IG 13-6 to 13-8; drivers leave out blank rows at the end)
     // (also with no row sent at all: the cursor still moves below the image)
-    const sent = r.rows > 0;
-    if (Number.isFinite(r.maxRows) && r.rows < r.maxRows && r.width > 0) {
-      const n = r.maxRows - r.rows;
-      if (!this.indexing && !this.textOnly) for (let i = 0; i < n; i++) r.data.push(null);
-      r.rows = r.maxRows;
-      s.y += n * r.dot;
-    }
-    if (this.indexing || this.textOnly || !sent || r.rows === 0 || r.width === 0) return;
+    const height = Number.isFinite(r.maxRows) ? r.maxRows : r.rows;
+    const [px, py] = this.#rasterPixel(r, height);
+    // rows sent past the height are clipped and do not move the cursor; a Y offset may move it
+    // out of the raster area (IG 13-9)
+    s.y = r.y + (height + r.beyond) * py;
+    // a row transfer leaves the cursor at the left raster margin (IG 13-11)
+    if (r.moved) s.x = r.x;
+    if (this.indexing || this.textOnly || r.rows === 0 || r.width === 0) return;
     const stride = r.kind === 'bits' ? Math.ceil(r.width / 8) : r.kind === 'index' ? r.width : r.width * 3;
+    // blank rows at the end, as far as memory allows (the height may be any 32-bit number)
+    const room = Math.max(0, Math.floor(MAX_PADDED_BYTES / stride) - r.rows);
+    r.rows += Math.min(height - r.rows, MAX_BLANK_ROWS, room);
     const data = new Uint8Array(stride * r.rows);
-    let o = 0;
-    for (const row of r.data) {
-      if (row) data.set(row, o);
-      // rows skipped by a Y offset have zero components: no ink for CRD (CMYK) data
-      else if (r.crd || r.white) data.fill(255, o, o + stride);
-      o += stride;
+    const white = this.#whiteBlankRows(r);
+    for (let i = 0, o = 0; i < r.rows; i++, o += stride) {
+      const row = r.data[i] ?? (white ? WHITE_ROW : null);
+      if (row === WHITE_ROW) data.fill(255, o, o + stride);
+      else if (row) data.set(row, o);
     }
     const [ax, ay] = this.toDevice(r.x, r.y);
-    const dotX = r.dotX ?? r.dot;
-    let fx = dotX * this.k;
-    let fy = r.dot * this.k;
-    if (r.scaled && (r.destW || r.destH)) {
-      // one destination size only: the other follows with the shape of the source pixels
-      fx = r.destW ? (r.destW * this.k) / r.width : (((r.destH * this.k) / r.rows) * dotX) / r.dot;
-      fy = r.destH ? (r.destH * this.k) / r.rows : (fx * r.dot) / dotX;
-    } else if (r.scaled) {
-      // no destination size: scaled isotropically so that the whole image fits between the
-      // raster margin and the right and bottom logical page boundaries (IG 13-22, Color LJ note)
-      const rows = Number.isFinite(r.maxRows) ? r.maxRows : r.rows;
-      const fw = (s.logW - r.x) / (r.width * dotX);
-      const fh = (s.logH - r.y) / (rows * r.dot);
-      const f = Math.min(fw, fh);
-      if (f > 0 && Number.isFinite(f)) {
-        fx *= f;
-        fy *= f;
-      }
-    }
+    const fx = px * this.k;
+    const fy = py * this.k;
     this.marks.push({
       t: 'raster', x: ax, y: ay, q: r.q, fx, fy, width: r.width, height: r.rows, kind: r.kind, stride, data,
       palette: r.palette, paint: this.#paint(s.patternType, s.patternId, at), row: r.row, callRow: this.callRow,
     });
+  }
+
+  /**
+   * Size of an image's pixels on the page. With scaling on it follows from the destination size
+   * (IG 13-22).
+   * @param {object} r Raster image.
+   * @param {number} rows Height of the raster area in rows.
+   * @returns {number[]} Width and height in U.
+   */
+  #rasterPixel(r, rows) {
+    const s = this.s;
+    const dotX = r.dotX ?? r.dot;
+    if (!r.scaled || !r.width || !rows) return [dotX, r.dot];
+    if (r.destW || r.destH) {
+      // one destination size only: the other follows with the shape of the source pixels
+      const fx = r.destW ? r.destW / r.width : ((r.destH / rows) * dotX) / r.dot;
+      return [fx, r.destH ? r.destH / rows : (fx * r.dot) / dotX];
+    }
+    // no destination size: scaled isotropically so that the whole image fits between the raster
+    // margin and the right and bottom logical page boundaries (IG 13-22, Color LJ note)
+    const f = Math.min((s.logW - r.x) / (r.width * dotX), (s.logH - r.y) / (rows * r.dot));
+    return f > 0 && Number.isFinite(f) ? [dotX * f, r.dot * f] : [dotX, r.dot];
+  }
+
+  /**
+   * True if rows left out of an image are white rather than zero: CRD format 2 has no ink there,
+   * and the CUPS encoder leaves out white RGB rows with method 10, but zero (black) ones with
+   * the other methods (rastertopclx.c).
+   * @param {object} r Raster image.
+   * @returns {boolean} White.
+   */
+  #whiteBlankRows(r) {
+    return !!r.crd || (r.white && r.method === 10);
   }
 
   /**
@@ -1980,11 +2058,11 @@ export class Interpreter {
     if (n <= 0) return;
     // with CRD the offset counts strips (rows of the lowest vertical resolution)
     const rows = n * (r.strip ?? 1);
-    for (let i = 0; i < rows && r.rows < r.maxRows; i++) {
-      if (!this.indexing) r.data.push(null);
-      r.rows++;
-    }
-    this.s.y += rows * r.dot;
+    const blank = this.#whiteBlankRows(r) ? WHITE_ROW : null;
+    const inside = Math.min(rows, r.maxRows - r.rows);
+    if (!this.indexing) for (let i = 0; i < inside; i++) r.data.push(blank);
+    r.rows += inside;
+    r.beyond += rows - inside;
   }
 
   /**
@@ -1996,7 +2074,7 @@ export class Interpreter {
   #rasterData(t, lastPlane) {
     if (!this.raster) this.#openRaster(false, t.offset);
     const r = this.raster;
-    const s = this.s;
+    if (lastPlane) r.moved = true;
     if (t.truncated) this.report('truncated', 'Raster data is cut off', t.offset);
     const method = r.method;
     if (![0, 1, 2, 3, 5, 9, 10].includes(method)) {
@@ -2012,11 +2090,7 @@ export class Interpreter {
         // every row of the block moves the cursor, also repeated and empty ones (IG 13-19)
         const n = t.data ? adaptiveRows(t.data) : 1;
         r.rows = Math.min(r.maxRows, r.rows + n);
-        s.y += n * r.dot;
-      } else if (lastPlane) {
-        r.rows++;
-        s.y += r.dot;
-      }
+      } else if (lastPlane && r.rows < r.maxRows) r.rows++;
       return;
     }
     const data = t.data ?? new Uint8Array(0);
@@ -2063,8 +2137,7 @@ export class Interpreter {
     r.plane = 0;
     const rows = draw ? crdStripRows(r.crd, r.seeds, r.width) : null;
     for (let j = 0; j < r.strip; j++) {
-      this.s.y += r.dot;
-      if (r.rows >= r.maxRows) continue;
+      if (r.rows >= r.maxRows) break;
       r.rows++;
       if (draw) r.data.push(rows[j]);
     }
@@ -2077,7 +2150,6 @@ export class Interpreter {
    * @returns {void}
    */
   #emitRow(r, seeds) {
-    this.s.y += r.dot;
     if (r.rows >= r.maxRows) return;
     r.rows++;
     const w = r.width;
@@ -2136,10 +2208,10 @@ export class Interpreter {
   // ---------------------------------------------------------------- macros
 
   /**
-   * Alphanumeric ID (IG A-2, `Esc&n#W`): operation 4 makes a string the current macro ID, 5
-   * gives the current numeric macro ID that string as a second name (PCLParaphernalia,
-   * PrnParsePCLBinary.cs); string IDs are kept apart from numeric ones. Font operations are
-   * reported as not supported.
+   * Alphanumeric ID (IG A-2, Comparison Guide 2-78 to 2-80, `Esc&n#W`): operation 4 makes a
+   * string the current macro ID, 5 makes the current macro ID a second name of the macro with
+   * that string ID, used to execute, call or overlay it, and 21 removes the second name. String
+   * IDs are kept apart from numeric ones. Font operations are reported as not supported.
    * @param {import('./tokenizer.js').Token} t Token.
    * @returns {void}
    */
@@ -2149,18 +2221,29 @@ export class Interpreter {
     const op = d[0];
     const name = macroName(d.subarray(1));
     const s = this.s;
-    // a Map: names such as "constructor" or "__proto__" are IDs like any other
-    if (op === 4) s.macroId = s.macroAlias?.get(name) ?? name;
+    if (op === 4) s.macroId = name;
     else if (op === 5) {
-      if (typeof s.macroId === 'number') s.macroAlias = new Map(s.macroAlias ?? []).set(name, s.macroId);
-    } else if (op === 21) {
-      if (s.macroAlias?.has(name)) {
-        s.macroAlias = new Map(s.macroAlias);
-        s.macroAlias.delete(name);
-      }
-    } else if (this.indexing) {
+      // nothing to associate: the job has no macro of that name, and the ID names one itself
+      const at = this.depth > 0 ? this.callOffset : t.offset;
+      if (!this.store.get('macro', name, at) && this.store.get('macro', s.macroId, at)) return;
+      if (s.macroId !== name) s.macroAlias = new Map(s.macroAlias).set(s.macroId, s.macroAlias?.get(name) ?? name);
+    } else if (op === 21) this.#dropMacroAlias(s.macroId);
+    else if (this.indexing) {
       this.report('unsupportedValue', `Alphanumeric ID operation ${op} is not supported`, t.offset, { key: `alpha${op}` });
     }
+  }
+
+  /**
+   * Removes the association of a macro ID with a string ID; the macro itself stays. A string ID
+   * loses the IDs associated with it (Comparison Guide 2-79, operation 21).
+   * @param {number|string} id Macro ID.
+   * @returns {void}
+   */
+  #dropMacroAlias(id) {
+    const s = this.s;
+    if (!s.macroAlias) return;
+    const left = [...s.macroAlias].filter(([k, name]) => k !== id && (s.macroAlias.has(id) || name !== id));
+    s.macroAlias = left.length ? new Map(left) : null;
   }
 
   /**
@@ -2201,7 +2284,8 @@ export class Interpreter {
   #macroControl(v, t) {
     const s = this.s;
     const st = this.store;
-    const id = s.macroId;
+    // a macro is run under its associated ID too, but managed under its own (Comparison Guide 2-79)
+    const id = v >= 2 && v <= 4 ? s.macroAlias?.get(s.macroId) ?? s.macroId : s.macroId;
     if (this.indexing && typeof id === 'string') st.macroNames.set(t.offset, id);
     switch (v) {
       case 0:
@@ -2209,6 +2293,7 @@ export class Interpreter {
           this.report('unsupportedValue', 'A macro cannot be defined inside a macro', t.offset);
           return;
         }
+        if (s.macroAlias?.has(id)) this.#dropMacroAlias(id); // the ID now names the new macro
         this.defining = { id, start: t.offset + t.length, firstRow: this.row + 1 };
         if (this.indexing) this.hooks.onMacroStart?.(t.offset + t.length);
         break;
@@ -2277,6 +2362,7 @@ export class Interpreter {
       this.callOffset = at;
       this.callRow = row;
       this.callEnd = at + length;
+      this.callReentry = this.#reentryAt(at);
       this.macroEjects = 0;
       // any macro may eject a page (FF, LF past the text area, a nested call): the following
       // pages are drawn from the state before the outermost call
@@ -2405,21 +2491,17 @@ function symbolSetError(d, code) {
 }
 
 /**
- * Code → Unicode table of a downloaded symbol set (IG 12-6 to 12-8, format 3). Codes the symbol
- * set type does not print are left unmapped: type 0 prints 32–127, type 1 also 160–255, type 2
- * (PC-8) every code but the control codes.
+ * Code → Unicode table of a downloaded symbol set (IG 12-6 to 12-8, format 3). It holds every
+ * code the set maps; which of them print as text depends on the set's type (#symbolSetType).
  * @param {Uint8Array} d Data block (checked by symbolSetError).
  * @returns {Uint16Array} Table of 256 codes (0xFFFF = not mapped).
  */
 function decodeSymbolSet(d) {
   const size = (d[0] << 8) | d[1];
-  const type = d[5];
   const first = (d[6] << 8) | d[7];
   const last = (d[8] << 8) | d[9];
   const t = new Uint16Array(256).fill(0xffff);
   for (let c = first; c <= last; c++) {
-    const printable = type === 2 ? c !== 0 && (c < 7 || c > 15) && c !== 27 : c >= 32 && (c < 128 || (type === 1 && c >= 160));
-    if (!printable) continue;
     const i = size + (c - first) * 2;
     const cp = (d[i] << 8) | d[i + 1];
     t[c] = cp < 0x20 ? 0xffff : cp;

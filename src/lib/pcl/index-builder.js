@@ -39,6 +39,8 @@ export const SLICE_SIZE = 4 * 1024 * 1024;
  * @property {number[]} macros Macro IDs used.
  * @property {number[]} macroDefs Definition offsets of the macro versions used.
  * @property {string} reason Why the page ended.
+ * @property {import('./tokenizer.js').Reentry} [reentry] How the first bytes are read if the page
+ *   starts inside a command.
  * @property {number} [skipEjects] Page ejects to pass over when drawing a page that starts
  *   inside a multi-page macro (IG 18.7 rule 1).
  */
@@ -69,13 +71,15 @@ export async function buildIndex(source, o = {}) {
 
   const interp = new Interpreter({ mode: 'index', store, diagnostics, deviceDpi: o.deviceDpi ?? 600, fonts: o.fonts });
   let current = null;
-  const startPage = (start, resume = null) => {
+  const startPage = (start, resume = null, reentry = null) => {
     interp.page = pages.length + 1;
     current = {
       number: pages.length + 1, start, snapshot: snapshot(resume?.state ?? interp.s), defaults: { ...interp.defaults },
     };
     // a page that starts inside a macro: drawn from the macro's call, passing over earlier ejects
     if (resume) current.skipEjects = resume.skipEjects;
+    // a page that starts inside a combined command, or after the null byte of one
+    if (reentry) current.reentry = reentry;
   };
   startPage(0);
   interp.hooks = {
@@ -91,7 +95,7 @@ export async function buildIndex(source, o = {}) {
       pages.push(page);
       o.onPage?.(page);
     },
-    onPageStart: ({ start, resume }) => startPage(start, resume),
+    onPageStart: ({ start, resume, reentry }) => startPage(start, resume, reentry),
     onPjl: (t) => pjl.add(t.text, t.offset, t.length),
     onMacroStart: (offset) => {
       capture = { upTo: offset, parts: [] };

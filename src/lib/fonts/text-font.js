@@ -76,6 +76,7 @@ export class ScalableTextFont {
    * @param {number} o.height Point size (proportional fonts).
    * @param {number} o.pitch Characters per inch (fixed-pitch fonts).
    * @param {Uint16Array|null} o.unicode Symbol set → Unicode table, or null for codes as is.
+   * @param {number} [o.printType] Type of a downloaded symbol set (IG 12-7, see printable()).
    * @param {((code: number, at: number) => number|null)|null} [o.codeToGid] Downloaded
    *   character → glyph index (TrueType soft fonts).
    * @param {number} o.dpi Device resolution.
@@ -89,6 +90,7 @@ export class ScalableTextFont {
     this.id = o.id;
     this.fixed = o.fixed;
     this.unicode = o.unicode;
+    this.printType = o.printType;
     this.codeToGid = o.codeToGid ?? null;
     this.dpi = o.dpi;
     this.uPerDot = o.U / o.dpi;
@@ -119,6 +121,8 @@ export class ScalableTextFont {
    * @returns {boolean} Printable.
    */
   printable(code) {
+    // a downloaded symbol set says by its type which codes print (IG 12-7)
+    if (this.printType !== undefined && code < 256) return isPrintable(this.printType, code);
     if (code >= 0x20 && code !== 0x7f) return true;
     return !!this.unicode && this.unicode[code] !== 0xffff;
   }

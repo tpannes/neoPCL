@@ -72,6 +72,15 @@ for (const b of [0, 7, 8, 9, 10, 11, 12, 13, 14, 15]) CONTROL[b] = 1;
  * @property {string} [language] Language of a foreign section or of `ENTER LANGUAGE`.
  * @property {Uint8Array} [bytes] Buffer the token lies in.
  * @property {number} [start] Start of the token inside `bytes`.
+ * @property {boolean} [last] True if the part ends its sequence.
+ * @property {Reentry|null} [reentry] What a tokenizer that starts at `offset` has to know.
+ */
+
+/**
+ * @typedef {object} Reentry How to read bytes that start inside a command.
+ * @property {{param: string, group: string}} [cont] They go on in a combined sequence.
+ * @property {boolean} [command] They start at an Esc whose null byte (strict 2-byte parsing,
+ *   IG 5-17) lies before them.
  */
 
 /**
@@ -90,6 +99,7 @@ export class Tokenizer {
    *   `keepData` waits for the rest of a data block that does not end in the bytes fed so far.
    * @param {() => number} [options.textMethod] The text parsing method in force (default 0).
    * @param {() => boolean} [options.displayMode] Whether display functions mode is on.
+   * @param {Reentry|null} [options.reentry] How the first bytes are read.
    */
   constructor(onToken, options = {}) {
     this.onToken = onToken;
@@ -116,7 +126,11 @@ export class Tokenizer {
     this.atStart = true;
     this.token = /** @type {Token} */ ({});
     /** @type {{param: string, group: string}|null} Combined sequence to continue. */
-    this.cont = null;
+    this.cont = options.reentry?.cont ?? null;
+    /** True while the first byte is an Esc whose null byte was left out (Reentry). */
+    this.atCommand = options.reentry?.command === true;
+    /** True if a null byte comes before the Esc being read (strict 2-byte parsing). */
+    this.lead = false;
   }
 
   /**
@@ -202,6 +216,15 @@ export class Tokenizer {
         i = r;
         continue;
       }
+      if (this.atCommand) {
+        this.atCommand = false;
+        if (b === ESC) {
+          const r = this.#escape(buf, base, i, final);
+          if (r < 0) return i;
+          i = r;
+          continue;
+        }
+      }
       if (this.displayMode()) {
         const r = this.#displayText(buf, base, i, final);
         if (r < 0) return i;
@@ -217,6 +240,7 @@ export class Tokenizer {
         k = b === 0 && i + 1 < n && (buf[i + 1] === ESC || CONTROL[buf[i + 1]]) ? i + 1 : -1;
       }
       if (k >= 0 && buf[k] === ESC) {
+        this.lead = k > i;
         const r = this.#escape(buf, base, k, final);
         if (r < 0) return i;
         i = r;
@@ -296,6 +320,7 @@ export class Tokenizer {
         this.#emit({ kind: 'control', offset: base + stop, length: 1, byte: CR, entry: BY_KEY.get(CONTROL_KEYS[CR]) });
         return stop + 1;
       }
+      this.lead = stop > i;
       return this.#escape(buf, base, stop, final);
     }
     let j = i;
@@ -476,6 +501,7 @@ export class Tokenizer {
    * @returns {number} Position after the sequence, or −1 if more bytes are needed.
    */
   #escape(buf, base, i, final) {
+    const reentry = this.lead ? { command: true } : null;
     const n = buf.length;
     if (i + 1 >= n) {
       if (!final) return -1;
@@ -484,14 +510,14 @@ export class Tokenizer {
     }
     const c = buf[i + 1];
     if (isUel(buf, i)) {
-      this.#emit({ kind: 'uel', offset: base + i, length: 9, entry: BY_KEY.get('%X'), param: '%', group: '', term: 'X', value: -12345, raw: '-12345' });
+      this.#emit({ kind: 'uel', offset: base + i, length: 9, entry: BY_KEY.get('%X'), param: '%', group: '', term: 'X', value: -12345, raw: '-12345', reentry });
       this.mode = 'pjl';
       this.glPersonality = false;
       return i + 9;
     }
     if (c >= 0x30 && c <= 0x7e) {
       const char = String.fromCharCode(c);
-      this.#emit({ kind: 'esc2', offset: base + i, length: 2, char, entry: lookupTwoChar(char) ?? null });
+      this.#emit({ kind: 'esc2', offset: base + i, length: 2, char, entry: lookupTwoChar(char) ?? null, reentry });
       // the HP-GL/2 personality stays in HP-GL/2 after a reset
       if (char === 'E' && this.glPersonality) {
         this.mode = 'hpgl';
@@ -570,7 +596,10 @@ export class Tokenizer {
       if (!last) combined = true;
       const value = parseValue(raw);
       const entry = lookupParam(param, group, term) ?? null;
+      // a page may start at this part (an eject before it, a macro call it makes)
+      const inside = seqStart === undefined || partStart !== first;
       const fields = {
+        last, reentry: inside ? { cont: { param, group } } : this.lead ? { command: true } : null,
         kind: 'param', offset: base + partStart, length: j - partStart, entry, param, group, term, value, raw,
         signed: raw.startsWith('+') || raw.startsWith('-'), combined, data: null,
       };

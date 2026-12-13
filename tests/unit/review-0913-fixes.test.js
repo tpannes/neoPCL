@@ -61,8 +61,8 @@ test('PCL 5: string macro IDs may be any name, "constructor" and "__proto__" too
       esc('&f7Y'), esc('&n2W'), '\x05X', esc(`&n${id.length}W`), id, esc('&f3X'), '\f', esc('E'));
     assert.equal((await marks(data))[0].w, 60, name);
   }
-  // a name given to a numeric macro calls it
-  const alias = bytes(...SETUP, esc('&f7y0X'), esc('*c90a30b0P'), esc('&f1X'), esc('&n2W'), '\x05Q', esc('&n2W'), '\x04Q', esc('&f3X'), '\f');
+  // a numeric ID associated with a name calls the macro of that name, not the other way round
+  const alias = bytes(...SETUP, esc('&n2W'), '\x04Q', esc('&f0X'), esc('*c90a30b0P'), esc('&f1X'), esc('&f7Y'), esc('&n2W'), '\x05Q', esc('&f3X'), '\f');
   assert.equal((await marks(alias))[0].w, 180);
 });
 

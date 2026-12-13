@@ -90,7 +90,9 @@ export function decodeCid(d) {
     bitsPerPrimary,
     white,
     black,
-    colors: defaultCidPalette(space, indexed ? bitsPerIndex : 1),
+    // the palette has 2^bits entries in every encoding; direct data does not use it, but later
+    // color commands do (Color TRM 2-11)
+    colors: defaultCidPalette(space, indexed || (bitsPerIndex >= 1 && bitsPerIndex <= 8) ? bitsPerIndex : 1),
     simple: false,
   };
   return { palette, error: null };
