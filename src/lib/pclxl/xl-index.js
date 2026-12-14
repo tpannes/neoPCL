@@ -451,12 +451,14 @@ export function patternKey(id, persistence) {
  * @param {object} store Resource store.
  * @param {number} id Pattern ID.
  * @param {number} at Byte offset.
+ * @param {number} [depth] Lowest depth of the graphics state stack inside the stream being run:
+ *   temporary patterns defined deeper ended there, although the whole stream has one offset.
  * @returns {{value: object}|null} The store version, or null if none exists.
  */
-export function patternVersion(store, id, at) {
+export function patternVersion(store, id, at, depth = Infinity) {
   for (const life of [0, 1, 2]) {
     const v = store.version('xlpattern', patternKey(id, life), at);
-    if (v) return v;
+    if (v && !(life === 0 && v.value.depth > depth)) return v;
   }
   return null;
 }
@@ -735,8 +737,9 @@ export class XlIndexer {
     // PCL 5 data of the stream runs once it is known if the stream marks the page: the
     // interpreter ends whole-job passthrough at ExecStream then
     if (op.name === 'ExecStream') {
-      for (const data of this.streamPass) {
-        if (data) this.#passData(data, at);
+      for (const p of this.streamPass) {
+        if (p?.select) this.#passSelect(p.select, at);
+        else if (p) this.#passData(p.data, at, p.noCursor);
         else this.pass?.close();
       }
     }
@@ -783,7 +786,10 @@ export class XlIndexer {
         break;
       case 'SetFont':
         // a PCL 5 font (XL30 §2.3) is drawn by the page's passthrough interpreter
-        if (a.PCLSelectFont && this.page) this.page.passthrough = true;
+        if (a.PCLSelectFont && this.page) {
+          this.page.passthrough = true;
+          this.#passSelect(Uint8Array.from(a.PCLSelectFont), at);
+        }
         if (a.FontName && !a.PCLSelectFont) {
           const name = str(a.FontName);
           if (this.page) this.page.fontNames.add(name);
@@ -868,7 +874,7 @@ export class XlIndexer {
         this.#stateOp(op.name, a, at);
         break;
       case 'BeginRastPattern':
-        this.pattern = { id: num(a.PatternDefineID, 0), persistence: num(a.PatternPersistence, 0), begin: e.attrs, color: { ...this.gs.at(-1) }, blocks: [], row, at };
+        this.pattern = { id: num(a.PatternDefineID, 0), persistence: num(a.PatternPersistence, 0), begin: e.attrs, color: { ...this.gs.at(-1) }, blocks: [], row, at, depth: this.gs.length };
         break;
       case 'ReadRastPattern':
         if (this.pattern) this.pattern.blocks.push({ attrs: e.attrs, data: null, at });
@@ -908,7 +914,7 @@ export class XlIndexer {
     if (!def || active.includes(name) || active.length >= 32) return false;
     let marks = false;
     for (const ev of streamEvents(def)) {
-      if (ev.kind === 'xldata' && ev.tag === OP.get('PassThrough') && ev.data) this.streamPass.push(ev.data);
+      if (ev.kind === 'xldata' && ev.tag === OP.get('PassThrough') && ev.data) this.streamPass.push({ data: ev.data, noCursor: this.gs.at(-1).noCursor });
       if (ev.kind !== 'xlop') continue;
       const opName = OPERATORS.get(ev.tag)?.name;
       if (!opName) continue;
@@ -923,7 +929,8 @@ export class XlIndexer {
       if (opName === 'PassThrough' || (opName === 'SetFont' && a.PCLSelectFont)) {
         if (this.page) this.page.passthrough = true;
       }
-      if (opName !== 'PassThrough') this.streamPass.push(null);
+      if (opName === 'SetFont' && a.PCLSelectFont) this.streamPass.push({ select: Uint8Array.from(a.PCLSelectFont) });
+      else if (opName !== 'PassThrough') this.streamPass.push(null);
       const effect = this.#effect(opName, a);
       if (effect.marks) marks = true;
       this.#stateOp(opName, a, at);
@@ -1194,20 +1201,40 @@ export class XlIndexer {
    * Runs PCL 5 passthrough data in the index.
    * @param {Uint8Array} data PCL 5 bytes.
    * @param {number} at Job offset of the bytes (of ExecStream for data inside a stream).
+   * @param {boolean} [noCursor] The PCL XL page has no current cursor (after NewPath).
    * @returns {void}
    */
-  #passData(data, at) {
+  #passData(data, at, noCursor = this.gs.at(-1).noCursor) {
     // one PCL 5 interpreter per session keeps its settings from page to page (XL30 §2.2.2).
     // Whole-job passthrough (XL30 §2.2.1.2.1): before any mark on the page, PCL 5 may eject
     // pages and change the page settings; the index finds where. Later data is a snippet.
     const p = this.page;
     if (!p) return;
-    if (!this.pass) {
-      this.pass = new Passthrough({ store: this.o.store, diagnostics: this.o.diagnostics, page: p, deviceDpi: 600, index: true, onEject: (g) => this.page?.wholeJob?.ejects.push(g) });
-    }
+    const pass = this.#passFor(p);
     if (!p.marked && !p.wholeJob) p.wholeJob = { ejects: [], copies: p.copies };
-    this.pass.wholeJob = !p.marked;
-    this.pass.run(data, at, this.lastOpRow, null);
+    pass.wholeJob = !p.marked;
+    pass.run(data, at, this.lastOpRow, noCursor ? null : undefined);
+  }
+
+  /**
+   * The session's PCL 5 interpreter in the index.
+   * @param {object} p Page entry.
+   * @returns {Passthrough} Passthrough.
+   */
+  #passFor(p) {
+    this.pass ??= new Passthrough({ store: this.o.store, diagnostics: this.o.diagnostics, page: p, deviceDpi: 600, index: true, onEject: (g) => this.page?.wholeJob?.ejects.push(g) });
+    return this.pass;
+  }
+
+  /**
+   * Selects a PCL 5 font for PCL XL text in the index (PCLSelectFont, XL30 §2.3): the session's
+   * later PCL 5 data uses it too.
+   * @param {Uint8Array} select PCL font selection commands.
+   * @param {number} at Offset of SetFont (of ExecStream inside a stream).
+   * @returns {void}
+   */
+  #passSelect(select, at) {
+    if (this.page) this.#passFor(this.page).select(select, at, this.lastOpRow);
   }
 
   /**

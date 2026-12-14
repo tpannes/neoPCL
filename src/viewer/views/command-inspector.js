@@ -213,7 +213,8 @@ export class CommandInspector {
   async #applyFilter(keep = false) {
     const f = this.#filter();
     const id = ++this.listId;
-    if (!keep && f && f.offsetFrom === f.offsetTo && Object.keys(f).length === 2) {
+    const single = f?.offsetFrom !== undefined && f.offsetFrom === f.offsetTo;
+    if (!keep && single && Object.keys(f).length === 2) {
       const row = await this.client.call('job.rowAt', this.jobId, f.offsetFrom);
       if (id !== this.listId) return;
       if (row >= 0) {
@@ -223,13 +224,17 @@ export class CommandInspector {
         return;
       }
     }
-    if (f && f.offsetFrom === f.offsetTo) {
+    if (single) {
       // a single offset with other filters: the command containing it
       const row = await this.client.call('job.rowAt', this.jobId, f.offsetFrom);
+      if (id !== this.listId) return;
       if (row >= 0) {
         const [v] = await this.client.call('job.commands', this.jobId, row, 1);
-        f.offsetFrom = v.offset;
-        f.offsetTo = v.offset;
+        if (id !== this.listId) return;
+        if (v) {
+          f.offsetFrom = v.offset;
+          f.offsetTo = v.offset;
+        }
       }
     }
     const rows = f ? (await this.client.call('job.findCommands', this.jobId, f)).rows : null;

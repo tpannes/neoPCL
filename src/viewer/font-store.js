@@ -11,7 +11,10 @@
 
 const DB = 'neopcl';
 const STORE = 'userFonts';
-/** Fallback when IndexedDB is not available. @type {Map<string, object>} */
+/**
+ * What this session changed and IndexedDB could not keep: records, or null for a removed one.
+ * @type {Map<string, object|null>}
+ */
 const memory = new Map();
 
 /**
@@ -96,16 +99,22 @@ export async function removeUserFontOf(typeface, bold, italic) {
 }
 
 /**
- * All stored user fonts.
+ * All user fonts: the stored ones with this session's changes that could not be stored.
  * @returns {Promise<object[]>} Records.
  */
 export async function listUserFonts() {
+  let stored = [];
   try {
-    const list = await run('readonly', (st) => st.getAll());
-    return list ?? [...memory.values()];
+    stored = (await run('readonly', (st) => st.getAll())) ?? [];
   } catch {
-    return [...memory.values()];
+    // only this session's fonts
   }
+  const all = new Map(stored.map((r) => [r.key, r]));
+  for (const [key, rec] of memory) {
+    if (rec) all.set(key, rec);
+    else all.delete(key);
+  }
+  return [...all.values()];
 }
 
 /**
@@ -121,7 +130,8 @@ export async function putUserFont(f) {
   if (old && old.key !== rec.key) await removeUserFont(old.key);
   memory.set(rec.key, rec);
   try {
-    await run('readwrite', (st) => st.put(rec));
+    // without IndexedDB the result is undefined: the record stays in memory
+    if (await run('readwrite', (st) => st.put(rec)) !== undefined && memory.get(rec.key) === rec) memory.delete(rec.key);
   } catch {
     // kept in memory for this session
   }
@@ -134,11 +144,12 @@ export async function putUserFont(f) {
  * @returns {Promise<void>} Done.
  */
 export async function removeUserFont(key) {
-  memory.delete(key);
+  memory.set(key, null);
   try {
     await run('readwrite', (st) => st.delete(key));
+    if (memory.get(key) === null) memory.delete(key);
   } catch {
-    // nothing stored
+    // removed for this session
   }
 }
 

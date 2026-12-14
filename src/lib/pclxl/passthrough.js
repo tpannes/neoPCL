@@ -107,7 +107,9 @@ export class Passthrough {
     // PCL unit = UnitsPerMeasure at first; top margin 1/6 inch on every page (XL30 §2.2.2)
     const units = p.xl?.units?.[0];
     if (first && units > 0) s.unit = measureUnit(p.xl.measure ?? 0) / units;
+    // and so is the bottom margin
     s.topMargin = U / 6;
+    s.textLength = Math.floor((s.logH - U / 3) / (s.vmi || U / 6));
     homeCursor(s);
   }
 
@@ -134,7 +136,7 @@ export class Passthrough {
     s.oriW = s.logW;
     s.oriH = s.logH;
     s.rightMargin = s.logW;
-    s.textLength = Math.floor((s.logH - U) / s.vmi);
+    s.textLength = Math.floor((s.logH - U) / (s.vmi || U / 6));
   }
 
   /**
@@ -163,12 +165,14 @@ export class Passthrough {
   }
 
   /**
-   * Sets the PCL cursor to a device position (the PCL XL cursor).
-   * @param {number[]|null} cur Device position, or null for the top of the text area.
+   * Sets the PCL cursor to a device position (the PCL XL cursor, XL30 §2.2.2).
+   * @param {number[]|null|undefined} cur Device position, null for the top of the text area (no
+   *   valid PCL XL cursor), or undefined to leave the PCL cursor where it is.
    * @returns {void}
    */
   #enter(cur) {
     const s = this.interp.s;
+    if (cur === null) homeCursor(s);
     if (!cur) return;
     const [lx, ly] = this.#toLogical(cur[0], cur[1]);
     s.x = lx;
@@ -209,7 +213,8 @@ export class Passthrough {
    * @param {Uint8Array} data PCL 5 bytes.
    * @param {number} offset Job offset of the bytes.
    * @param {number} row Command row the marks are traced to (the PassThrough operator).
-   * @param {number[]|null} cur PCL XL cursor (device dots), or null if it is not set.
+   * @param {number[]|null|undefined} cur PCL XL cursor (device dots), null if there is none, or
+   *   undefined if it is not known (see #enter()).
    * @returns {object[]} New marks (device dots on the physical page).
    */
   run(data, offset, row, cur) {
@@ -374,6 +379,19 @@ export class Passthrough {
       k += q.length;
     }
     return body;
+  }
+
+  /**
+   * Selects a PCL 5 font for PCL XL text (PCLSelectFont); later PassThrough data prints in it too
+   * (XL30 §2.3).
+   * @param {Uint8Array} select PCL font selection commands.
+   * @param {number} offset Offset for diagnostics.
+   * @param {number} row Command row.
+   * @returns {void}
+   */
+  select(select, offset, row) {
+    this.close();
+    this.#feed(select, offset, row, true);
   }
 
   /**

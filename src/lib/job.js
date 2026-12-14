@@ -371,7 +371,10 @@ export class Job {
       const name = r.typefaceName ?? `Typeface ${r.typeface}`;
       if (!out.has(name)) out.set(name, { name, symbolSet: r.symbolSet, unicode: unicodeTable(r.symbolSet) ?? unicodeTable(277) });
     }
-    for (const f of this.textFonts.values()) out.set(f.name, f);
+    for (const f of this.textFonts.values()) {
+      // an entry with an unknown symbol set stays here too
+      if (!out.has(f.name) || out.get(f.name).unicode || !f.unicode) out.set(f.name, f);
+    }
     return [...out.values()];
   }
 

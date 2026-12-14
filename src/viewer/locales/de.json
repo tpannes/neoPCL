@@ -293,6 +293,7 @@
     "encoding.for": "Codepage von {font}",
     "encoding.auto": "Automatisch: {choice}",
     "encoding.symbolSetValue": "Symbolsatz {symbolSet}",
+    "encoding.glyphs": "Glyph-IDs ohne Zeichenzuordnung",
     "encoding.reason.symbolSet": "Aus dem Symbolsatz {symbolSet} der Schrift",
     "encoding.reason.detected": "Aus dem Text des Jobs erkannt",
     "encoding.reason.default": "Standard: keine Codepage liest sich deutlich besser",

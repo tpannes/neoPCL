@@ -6,7 +6,7 @@
 
 import { el, formatBytes } from '../dom.js';
 import { t } from '../i18n/i18n.js';
-import { pageList } from './fonts-dialog.js';
+import { pageList, fontKind } from './fonts-dialog.js';
 import { codePages } from '../../lib/codepages/index.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
 import { icon } from '../icons.js';
@@ -90,6 +90,8 @@ export class DetailsPanel {
    */
   async #draw() {
     const body = this.body;
+    // a later call (other tab, job, page or language) ends the ones still waiting for data
+    this.drawing = (this.drawing ?? 0) + 1;
     if (!this.summary) {
       body.replaceChildren(this.#empty());
       return;
@@ -122,6 +124,7 @@ export class DetailsPanel {
    * @returns {Promise<void>} Done.
    */
   async #drawJob(body) {
+    const drawing = this.drawing;
     const s = this.summary;
     const st = s.settings ?? {};
     const c = s.counts ?? { error: 0, warning: 0, info: 0 };
@@ -153,6 +156,7 @@ export class DetailsPanel {
     ];
     if (this.jobId !== undefined && s.pjlCount) {
       const pjl = await this.client.call('job.pjl', this.jobId);
+      if (drawing !== this.drawing) return;
       const lines = el('details', {}, el('summary', { i18n: 'details.pjlLines', params: { count: pjl.length } }),
         el('pre', { className: 'hex', text: pjl.map((p) => p.text).join('\n') }));
       nodes.push(lines);
@@ -173,9 +177,8 @@ export class DetailsPanel {
     } else nodes.push(el('p', { className: 'muted', i18n: 'details.none' }));
     body.replaceChildren(...nodes);
     if (this.jobId !== undefined) {
-      const jobId = this.jobId;
-      const enc = await this.client.call('job.encodings', jobId).catch(() => []);
-      if (enc.length && this.jobId === jobId && this.tab === 'job' && body.isConnected) body.append(...this.#encodings(enc));
+      const enc = await this.client.call('job.encodings', this.jobId).catch(() => []);
+      if (enc.length && drawing === this.drawing && body.isConnected) body.append(...this.#encodings(enc));
     }
   }
 
@@ -189,7 +192,7 @@ export class DetailsPanel {
     const dl = el('dl', { className: 'encodings' });
     for (const c of enc) {
       const auto = c.automatic ?? c;
-      const autoText = auto.codePage ? labels.get(auto.codePage) ?? auto.codePage : t('encoding.symbolSetValue', { symbolSet: auto.symbolSet });
+      const autoText = auto.reason === 'glyphs' ? t('encoding.glyphs') : auto.codePage ? labels.get(auto.codePage) ?? auto.codePage : t('encoding.symbolSetValue', { symbolSet: auto.symbolSet });
       const select = el('select', { className: 'select', attrs: { 'aria-label': t('encoding.for', { font: c.font }) }, on: { change: () => this.#setEncoding(c.font, select.value) } },
         el('option', { attrs: { value: '' }, text: t('encoding.auto', { choice: autoText }) }),
         ...ENCODING_CHOICES.map((id) => el('option', { attrs: { value: id }, text: labels.get(id) ?? id })));
@@ -227,8 +230,9 @@ export class DetailsPanel {
       return;
     }
     const n = this.page;
+    const drawing = this.drawing;
     const d = await this.client.request({ method: 'job.pageDetails', args: [this.jobId, n], priority: 'high' });
-    if (n !== this.page || this.tab !== 'page') return;
+    if (drawing !== this.drawing) return;
     const r = d.resolution;
     const nodes = [
       list([
@@ -264,17 +268,6 @@ export class DetailsPanel {
       d.macros.length ? el('p', { text: d.macros.join(', ') }) : el('p', { className: 'muted', i18n: 'details.none' }));
     body.replaceChildren(...nodes);
   }
-}
-
-/**
- * Short description of a downloaded font: bitmap with height, or TrueType.
- * @param {object} f Font facts.
- * @returns {string} Text.
- */
-function fontKind(f) {
-  if (f.bitmap) return t('fonts.bitmap', { height: f.height });
-  if (f.format === 15 || f.format === 16) return t('fonts.scalable', { format: f.format });
-  return t('fonts.otherFormat', { format: f.format });
 }
 
 /**

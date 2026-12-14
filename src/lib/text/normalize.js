@@ -18,6 +18,15 @@ const CJK = /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}]/u;
 const CLUSTER = /[\u1100-\u115f][\u1160-\u11a7]?[\u11a8-\u11ff]?|[^][\p{M}\uff9e\uff9f]*/gu;
 
 /**
+ * True if a word is CJK text, which is split into overlapping bigrams.
+ * @param {string} word Word.
+ * @returns {boolean} Result.
+ */
+export function isCjk(word) {
+  return CJK.test(word);
+}
+
+/**
  * Normalizes a word for comparison.
  * @param {string} text Text.
  * @returns {string} Normalized text.

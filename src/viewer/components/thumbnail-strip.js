@@ -346,6 +346,8 @@ export class ThumbnailStrip {
   #redrawAtNewSize() {
     for (const [n, v] of this.cells) {
       if (Math.abs(v.scale - this.#scale(v.page)) / v.scale < 0.05) continue;
+      // a drawing still running at the old size is dropped
+      v.version = (v.version ?? 0) + 1;
       v.drawn = false;
       if (this.visible.has(n)) this.#draw(n);
     }

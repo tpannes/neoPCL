@@ -14,7 +14,7 @@ import { putUserFont, removeUserFontOf, findUserFont } from '../font-store.js';
  * @param {object} f Downloaded font (Job.fonts()).
  * @returns {string} Text.
  */
-function fontKind(f) {
+export function fontKind(f) {
   if (f.format === 'xl0') return f.bitmap ? t('fonts.xlBitmap', { resolution: f.resolution }) : t('fonts.xlTrueType');
   if (f.bitmap) return t('fonts.bitmap', { height: round(f.height) });
   return f.scalable ? t('fonts.scalable', { format: f.format }) : t('fonts.otherFormat', { format: f.format });

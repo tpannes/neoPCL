@@ -211,6 +211,7 @@ export class PjlState {
     this.pending = false;
     this.entries.push({ offset, settings: this.#public() });
     this.entered = true;
+    Object.assign(this.settings, this.#public());
   }
 }
 

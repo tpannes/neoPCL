@@ -541,7 +541,7 @@ export class Interpreter {
     if (b !== 0x0e && b !== 0x0f) this.#endRasterImplicit(offset);
     // in display functions mode a CR prints, then acts as CR + LF (IG 5-11)
     if (s.display && b === 0x0d) {
-      this.#text(Uint8Array.of(b), 0, 1, offset, true);
+      this.#text(Uint8Array.of(b), 0, 1, offset, true, null, true);
       s.x = s.leftMargin;
       this.#lineFeed(offset);
       return;
@@ -604,12 +604,13 @@ export class Interpreter {
    * Moves down one line (IG 5-6). A line feed that leaves the text area (perforation skip on:
    * top margin + text length; off: the logical page) ejects the page, and the cursor goes to
    * the first line of the next page (IG 5-6, 7-21, 7-22).
-   * @param {number} offset Offset of the control code.
+   * @param {number} offset Offset of the control code (its last byte).
+   * @param {number} [lines] Lines (0.5 for a half-line feed, TRM 6-13).
    * @returns {void}
    */
-  #lineFeed(offset) {
+  #lineFeed(offset, lines = 1) {
     const s = this.s;
-    s.y += s.vmi;
+    s.y += lines * s.vmi;
     const bottom = s.perforationSkip ? s.topMargin + s.textLength * s.vmi : s.logH;
     if (s.vmi > 0 && s.y > bottom + 1e-6 && !this.inOverlay) this.#eject(offset + 1, offset + 1, 'lf');
   }
@@ -623,6 +624,8 @@ export class Interpreter {
    */
   #twoChar(t) {
     const s = this.s;
+    // commands other than raster commands end raster mode (IG 13-4)
+    if (t.char !== 'E') this.#endRasterImplicit(t.offset);
     switch (t.char) {
       case 'E': {
         const before = this.defaults.glPersonality && this.indexing && this.depth === 0 ? structuredClone(this.s) : null;
@@ -641,7 +644,7 @@ export class Interpreter {
         s.rightMargin = s.logW;
         return;
       case '=':
-        s.y += s.vmi / 2;
+        this.#lineFeed(t.offset + 1, 0.5);
         return;
       case 'Y':
         // display functions mode: control codes and escape sequences print (IG 5-11)
@@ -651,7 +654,7 @@ export class Interpreter {
         // the sequence prints when it ends the mode
         if (s.display) {
           s.display = false;
-          this.#text(Uint8Array.of(0x1b, 0x5a), 0, 2, t.offset, true);
+          this.#text(Uint8Array.of(0x1b, 0x5a), 0, 2, t.offset, true, null, true);
         }
         return;
       default:
@@ -721,10 +724,14 @@ export class Interpreter {
         }
         break;
       case '&lO':
-        if (iv >= 0 && iv <= 3) {
+        // the current orientation is ignored; another one defaults the line spacing and the HMI
+        // too (IG 7-11, TRM 5-5)
+        if (iv >= 0 && iv <= 3 && iv !== s.orientation) {
           s.overlay = null;
           s.logicalPage = null;
           s.orientation = iv;
+          s.vmi = U / 6;
+          s.hmiFont = null;
           applyFormat(s);
           homeCursor(s);
         }
@@ -1035,7 +1042,7 @@ export class Interpreter {
    */
   #formatAccepted(key, iv) {
     if (key === '&lA') return this.#knownPageSize(Math.abs(iv));
-    if (key === '&lO') return iv >= 0 && iv <= 3;
+    if (key === '&lO') return iv >= 0 && iv <= 3 && iv !== this.s.orientation;
     if (key === '&lP') return this.s.vmi > 0 && (iv === 0 || (iv > 0 && this.#pageLengthSize(iv) !== null));
     if (key === '&lS' || key === '&aG') return iv >= 0 && iv <= 2;
     return true;
@@ -1431,9 +1438,10 @@ export class Interpreter {
    * @param {boolean} [transparent] Transparent print data (`Esc&p#X`): every byte prints.
    * @param {Float64Array|null} [advances] Advance of every character in U, replacing the
    *   font's escapements (`Esc&p#W`); such text is not underlined.
+   * @param {boolean} [single] One byte per character whatever the text parsing method is.
    * @returns {void}
    */
-  #text(bytes, start, length, offset, transparent = false, advances = null) {
+  #text(bytes, start, length, offset, transparent = false, advances = null, single = false) {
     const s = this.s;
     const font = this.#currentFont(offset);
     this.#notePageFont(font, offset);
@@ -1453,12 +1461,14 @@ export class Interpreter {
     let runStartX = s.x;
     if (!this.indexing && !this.textOnly) this.#noteLineFont(font);
     // characters of more than one byte (text spacing data is a list of codes already)
-    const multi = !advances && s.textParsing > 1 ? decodeText(bytes, start, length, s.textParsing) : null;
+    const multi = !advances && !single && s.textParsing > 1 ? decodeText(bytes, start, length, s.textParsing) : null;
     const count = multi ? multi.codes.length : length;
     for (let i = 0; i < count; i++) {
       const c = multi ? multi.codes[i] : bytes[start + i];
       if (!transparent && !font.printable(c)) continue;
-      const dx = font.advanceU(c, at);
+      let dx = font.advanceU(c, at);
+      // the space of a proportional font has the width of the HMI, unless it is downloaded (IG 7-14)
+      if (c === 0x20 && dx !== null && !font.fixed && s.hmiFont === HMI_SET && !font.ownSpace(at)) dx = s.hmi;
       // end-of-line wrap (TRM 24-12): a character that would pass the right margin goes to the
       // next line (CR + LF first)
       if (s.wrap && !advances && s.x > s.leftMargin) {
@@ -1484,7 +1494,7 @@ export class Interpreter {
           this.report('missingGlyph', `Character ${c} is not in ${who}`, offset, { key: `g${font.id}:${c}`, params: { id: font.id, code: c } });
         }
         // a code the font does not have prints as a space (TRM 8-28)
-        adv = advances ? advances[i] : font.fixed ? s.hmi : font.advanceU(0x20, at) ?? s.hmi;
+        adv = advances ? advances[i] : font.fixed || s.hmiFont === HMI_SET ? s.hmi : font.advanceU(0x20, at) ?? s.hmi;
       } else {
         adv = advances ? advances[i] : font.fixed ? s.hmi : dx;
       }
@@ -1803,8 +1813,11 @@ export class Interpreter {
     let image = null;
     /** Pixels of a pattern with colors of its own (format 1). */
     let texels = null;
-    if (type === 1) color = WHITE;
-    else if (type === 2) dens = shadingPercent(id) / 100;
+    if (type === 1) {
+      // all pixels of the pattern are white: they print only if it is opaque (IG 16-5, 16-10)
+      color = WHITE;
+      dens = 0;
+    } else if (type === 2) dens = shadingPercent(id) / 100;
     else if (type === 3) {
       image = crossHatch(id);
       dens = image ? density(image) : 1;
@@ -2240,7 +2253,10 @@ export class Interpreter {
     }
     const data = t.data ?? new Uint8Array(0);
     if (method === 5) {
+      // the seed row is zeroed before and after a block (IG 13-11)
+      r.seeds[0].fill(0);
       decodeAdaptive(data, r.seeds[0], (seed) => this.#emitRow(r, [seed]));
+      r.seeds[0].fill(0);
       return;
     }
     // planes beyond the pixel encoding's number are dropped (IG 13-10)
@@ -2541,6 +2557,8 @@ export class Interpreter {
     else this.activeMacros.pop();
     [this.callOffset, this.callRow, this.row, this.callEnd, this.macroEntry, this.macroEjects] = prev;
     if (saved) {
+      // positions stay at their place on the page when the print direction returns (IG 7-12)
+      if (how === 'call' && !reformatted) setPrintDirection(this.s, saved.printDirection);
       const { x, y, posStack, overlay } = this.s;
       for (const key of Object.keys(this.s)) delete this.s[key];
       Object.assign(this.s, saved);

@@ -293,6 +293,7 @@
     "encoding.for": "Codetabel van {font}",
     "encoding.auto": "Automatisch: {choice}",
     "encoding.symbolSetValue": "symboolset {symbolSet}",
+    "encoding.glyphs": "glyph-ID’s zonder tekentoewijzing",
     "encoding.reason.symbolSet": "Uit de symboolset {symbolSet} van het lettertype",
     "encoding.reason.detected": "Herkend uit de tekst van de taak",
     "encoding.reason.default": "Standaard: geen codetabel leest duidelijk beter",

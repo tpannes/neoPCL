@@ -298,7 +298,7 @@ export class AppShell extends HTMLElement {
     this.pageBar.hidden = !job || rejected || inspector;
     this.inspectorBtn.disabled = !job || rejected;
     this.fontsBtn.disabled = !job;
-    this.pagesTab.disabled = rejected;
+    this.pagesTab.disabled = !job || rejected;
     this.pagesTab.setAttribute('aria-pressed', String(!inspector));
     this.inspectorBtn.setAttribute('aria-pressed', String(inspector));
   }
@@ -719,7 +719,7 @@ export class AppShell extends HTMLElement {
     const job = this.#job();
     if (show && (!job || job.summary?.state === 'rejected')) return;
     this.inspector.element.hidden = !show;
-    this.pageView.element.hidden = show || job?.summary?.state === 'rejected';
+    this.pageView.element.hidden = show || !job || job.summary?.state === 'rejected';
     this.#updatePanels();
     this.#updateBars();
     if (show && !this.inspector.loaded) {
@@ -763,6 +763,9 @@ export class AppShell extends HTMLElement {
    * @returns {Promise<void>} Done.
    */
   async #openAtOffset(offset) {
+    const job = this.#job();
+    // the inspector shows no job in another language
+    if (!job || job.summary?.state === 'rejected') return;
     const row = await this.client.call('job.rowAt', this.jobId, offset);
     if (row < 0) return;
     await this.toggleInspector(true);

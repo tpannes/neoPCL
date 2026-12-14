@@ -293,6 +293,7 @@
     "encoding.for": "Página de códigos de {font}",
     "encoding.auto": "Automática: {choice}",
     "encoding.symbolSetValue": "juego de símbolos {symbolSet}",
+    "encoding.glyphs": "ID de glifos sin asignación de caracteres",
     "encoding.reason.symbolSet": "Según el juego de símbolos {symbolSet} de la fuente",
     "encoding.reason.detected": "Detectada a partir del texto del trabajo",
     "encoding.reason.default": "Predeterminada: ninguna página de códigos se lee claramente mejor",

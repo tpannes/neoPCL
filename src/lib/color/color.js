@@ -56,7 +56,11 @@ export function decodeCid(d) {
   const indexed = encoding === 0 || encoding === 1;
   // invalid configurations are ignored (IG 14-15, 14-16)
   if (indexed && (bitsPerIndex < 1 || bitsPerIndex > 8)) return { palette: null, error: `${bitsPerIndex} bits per index are not between 1 and 8` };
-  const bitsPerPrimary = [d[3], d[4], d[5]];
+  if (encoding === 1 && ![1, 2, 4, 8].includes(bitsPerIndex)) return { palette: null, error: `${bitsPerIndex} bits per index are not possible with pixel encoding 1` };
+  if (encoding === 2 && space > 1) return { palette: null, error: `pixel encoding 2 needs a device color space, not ${COLOR_SPACES[space]}` };
+  // indexed data only takes the references from these bytes: at most 15 bits, 0 is the default;
+  // direct data by plane has one plane per primary (IG 14-16, 14-19)
+  const bitsPerPrimary = [d[3], d[4], d[5]].map((b) => (indexed ? Math.min(b, 15) : encoding === 2 ? b || 1 : b));
   if (!indexed && bitsPerPrimary.some((b) => b > 16)) return { palette: null, error: `${bitsPerPrimary.join(', ')} bits per primary are too many` };
   const white = [];
   const black = [];

@@ -60,7 +60,7 @@ export function glyphImage(store, fontId, code, at) {
     return { ...bitsToImage(g), resolution: g.resolution ?? soft.header.xResolution };
   }
   if (soft.header.format === 15 || soft.header.format === 16) {
-    const tt = trueTypeSoftFont(soft);
+    const tt = trueTypeSoftFont(soft, at);
     const gid = tt.codeToGid(code, at);
     if (!tt.ttf || gid === null) return null;
     const s = TT_EM / tt.ttf.unitsPerEm;

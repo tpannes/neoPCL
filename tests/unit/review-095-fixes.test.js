@@ -300,7 +300,7 @@ test('PCL 5 Color: Select Palette ignores unknown IDs; Palette Control deletes, 
     ['delete active', [esc('&p0i2C')], [0, 0, 0]],
     ['clear stack', [esc('*p0P'), black, esc('&p1C'), esc('*p1P')], [0, 0, 0]],
   ]) {
-    await inspect(job(cid(0, 1, 3, 8, 8, 8), ...ops, esc('*v1S'), RECT, '\f'), async (j) => {
+    await inspect(job(cid(0, 0, 3, 8, 8, 8), ...ops, esc('*v1S'), RECT, '\f'), async (j) => {
       const [m] = (await j.displayList(1)).marks;
       const px = (await j.renderPage(1, { dpi: 600, region: { x: m.x + 1, y: m.y + 1, width: 1, height: 1 } })).pixels;
       assert.deepEqual([...px].slice(0, 3), expected, label);

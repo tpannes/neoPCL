@@ -164,7 +164,7 @@ test('a general PJL variable qualified with LPARM is ignored and reported (PJL T
 // ------------------------------------------------------------------ color, fonts, patterns
 
 test('the long CID form reads three white and then three black references (Color TRM 2-17)', async () => {
-  const cid = String.fromCharCode(0, 1, 3, 8, 8, 8, 0, 255, 0, 255, 0, 255, 0, 0, 0, 0, 0, 0);
+  const cid = String.fromCharCode(0, 0, 3, 8, 8, 8, 0, 255, 0, 255, 0, 255, 0, 0, 0, 0, 0, 0);
   const j = await open(`${EE}${E}*v18W${cid}${E}*v255a0b0c1I${E}*v1S${R}\f`);
   const r = await j.renderPage(1, { scale: 1 });
   const i = (380 * r.width + 147) * 4;

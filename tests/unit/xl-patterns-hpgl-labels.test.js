@@ -95,13 +95,14 @@ test('HP-GL/2 DV: labels run right, down, left or up from the pen and line feeds
   const start = await label('');
   const [px, py] = start.pen;
   const right = await label('DV0;LBHHH\x03;');
-  const down = await label('DV1;LBHHH\x03;');
-  const left = await label('DV2;LBHHH\x03;');
+  // label origins at the start of the path, with which labels go on after each other (TRM 23-65)
+  const down = await label('DV1;LO3;LBHHH\x03;');
+  const left = await label('DV2;LO7;LBHHH\x03;');
   const up = await label('DV3;LBHHH\x03;');
   const w = (b) => b[2] - b[0];
   const h = (b) => b[3] - b[1];
   assert.ok(w(right.label) > 2 * h(right.label) && right.label[0] >= px && right.pen[0] > right.label[2]);
-  assert.ok(h(down.label) > 2 * w(down.label) && down.label[3] > py + h(down.label) / 2 && down.pen[1] > down.label[3]);
+  assert.ok(h(down.label) > 2 * w(down.label) && down.label[1] >= py - 5 && down.pen[1] > down.label[3]);
   assert.ok(w(left.label) > 2 * h(left.label) && left.label[2] <= px && left.pen[0] < left.label[0]);
   assert.ok(h(up.label) > 2 * w(up.label) && up.label[3] <= py + 5 && up.pen[1] < up.label[1]);
   // a line feed on a downward path starts the next column left of it, reversed right of it

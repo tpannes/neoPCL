@@ -7,7 +7,7 @@
  * text advances are added through the matrix in effect when they happen.
  */
 
-import { apply, applyVector, meanScale } from './state.js';
+import { apply, applyVector, invert, meanScale } from './state.js';
 import { bezierPoints, strokePolyline, dashPolyline } from '../hpgl/geometry.js';
 
 /**
@@ -152,7 +152,8 @@ function segments(gs, rx, ry, sweep) {
 }
 
 /**
- * Adds a closed rectangle (RectanglePath; XL20 §7.3). The cursor is left at the box's top left.
+ * Adds a closed rectangle (RectanglePath; XL20 §7.3), counter-clockwise on the page like every
+ * closed figure (XL20 §6.8). The cursor is left at the box's top left.
  * @param {object} gs Graphics state.
  * @param {number[]} box User box.
  * @returns {void}
@@ -160,7 +161,7 @@ function segments(gs, rx, ry, sweep) {
 export function rectangle(gs, box) {
   const [x0, y0, x1, y1] = norm(box);
   const pts = [];
-  for (const [x, y] of [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]) pts.push(...apply(gs.ctm, x, y));
+  for (const [x, y] of [[x0, y0], [x0, y1], [x1, y1], [x1, y0]]) pts.push(...apply(gs.ctm, x, y));
   gs.path.push({ pts, closed: true });
   gs.cur = apply(gs.ctm, x0, y0);
 }
@@ -203,7 +204,7 @@ export function ellipse(gs, box) {
 
 /**
  * Adds a rectangle with rounded corners (RoundRectanglePath): `dims` are the width and height of
- * the corner ellipse.
+ * the corner ellipse. Counter-clockwise on the page, from the top of the upper left corner.
  * @param {object} gs Graphics state.
  * @param {number[]} box User box.
  * @param {number[]} dims Corner ellipse size.
@@ -215,10 +216,10 @@ export function roundRectangle(gs, box, dims) {
   const ry = Math.min(Math.abs(dims[1]) / 2, (y1 - y0) / 2);
   const h = Math.PI / 2;
   const pts = [
-    ...arcPts(gs, x1 - rx, y0 + ry, rx, ry, -h, h),
-    ...arcPts(gs, x1 - rx, y1 - ry, rx, ry, 0, h),
-    ...arcPts(gs, x0 + rx, y1 - ry, rx, ry, h, h),
-    ...arcPts(gs, x0 + rx, y0 + ry, rx, ry, Math.PI, h),
+    ...arcPts(gs, x0 + rx, y0 + ry, rx, ry, -h, -h),
+    ...arcPts(gs, x0 + rx, y1 - ry, rx, ry, Math.PI, -h),
+    ...arcPts(gs, x1 - rx, y1 - ry, rx, ry, h, -h),
+    ...arcPts(gs, x1 - rx, y0 + ry, rx, ry, 0, -h),
   ];
   gs.path.push({ pts, closed: true });
   gs.cur = apply(gs.ctm, x0, y0);
@@ -263,7 +264,8 @@ export function arc(gs, box, start, end, kind, clockwise) {
   }
   if (kind === 'pie') pts.push(...apply(gs.ctm, cx, cy));
   gs.path.push({ pts, closed: true });
-  gs.cur = [pts[pts.length - 2], pts[pts.length - 1]];
+  // the cursor goes to the upper left corner of the box (XL20 pp. 158, 170)
+  gs.cur = apply(gs.ctm, x0, y0);
 }
 
 /**
@@ -302,30 +304,36 @@ export function strokePolygons(gs) {
   };
   // a zero width draws the thinnest line the device can (one dot)
   const w = user ? Math.max(1 / k, gs.penWidth) : Math.max(1, gs.penWidth * k);
-  // dash lengths keep the device size they had when the dash was set (XL20 p. 110)
-  const dashUnit = (gs.dashK ?? k) / (user ? k : 1);
+  // dash lengths are in the user units of the moment the dash was set (XL20 p. 110): the path is
+  // cut into dashes in that user space
+  const dashM = gs.dashCtm ?? m;
+  const dashInv = invert(dashM);
+  const mapped = (pts, by) => {
+    const q = new Array(pts.length);
+    for (let i = 0; i < pts.length; i += 2) [q[i], q[i + 1]] = apply(by, pts[i], pts[i + 1]);
+    return q;
+  };
   const la = { cap: CAPS[gs.cap] ?? 1, join: JOINS[gs.join] ?? 1, miter: gs.miter || 10 };
   const out = [];
   for (const sp of gs.path) {
     if (sp.pts.length < 2) continue;
     const spts = user ? toUser(sp.pts) : sp.pts;
-    if (gs.dash && gs.dash.length) {
+    if (gs.dash && gs.dash.length && dashInv) {
       // an odd number of lengths runs twice, drawn and gap swapping (XL20 p. 110)
       const lengths = gs.dash.length % 2 ? [...gs.dash, ...gs.dash] : gs.dash;
-      const pattern = lengths.map((d) => Math.abs(d) * dashUnit);
+      const pattern = lengths.map((d) => Math.abs(d));
       if (pattern.every((d) => d === 0)) continue;
-      const pts = sp.closed ? [...spts, spts[0], spts[1]] : spts;
-      for (const piece of dashPolyline(pts, pattern, { pos: gs.dashOffset * dashUnit })) out.push(...strokePolyline(piece, w, la, false));
+      const pts = mapped(sp.closed ? [...sp.pts, sp.pts[0], sp.pts[1]] : sp.pts, dashInv);
+      for (const piece of dashPolyline(pts, pattern, { pos: gs.dashOffset })) {
+        const dev = mapped(piece, dashM);
+        out.push(...strokePolyline(user ? toUser(dev) : dev, w, la, false));
+      }
     } else if (spts.length === 2) {
       // a lone point is drawn only for round and square caps
       if (gs.cap === 1 || gs.cap === 2) out.push(...strokePolyline(spts, w, la, false));
     } else out.push(...strokePolyline(spts, w, la, sp.closed));
   }
-  const polys = user ? out.map((p) => {
-    const q = new Array(p.length);
-    for (let i = 0; i < p.length; i += 2) [q[i], q[i + 1]] = apply(m, p[i], p[i + 1]);
-    return q;
-  }) : out;
+  const polys = user ? out.map((p) => mapped(p, m)) : out;
   return { polys, minW: user ? Math.max(1, w * k) : w };
 }
 

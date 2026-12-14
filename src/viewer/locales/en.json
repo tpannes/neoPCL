@@ -293,6 +293,7 @@
     "encoding.for": "Code page of {font}",
     "encoding.auto": "Automatic: {choice}",
     "encoding.symbolSetValue": "symbol set {symbolSet}",
+    "encoding.glyphs": "glyph IDs without a character mapping",
     "encoding.reason.symbolSet": "From the font's symbol set {symbolSet}",
     "encoding.reason.detected": "Detected from the job's text",
     "encoding.reason.default": "Default: no code page reads clearly better",

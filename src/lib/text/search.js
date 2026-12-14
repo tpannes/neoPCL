@@ -4,7 +4,7 @@
  * of its characters, so the viewer can highlight it and step from occurrence to occurrence.
  */
 
-import { tokenize, locateParts } from './normalize.js';
+import { tokenize, locateParts, isCjk } from './normalize.js';
 
 /**
  * @typedef {object} SearchHit
@@ -42,18 +42,25 @@ export function searchPage(page, pt, words) {
     });
   }
   ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
-  const hits = [];
+  // a longer CJK query is several bigrams: their overlapping occurrences are one hit
+  const cjk = words.map(isCjk);
+  const phrase = cjk.filter(Boolean).length > 1;
+  const found = [];
   let last = null;
   for (const [start, end, wi] of ranges) {
     if (last && start === last[0] && end === last[1]) continue;
+    if (last && start < last[1] && phrase && cjk[wi] && cjk[last[2]]) {
+      last[1] = Math.max(end, last[1]);
+      last[2] = wi;
+      continue;
+    }
     // an occurrence overlapping one of another query word is left out; overlapping occurrences of
-    // the same word (CJK bigrams) are each a hit
+    // the same word (a CJK bigram) are each a hit
     if (last && start < last[1] && wi !== last[2]) continue;
-    last = [start, Math.max(end, last && start < last[1] ? last[1] : end), wi];
-    const hit = toHit(page, pt.runs, start, end);
-    if (hit) hits.push(hit);
+    last = [start, end, wi];
+    found.push(last);
   }
-  return hits;
+  return found.map(([start, end]) => toHit(page, pt.runs, start, end)).filter(Boolean);
 }
 
 /**

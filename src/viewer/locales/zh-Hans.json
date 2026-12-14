@@ -293,6 +293,7 @@
     "encoding.for": "{font} 的代码页",
     "encoding.auto": "自动：{choice}",
     "encoding.symbolSetValue": "符号集 {symbolSet}",
+    "encoding.glyphs": "无字符映射的字形 ID",
     "encoding.reason.symbolSet": "来自字体的符号集 {symbolSet}",
     "encoding.reason.detected": "根据作业文本检测",
     "encoding.reason.default": "默认：没有哪个代码页读起来明显更好",

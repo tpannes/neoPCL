@@ -56,6 +56,15 @@ export class BitmapTextFont {
   }
 
   /**
+   * True if the space is a downloaded character: the HMI does not change its width (IG 7-14).
+   * @param {number} at Offset.
+   * @returns {boolean} Space character of its own.
+   */
+  ownSpace(at) {
+    return this.advanceU(0x20, at) !== null;
+  }
+
+  /**
    * Image of a character.
    * @param {number} code Code.
    * @param {number} at Offset.
@@ -191,6 +200,15 @@ export class ScalableTextFont {
     const g = this.gid(code, at);
     if (!g && code !== 0x20) return null;
     return this.ttf.advance(g) * this.scale * this.uPerDot;
+  }
+
+  /**
+   * True if the space is a downloaded character: the HMI does not change its width (IG 7-14).
+   * @param {number} at Offset.
+   * @returns {boolean} Space character of its own.
+   */
+  ownSpace(at) {
+    return !!this.codeToGid?.(0x20, at);
   }
 
   /**

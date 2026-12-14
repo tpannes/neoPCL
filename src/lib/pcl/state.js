@@ -228,7 +228,7 @@ export function applyFormat(s) {
   s.oriH = s.logH;
   s.printDirection = 0; // page size and orientation default the print direction (IG 7-4)
   s.topMargin = U / 2;
-  s.textLength = Math.floor((s.logH - U) / s.vmi);
+  s.textLength = Math.floor((s.logH - U) / (s.vmi || U / 6));
   s.leftMargin = 0;
   s.rightMargin = s.logW;
   // the picture frame, its anchor and the plot size default; P1/P2, the soft-clip window, the

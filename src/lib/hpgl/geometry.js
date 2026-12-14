@@ -190,7 +190,7 @@ export function strokePolyline(pts, w, la, closed) {
     const ly = p[p.length - 1];
     if (Math.abs(pts[i] - lx) > 1e-9 || Math.abs(pts[i + 1] - ly) > 1e-9) p.push(pts[i], pts[i + 1]);
   }
-  if (closed && p.length > 4 && p[0] === p[p.length - 2] && p[1] === p[p.length - 1]) p.length -= 2;
+  if (closed && p.length > 4 && Math.abs(p[0] - p[p.length - 2]) < 1e-6 && Math.abs(p[1] - p[p.length - 1]) < 1e-6) p.length -= 2;
   const hw = w / 2;
   const out = [];
   const n = p.length / 2;
@@ -201,6 +201,14 @@ export function strokePolyline(pts, w, la, closed) {
     return out.map(positive);
   }
   const segs = closed ? n : n - 1;
+  if (la.join === 6 && segs > 1) {
+    // without a join the ends of the lines overlap, in the shape of the line ends (TRM 22-18)
+    for (let s = 0; s < segs; s++) {
+      const j = ((s + 1) % n) * 2;
+      out.push(...strokePolyline([p[2 * s], p[2 * s + 1], p[j], p[j + 1]], w, la, false));
+    }
+    return out;
+  }
   for (let s = 0; s < segs; s++) {
     const i = s * 2;
     const j = ((s + 1) % n) * 2;

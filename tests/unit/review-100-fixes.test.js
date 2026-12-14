@@ -98,14 +98,15 @@ test('PCL 5: strict 2-byte commands keep their null byte across a page end (IG 5
 
 test('PCL 5: the bits per index set the palette size in direct encodings too (Color TRM 2-11)', async () => {
   for (const mode of [0, 1, 2, 3]) {
-    assert.deepEqual(await pixel(1, 1, cid(mode, 3), esc('*v2S'), RECT), [0, 255, 0], `encoding ${mode}`);
-    assert.deepEqual(await pixel(1, 1, cid(mode, 3), esc(`*v0a0b${mode === 2 ? 1 : 255}c2I`), esc('*v2S'), RECT), [0, 0, 255], `encoding ${mode}, programmed`);
+    const bits = mode === 1 ? 4 : 3; // 3 is no size for data indexed by pixel (IG 14-16)
+    assert.deepEqual(await pixel(1, 1, cid(mode, bits), esc('*v2S'), RECT), [0, 255, 0], `encoding ${mode}`);
+    assert.deepEqual(await pixel(1, 1, cid(mode, bits), esc(`*v0a0b${mode === 2 ? 1 : 255}c2I`), esc('*v2S'), RECT), [0, 0, 255], `encoding ${mode}, programmed`);
   }
 });
 
 test('PCL 5: the foreground color stays when the palette changes (Color TRM 3-18)', async () => {
   const red = esc('*r3U') + esc('*v1S');
-  for (const change of [cid(1, 3), esc('*r-3U'), esc('*r1U'), esc('&p0C'), esc('*p0P') + cid(1, 3) + esc('*p1P')]) {
+  for (const change of [cid(0, 3), esc('*r-3U'), esc('*r1U'), esc('&p0C'), esc('*p0P') + cid(0, 3) + esc('*p1P')]) {
     assert.deepEqual(await pixel(1, 1, red, change, RECT), [255, 0, 0]);
   }
   // a reset returns to black
@@ -190,7 +191,7 @@ test('PCL 5: commands locked out of raster mode do not split the image (IG 13-4)
     assert.deepEqual(ms.map((m) => [m.width, m.height, m.data.at(-1)]), [[8, 2, 255]], locked);
   }
   // the data of a locked command is not printed
-  const ms = await marks(esc('*t600R'), esc('*r0f8s2T'), esc('*r1A'), row, cid(1, 3), row, esc('*rC'));
+  const ms = await marks(esc('*t600R'), esc('*r0f8s2T'), esc('*r1A'), row, cid(0, 3), row, esc('*rC'));
   assert.equal(ms.length, 1);
 });
 

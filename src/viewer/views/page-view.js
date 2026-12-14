@@ -101,7 +101,7 @@ export class PageView {
    */
   setSheets(sheets) {
     this.sheets = sheets;
-    this.#layout();
+    this.#relayout();
   }
 
   /**
@@ -111,7 +111,17 @@ export class PageView {
    */
   setSheetMode(on) {
     this.sheetMode = on;
+    this.#relayout();
+  }
+
+  /**
+   * Lays the pages out again and keeps the current page in view.
+   * @returns {void}
+   */
+  #relayout() {
+    const keep = this.current;
     this.#layout();
+    if (keep > 1 || this.element.scrollTop > 0) this.goTo(keep, false);
   }
 
   /**

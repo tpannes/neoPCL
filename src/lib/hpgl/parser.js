@@ -285,7 +285,8 @@ export function decodePE(d) {
     let v = 0;
     let mul = 1;
     while (i < d.length) {
-      const c = d[i++];
+      // the eighth bit has no meaning in seven-bit mode (TRM 20-35)
+      const c = base32 ? d[i++] & 0x7f : d[i++];
       if (base32) {
         if (c >= 63 && c <= 94) {
           v += (c - 63) * mul;
@@ -305,7 +306,8 @@ export function decodePE(d) {
     return null;
   };
   while (i < d.length) {
-    const c = d[i];
+    // the eighth bit of the flags is ignored (TRM 20-35); with it they are no data values
+    const c = base32 || (d[i] & 0x7f) < 63 ? d[i] & 0x7f : d[i];
     if (c === 0x3a) { // ':' select pen
       i++;
       const pen = number();

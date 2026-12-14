@@ -252,6 +252,9 @@ const TABLE = [
   ['&rF', 'Flush All Pages', 'status', 'IG 19-11'],
   ['*sX', 'Echo', 'status', 'IG 19-12'],
   ['&nW', 'Alphanumeric ID', 'misc', 'IG A-2', { dataKind: 'alphaId' }],
+  // these two end in W but no data follows (IG 4-6)
+  ['&kW', 'Device Specific Control', 'misc', 'IG 4-6'],
+  ['&dW', 'Underline (device specific)', 'misc', 'IG 4-6'],
   ['&cW', 'Cluster Printing', 'misc', 'IG A-6', { dataKind: 'binary' }],
 
   // Obsolete codes (IG chapter 20): recognized and ignored

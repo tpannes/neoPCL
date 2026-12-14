@@ -102,6 +102,8 @@ export class XlInterpreter {
     this.callRow = -1;
     /** @type {string[]} Names of the streams being executed (recursion check). */
     this.streams = [];
+    /** Lowest depth of the graphics state stack since the outermost ExecStream began. */
+    this.lowest = 1;
     this.depth = 0;
     this.pending = null;
     this.image = null;
@@ -244,6 +246,7 @@ export class XlInterpreter {
         break;
       case 'PopGS':
         if (this.stack.length) this.gs = this.stack.pop();
+        this.lowest = Math.min(this.lowest, this.stack.length + 1);
         break;
       case 'SetDefaultGS': {
         // the default graphics state has no current path (XL30 "Default Graphics State", p. 5)
@@ -315,7 +318,7 @@ export class XlInterpreter {
         } else {
           gs.dash = Array.from(a.LineDashStyle);
           gs.dashOffset = num(a.DashOffset, 0);
-          gs.dashK = meanScale(gs.ctm);
+          gs.dashCtm = gs.ctm;
         }
         break;
       case 'SetFillMode':
@@ -472,6 +475,8 @@ export class XlInterpreter {
           // a PCL 5 font selection (XL30 §2.3) replaces the name
           pcl: a.PCLSelectFont ? Uint8Array.from(a.PCLSelectFont) : null,
         };
+        // PCL XL and PCL 5 share the font: PassThrough data prints in it too
+        if (gs.font.pcl) this.#pass().select(gs.font.pcl, at, this.row);
         break;
       case 'SetCharAngle':
         gs.charAngle = num(a.CharAngle, 0);
@@ -518,7 +523,7 @@ export class XlInterpreter {
     if (a[nullName] !== undefined) return { kind: 'null', color: [255, 255, 255] };
     if (a.PatternSelectID !== undefined) {
       const id = num(a.PatternSelectID, 0);
-      const pat = patternVersion(this.store, id, e.offset)?.value ?? null;
+      const pat = patternVersion(this.store, id, e.offset, this.depth ? this.lowest : Infinity)?.value ?? null;
       if (!pat) {
         this.report('xlAttribute', `RasterPatternUndefined: pattern ${id} is not defined`, e.offset);
         return { kind: 'color', color: [0, 0, 0] };
@@ -597,7 +602,11 @@ export class XlInterpreter {
   #paintOf(color, texture = null, rop = null) {
     const gs = this.gs;
     // a stroke draws the white texels of its pattern too (XL20 pp. 124-125)
-    const p = { color: color.slice(), density: 1, image: null, rop: rop ?? gs.rop, st: gs.sourceTx === 1, pt: rop === null && gs.patternTx === 1 };
+    const pt = rop === null && gs.patternTx === 1;
+    // solid white is a texture of white pixels only, which transparent paint leaves out
+    // (XL20 pp. 126-128)
+    const white = !texture && pt && color.every((c) => c === 255);
+    const p = { color: color.slice(), density: white ? 0 : 1, image: null, rop: rop ?? gs.rop, st: gs.sourceTx === 1, pt };
     if (texture) Object.assign(p, { texels: texture, ref: texture.ref, axes: texture.axes, dots: texture.dots });
     return p;
   }
@@ -1280,14 +1289,15 @@ export class XlInterpreter {
   #passThrough(data, offset) {
     if (!data.length) return;
     const pt = this.#pass();
+    const cur = this.gs.cur ?? (this.gs.noCursor ? null : undefined);
     // whole-job passthrough before the page's first mark (XL30 §2.2.1.2.1): its marks are
     // taken by endWholeJob(); later data is a snippet drawn in place
     pt.wholeJob = !this.marked && !!this.page.passPages;
     if (pt.wholeJob) {
-      pt.run(data, offset, this.row, this.gs.cur ?? null);
+      pt.run(data, offset, this.row, cur);
       return;
     }
-    for (const m of pt.run(data, offset, this.row, this.gs.cur ?? null)) {
+    for (const m of pt.run(data, offset, this.row, cur)) {
       if (this.depth) m.callRow = this.callRow;
       this.marks.push(m);
     }
@@ -1317,7 +1327,10 @@ export class XlInterpreter {
     }
     const events = streamEvents(s);
     const keep = [this.callRow, this.row];
-    if (!this.depth) this.callRow = this.row;
+    if (!this.depth) {
+      this.callRow = this.row;
+      this.lowest = this.stack.length + 1;
+    }
     this.depth++;
     this.streams.push(name);
     this.flush();

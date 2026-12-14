@@ -293,6 +293,7 @@
     "encoding.for": "Code page di {font}",
     "encoding.auto": "Automatica: {choice}",
     "encoding.symbolSetValue": "set di simboli {symbolSet}",
+    "encoding.glyphs": "ID dei glifi senza mappa dei caratteri",
     "encoding.reason.symbolSet": "Dal set di simboli {symbolSet} del font",
     "encoding.reason.detected": "Rilevata dal testo del lavoro",
     "encoding.reason.default": "Predefinita: nessuna code page si legge chiaramente meglio",

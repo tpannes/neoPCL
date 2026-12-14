@@ -104,13 +104,12 @@ export function defaultValues(gl) {
   gl.ftOptions = {}; // options given before, by fill type
   gl.svOptions = {}; // and by screen type
   gl.rf = {};
-  gl.mc = null;
   gl.sm = null;
   gl.label = {
     sd: defaultFontDef(), ad: defaultFontDef(), alt: false, fi: null, fn: null,
     size: null, // {rel: boolean, w, h}: SI in cm or SR in percent
     slant: 0, dir: { rel: false, run: 1, rise: 0 }, dv: 0, dvLine: 0, sb: 0, lo: 1, es: [0, 0], term: 3, termMode: 1,
-    td: 0, cf: 0,
+    td: 0, cf: { mode: 0, pen: 0 }, // fill mode and edge pen (null: the current pen)
     crPoint: null, // carriage return point (plotter units)
   };
 }

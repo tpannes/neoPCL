@@ -100,17 +100,19 @@ test('the inspector shows the CRD data block for signed and cut-off lengths (IG 
   }
 });
 
+/** Adaptive rows: one black row, and the seed row repeated once. */
+const BLACK_ROW = [0, 0, 1, 0xff];
+const REPEAT_ROW = [5, 0, 1];
+
 /**
- * Adaptive raster job: a black row, an optional block, a repeated seed row, then a rectangle
- * at the cursor.
- * @param {number[]|null} mid Middle block, or null for none.
+ * Adaptive raster job: an image of some blocks, then a rectangle at the cursor.
+ * @param {number[][]} blocks Data of the blocks.
  * @returns {Promise<{rows: number[], y: number}>} Row bytes of the image and the rectangle's Y.
  */
-async function adaptive(mid) {
+async function adaptive(...blocks) {
   const b = bytes(
     esc('E'), cmd('*t', 300, 'R'), cmd('*p', 300, 'x', 300, 'Y'), cmd('*r', 8, 'S'), cmd('*b', 5, 'M'), cmd('*r', 1, 'A'),
-    withData('*b', 'W', Uint8Array.of(0, 0, 1, 0xff)), mid ? withData('*b', 'W', Uint8Array.from(mid)) : '',
-    withData('*b', 'W', Uint8Array.of(5, 0, 1)), esc('*rC'), cmd('*c', 30, 'a', 30, 'b', 0, 'P'), '\f', esc('E'),
+    ...blocks.map((b) => withData('*b', 'W', Uint8Array.from(b))), esc('*rC'), cmd('*c', 30, 'a', 30, 'b', 0, 'P'), '\f', esc('E'),
   );
   const j = await openJob(fromBytes(b, 'm5.pcl'));
   const marks = (await j.displayList(1)).marks;
@@ -121,20 +123,24 @@ async function adaptive(mid) {
 }
 
 test('an adaptive block shorter than three bytes still moves the cursor by one row (IG 13-18)', async () => {
-  const control = await adaptive(null);
+  const control = await adaptive(BLACK_ROW, BLACK_ROW);
   for (const mid of [[], [0, 0]]) {
-    const r = await adaptive(mid);
+    const r = await adaptive(BLACK_ROW, mid, BLACK_ROW);
     assert.equal(r.y, control.y + 2, `block of ${mid.length} bytes: one 300 dpi row = 2 dots`);
     assert.deepEqual(r.rows, [0xff, 0, 0xff]);
   }
 });
 
 test('a repeat count of 0 and an unknown row command zero the seed row (IG 13-18)', async () => {
-  const control = await adaptive(null);
+  const control = await adaptive([...BLACK_ROW, ...REPEAT_ROW]);
   assert.deepEqual(control.rows, [0xff, 0xff]);
-  for (const mid of [[5, 0, 0], [4, 0, 0], [6, 0, 0]]) {
-    const r = await adaptive(mid);
-    assert.deepEqual(r.rows, [0xff, 0], `middle block ${mid}`);
+  for (const mid of [[5, 0, 0], [4, 0, 0]]) {
+    const r = await adaptive([...BLACK_ROW, ...mid, ...REPEAT_ROW]);
+    assert.deepEqual(r.rows, [0xff, 0], `row ${mid}`);
     assert.equal(r.y, control.y, 'the cursor does not move');
   }
+  // the rest of the block is skipped
+  const r = await adaptive([...BLACK_ROW, 6, 0, 0, ...REPEAT_ROW], REPEAT_ROW);
+  assert.deepEqual(r.rows, [0xff, 0]);
+  assert.equal(r.y, control.y);
 });
