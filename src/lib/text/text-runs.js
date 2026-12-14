@@ -5,14 +5,16 @@
  * from the layout: a gap on the same baseline becomes a space, a change of baseline a line break.
  */
 
+import { codePoint } from '../fonts/symbol-sets.js';
 import { decodeTable } from './encoding.js';
 
 /**
  * @typedef {object} TextRun
  * @property {string} font Font name.
- * @property {string} text Decoded text: one UTF-16 code unit per character.
- * @property {number[]} codes Character codes.
- * @property {number[][]} boxes Bounding box of every character in device dots: [x0, y0, x1, y1].
+ * @property {string} text Decoded text.
+ * @property {number[]} codes Character code for every UTF-16 code unit of the text.
+ * @property {number[][]} boxes Bounding box in device dots, [x0, y0, x1, y1], of the character of
+ *   every UTF-16 code unit of the text (a character beyond U+FFFF has two).
  * @property {number} start Offset of the run in the page text.
  */
 
@@ -46,11 +48,13 @@ export function buildPageText(chars, fonts, choiceOf) {
       run = { font: fonts[c.f].name, text: '', codes: [], boxes: [], start: text.length };
       runs.push(run);
     }
-    const u = tables[c.f]?.[c.code] ?? 0xffff;
-    const ch = u === 0xffff || u < 0x20 ? '�' : String.fromCharCode(u);
+    const u = tables[c.f] ? codePoint(tables[c.f], c.code) : 0xffff;
+    const ch = u === 0xffff || u < 0x20 ? '�' : String.fromCodePoint(u);
     run.text += ch;
-    run.codes.push(c.code);
-    run.boxes.push(c.box);
+    for (let i = 0; i < ch.length; i++) {
+      run.codes.push(c.code);
+      run.boxes.push(c.box);
+    }
     text += ch;
     prev = c;
   }

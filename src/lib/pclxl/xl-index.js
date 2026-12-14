@@ -451,16 +451,32 @@ export function patternKey(id, persistence) {
  * @param {object} store Resource store.
  * @param {number} id Pattern ID.
  * @param {number} at Byte offset.
- * @param {number} [depth] Lowest depth of the graphics state stack inside the stream being run:
- *   temporary patterns defined deeper ended there, although the whole stream has one offset.
  * @returns {{value: object}|null} The store version, or null if none exists.
  */
-export function patternVersion(store, id, at, depth = Infinity) {
+export function patternVersion(store, id, at) {
   for (const life of [0, 1, 2]) {
     const v = store.version('xlpattern', patternKey(id, life), at);
-    if (v && !(life === 0 && v.value.depth > depth)) return v;
+    if (v) return v;
   }
   return null;
+}
+
+/** Data blocks of a stream that belong to the resources it defines. */
+const RESOURCE_DATA = new Set([OP.get('ReadFontHeader'), OP.get('ReadChar'), OP.get('ReadRastPattern')]);
+
+/** Deepest nesting of ExecStream. */
+export const MAX_STREAM_DEPTH = 32;
+
+/**
+ * Offset that stands for an operator of a running stream in the resource store. The whole stream
+ * runs at the offset of ExecStream; a fraction keeps its operators in order, so that what they
+ * define and remove holds from there on, in the index and when the page is drawn.
+ * @param {number} at Offset of the page's ExecStream.
+ * @param {number} n Operators and data blocks run so far, those of nested streams included.
+ * @returns {number} Offset below at + 1.
+ */
+export function streamOffset(at, n) {
+  return at + Math.min(n, 0xfffff) / 0x100000;
 }
 
 /** Resource kinds owned by a PCL XL session. */
@@ -569,6 +585,9 @@ export class XlIndexer {
     /** The image begun last is ignored (no current cursor). */
     this.imageIgnored = false;
     this.lastOpRow = -1;
+    /** Offset of the page's ExecStream and number of operators run since (streamOffset()). */
+    this.streamBase = 0;
+    this.streamSeq = 0;
     /** Data length announced by the last operator (FontHeaderLength, CharDataSize, StreamDataLength). */
     this.declared = null;
     /** @type {Map<string, object>} Printer-resident fonts selected by name (research X10). */
@@ -584,7 +603,7 @@ export class XlIndexer {
    * @returns {void}
    */
   #report(code, message, offset, extra = {}) {
-    this.o.diagnostics.add(code, message, { offset, page: this.page?.number, ...extra });
+    this.o.diagnostics.add(code, message, { offset: Math.floor(offset), page: this.page?.number, ...extra });
   }
 
   /**
@@ -718,7 +737,7 @@ export class XlIndexer {
     let effect;
     if (op.name === 'ExecStream') {
       this.streamPass = [];
-      effect = { noCursor: false, strayScan: false, marks: this.#runStream(str(a.StreamName), at) };
+      effect = { noCursor: false, strayScan: false, marks: this.#runStream(str(a.StreamName), at, row) };
     }
     else effect = this.#effect(op.name, a);
     const { noCursor, strayScan } = effect;
@@ -790,12 +809,55 @@ export class XlIndexer {
           this.page.passthrough = true;
           this.#passSelect(Uint8Array.from(a.PCLSelectFont), at);
         }
-        if (a.FontName && !a.PCLSelectFont) {
-          const name = str(a.FontName);
-          if (this.page) this.page.fontNames.add(name);
-          if (!store.get('xlfont', name, at)) this.#resident(name, at, row);
+        if (a.FontName && !a.PCLSelectFont) this.#useFont(str(a.FontName), at, row);
+        break;
+      case 'BeginStream':
+        this.streamDef = { name: str(a.StreamName), parts: [], at, row, reading: false, size: 0, blocks: [], rows: new Map(), scanner: null, rest: null, skip: 0 };
+        this.streamDefs.set(row, this.streamDef.name);
+        break;
+      case 'ReadStream':
+        if (this.streamDef) this.streamDef.reading = true;
+        break;
+      case 'EndStream':
+        if (this.streamDef) {
+          const sd = this.streamDef;
+          if (sd.rest?.length) this.#streamRows(new Uint8Array(0), at, this.#pageNumber(), true);
+          store.define('xlstream', sd.name, {
+            name: sd.name, data: concat(sd.parts), row: sd.row, littleEndian: this.stream?.littleEndian ?? true, rows: sd.rows,
+          }, at);
+          for (const x of this.stream?.inner ?? []) if (x.def === sd.row) x.end = at;
+          this.streamDef = null;
         }
         break;
+      case 'PassThrough':
+        if (this.page) this.page.passthrough = true;
+        break;
+      case 'PopGS':
+        if (this.gs.length === 1) this.#report('xlSequence', 'PopGS: the graphics state stack is empty (XL20 p. 79); the operator is ignored', at, { severity: 'warning', key: `popgs${at}`, commandRow: row });
+        this.#stateOp(op.name, a, at);
+        break;
+      default:
+        this.#resourceOp(op.name, a, e.attrs, at, row);
+        this.#stateOp(op.name, a, at);
+        break;
+    }
+    if (op.name !== 'ReadStream' && this.streamDef && op.name !== 'BeginStream') this.streamDef.reading = false;
+  }
+
+  /**
+   * Operators that define or remove fonts, characters and raster patterns or remove streams, of
+   * the page itself or of a stream it runs (all are allowed in a stream, XL20 §5.11); other
+   * operators change nothing here.
+   * @param {string} name Operator name.
+   * @param {Record<string, *>} a Attributes by name.
+   * @param {object[]} attrs Attributes as scanned.
+   * @param {number} at Offset of the operator (see streamOffset() inside a stream).
+   * @param {number} row Its command row.
+   * @returns {void}
+   */
+  #resourceOp(name, a, attrs, at, row) {
+    const store = this.o.store;
+    switch (name) {
       case 'BeginFontHeader':
         this.font = { name: str(a.FontName), format: num(a.FontFormat, 0), parts: [], at, row };
         break;
@@ -824,60 +886,16 @@ export class XlIndexer {
         for (const key of store.kinds.xlchar.keys()) if (key.startsWith(`${name}\u0000`)) store.remove('xlchar', key, at);
         break;
       }
-      case 'BeginStream':
-        this.streamDef = { name: str(a.StreamName), parts: [], at, row, reading: false, size: 0, blocks: [], rows: new Map(), fonts: new Set(), calls: new Set(), scanner: null, rest: null, skip: 0 };
-        this.streamDefs.set(row, this.streamDef.name);
-        break;
-      case 'ExecStream': {
-        // fonts selected inside the stream are used on this page
-        // the page runs this stream and the streams it calls (for tracing their rows)
-        const seen = new Set();
-        const visit = (name) => {
-          if (seen.has(name)) return;
-          seen.add(name);
-          const def = store.get('xlstream', name, at);
-          if (!def) return;
-          if (this.page) this.page.streams.add(name);
-          for (const f of def.fonts ?? []) {
-            if (this.page) this.page.fontNames.add(f);
-            if (!store.get('xlfont', f, at)) this.#resident(f, at, row);
-          }
-          for (const inner of def.calls ?? []) visit(inner);
-        };
-        visit(str(a.StreamName));
-        break;
-      }
-      case 'ReadStream':
-        if (this.streamDef) this.streamDef.reading = true;
-        break;
-      case 'EndStream':
-        if (this.streamDef) {
-          const sd = this.streamDef;
-          if (sd.rest?.length) this.#streamRows(new Uint8Array(0), at, this.#pageNumber(), true);
-          store.define('xlstream', sd.name, {
-            name: sd.name, data: concat(sd.parts), row: sd.row, littleEndian: this.stream?.littleEndian ?? true, rows: sd.rows, fonts: [...sd.fonts], calls: [...sd.calls],
-          }, at);
-          for (const x of this.stream?.inner ?? []) if (x.def === sd.row) x.end = at;
-          this.streamDef = null;
-        }
-        break;
-      case 'PassThrough':
-        if (this.page) this.page.passthrough = true;
-        break;
       case 'RemoveStream': {
         const name = str(a.StreamName);
         if (!store.remove('xlstream', name, at)) this.#report('xlAttribute', `UndefinedStreamNotRemoved: ${XL_ERRORS.UndefinedStreamNotRemoved.toLowerCase()}: ${name}`, at, { severity: 'warning', commandRow: row });
         break;
       }
-      case 'PopGS':
-        if (this.gs.length === 1) this.#report('xlSequence', 'PopGS: the graphics state stack is empty (XL20 p. 79); the operator is ignored', at, { severity: 'warning', key: `popgs${at}`, commandRow: row });
-        this.#stateOp(op.name, a, at);
-        break;
       case 'BeginRastPattern':
-        this.pattern = { id: num(a.PatternDefineID, 0), persistence: num(a.PatternPersistence, 0), begin: e.attrs, color: { ...this.gs.at(-1) }, blocks: [], row, at, depth: this.gs.length };
+        this.pattern = { id: num(a.PatternDefineID, 0), persistence: num(a.PatternPersistence, 0), begin: attrs, color: { ...this.gs.at(-1) }, blocks: [], row, at };
         break;
       case 'ReadRastPattern':
-        if (this.pattern) this.pattern.blocks.push({ attrs: e.attrs, data: null, at });
+        if (this.pattern) this.pattern.blocks.push({ attrs, data: null, at });
         break;
       case 'EndRastPattern':
         if (this.pattern) {
@@ -892,36 +910,43 @@ export class XlIndexer {
         }
         break;
       default:
-        this.#stateOp(op.name, a, at);
         break;
     }
-    if (op.name !== 'ReadStream' && this.streamDef && op.name !== 'BeginStream') this.streamDef.reading = false;
   }
 
   /**
    * Runs a stored stream's operators on the index graphics state (ExecStream, XL20 §5.11): what
    * it changes (pen, brush, ROP, cursor, path, clip, scan block, the graphics state stack) holds
    * after it, and it marks the page when one of its operators marks it under the state in
-   * effect then. Problems inside the stream are not reported again here.
+   * effect then. What it defines and removes is there from its operator on, for the page too.
    * @param {string} name Stream name.
    * @param {number} at Offset of ExecStream.
+   * @param {number} row Command row of the page's ExecStream.
    * @param {string[]} [active] Names of the streams being run: one that calls itself is not run
    *   again, as when the page is drawn.
    * @returns {boolean} The stream marks the page.
    */
-  #runStream(name, at, active = []) {
+  #runStream(name, at, row, active = []) {
     const def = this.o.store.get('xlstream', name, at);
-    if (!def || active.includes(name) || active.length >= 32) return false;
+    if (!def || active.includes(name) || active.length >= MAX_STREAM_DEPTH) return false;
+    if (!active.length) {
+      this.streamBase = at;
+      this.streamSeq = 0;
+    }
+    // the page runs this stream and the streams it calls (for tracing their rows)
+    this.page?.streams.add(name);
     let marks = false;
     for (const ev of streamEvents(def)) {
-      if (ev.kind === 'xldata' && ev.tag === OP.get('PassThrough') && ev.data) this.streamPass.push({ data: ev.data, noCursor: this.gs.at(-1).noCursor });
+      const here = streamOffset(this.streamBase, ++this.streamSeq);
+      if (ev.kind === 'xldata' && RESOURCE_DATA.has(ev.tag)) this.#data({ ...ev, offset: here, dataOffset: undefined });
+      if (ev.kind === 'xldata' && ev.tag === OP.get('PassThrough') && ev.data) this.streamPass.push({ data: ev.data, noCursor: this.#cursorless() });
       if (ev.kind !== 'xlop') continue;
       const opName = OPERATORS.get(ev.tag)?.name;
       if (!opName) continue;
       const a = byName(ev.attrs, ev.tag);
       if (opName === 'ExecStream') {
         this.streamPass.push(null);
-        if (this.#runStream(str(a.StreamName), at, [...active, name])) marks = true;
+        if (this.#runStream(str(a.StreamName), here, row, [...active, name])) marks = true;
         continue;
       }
       // PCL 5 data and text in a PCL 5 font need the passthrough's fonts; any operator but
@@ -933,7 +958,9 @@ export class XlIndexer {
       else if (opName !== 'PassThrough') this.streamPass.push(null);
       const effect = this.#effect(opName, a);
       if (effect.marks) marks = true;
-      this.#stateOp(opName, a, at);
+      if (opName === 'SetFont' && a.FontName && !a.PCLSelectFont) this.#useFont(str(a.FontName), here, row);
+      this.#resourceOp(opName, a, ev.attrs, here, def.rows?.get(ev.offset) ?? row);
+      this.#stateOp(opName, a, here);
     }
     return marks;
   }
@@ -1000,7 +1027,7 @@ export class XlIndexer {
         // temporary patterns end with the graphics state that defined them
         const depth = this.gs.length;
         if (depth === 1) break;
-        for (const t of this.tempPatterns.filter((x) => x.depth >= depth)) this.o.store.remove('xlpattern', t.key, at + 1);
+        for (const t of this.tempPatterns.filter((x) => x.depth >= depth)) this.o.store.remove('xlpattern', t.key, at);
         this.tempPatterns = this.tempPatterns.filter((x) => x.depth < depth);
         this.gs.pop();
         break;
@@ -1070,16 +1097,7 @@ export class XlIndexer {
           row = c.append(KIND.xlheader, at, length, XL_ID_BASE, ev.binding ? ev.protocolClass * 10 + ev.revision : NaN, pg, flags);
         } else if (ev.kind === 'xldata') row = c.append(KIND.xldata, at, length, XL_ID_BASE + ev.tag, ev.dataLength, pg, flags);
         else if (ev.kind === 'xlunknown') row = c.append(KIND.unknown, at, length, 0xffff, ev.reason === 'space' ? NaN : (ev.tag ?? NaN), pg, ev.reason === 'space' ? flags : flags | FLAG.malformed);
-        else {
-          row = c.append(KIND.xlop, at, length, XL_ID_BASE + ev.tag, ev.tag, pg, flags);
-          if (ev.tag === OP.get('SetFont')) {
-            const a = byName(ev.attrs, ev.tag);
-            if (a.FontName) sd.fonts.add(str(a.FontName));
-          } else if (ev.tag === OP.get('ExecStream')) {
-            const a = byName(ev.attrs, ev.tag);
-            if (a.StreamName) sd.calls.add(str(a.StreamName));
-          }
-        }
+        else row = c.append(KIND.xlop, at, length, XL_ID_BASE + ev.tag, ev.tag, pg, flags);
         sd.rows.set(ev.offset, row);
       }, { header, littleEndian: this.stream?.littleEndian ?? true, keepData: true });
     }
@@ -1105,6 +1123,18 @@ export class XlIndexer {
       const to = fileOffset + data.length;
       if (to > from) sd.restRow = c.append(KIND.unknown, from, to - from, 0xffff, NaN, pg, FLAG.inStream | FLAG.combined);
     }
+  }
+
+  /**
+   * Notes a font selected by name for the page; one that is not downloaded is a printer font.
+   * @param {string} name Font name.
+   * @param {number} at Offset of SetFont.
+   * @param {number} row Command row.
+   * @returns {void}
+   */
+  #useFont(name, at, row) {
+    if (this.page) this.page.fontNames.add(name);
+    if (!this.o.store.get('xlfont', name, at)) this.#resident(name, at, row);
   }
 
   /**
@@ -1198,13 +1228,23 @@ export class XlIndexer {
   }
 
   /**
+   * True if the page has no current cursor: none was set yet, or NewPath removed it. PCL 5 data
+   * starts at the top of the text area then (XL30 §2.2.2).
+   * @returns {boolean} No cursor.
+   */
+  #cursorless() {
+    const g = this.gs.at(-1);
+    return g.noCursor || g.cur === null;
+  }
+
+  /**
    * Runs PCL 5 passthrough data in the index.
    * @param {Uint8Array} data PCL 5 bytes.
    * @param {number} at Job offset of the bytes (of ExecStream for data inside a stream).
-   * @param {boolean} [noCursor] The PCL XL page has no current cursor (after NewPath).
+   * @param {boolean} [noCursor] The PCL XL page has no current cursor.
    * @returns {void}
    */
-  #passData(data, at, noCursor = this.gs.at(-1).noCursor) {
+  #passData(data, at, noCursor = this.#cursorless()) {
     // one PCL 5 interpreter per session keeps its settings from page to page (XL30 §2.2.2).
     // Whole-job passthrough (XL30 §2.2.1.2.1): before any mark on the page, PCL 5 may eject
     // pages and change the page settings; the index finds where. Later data is a snippet.

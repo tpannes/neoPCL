@@ -115,7 +115,7 @@ export class FontsDialog {
       actions.append(el('button', { className: 'btn', i18n: 'fonts.useInstalled', attrs: { type: 'button' }, on: { click: () => this.#pickInstalled(target, actions) } }));
     }
     if (user) {
-      actions.append(el('button', { className: 'btn', i18n: 'fonts.remove', attrs: { type: 'button' }, on: { click: () => this.#remove(target) } }));
+      actions.append(el('button', { className: 'btn', i18n: 'fonts.remove', attrs: { type: 'button' }, on: { click: () => this.#remove(r.substitute.target) } }));
     }
     return el('tr', {}, requested, el('td', { text: pageList(r.pages) }), drawn, actions);
   }

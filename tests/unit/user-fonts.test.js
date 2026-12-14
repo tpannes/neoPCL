@@ -18,7 +18,7 @@ test('setUserFonts replaces the substitute and names the pages to redraw', async
   assert.deepEqual(res.pagesInvalidated, [1]);
   assert.deepEqual(res.errors, []);
   const after = j.fonts().requested.find((r) => r.typeface === 4101);
-  assert.deepEqual(after.substitute, { source: 'user', name: 'Liberation Sans Bold', fileName: 'MyTimes.ttf' });
+  assert.deepEqual(after.substitute, { source: 'user', name: 'Liberation Sans Bold', fileName: 'MyTimes.ttf', target: { typeface: 4101, bold: false, italic: false } });
   assert.equal((await j.displayList(1)).marks.length, marks1);
   // removing it again redraws the same page
   assert.deepEqual(j.setUserFonts([]).pagesInvalidated, [1]);

@@ -343,8 +343,8 @@ test('a curve right after PM1 starts at the pen (TRM 20-20)', async () => {
     const ms = await glMarks(`IN;SP1;PW0;PA1000,1000;PM0;PD1100,1000,1100,1100;PM1;${sub}PM2;EP;`);
     return plotterSize(ms.at(-1));
   };
-  // two chords of a half circle from (1100, 1100) to (3100, 1100)
-  const [w] = await size('PD;AA2100,1100,-180,90;');
+  // two chords of a half circle from (1000, 1000), where PM1 closed the subpolygon, to (3000, 1000)
+  const [w] = await size('PD;AA2000,1000,-180,90;');
   assert.ok(Math.abs(w - 2000) <= 4, `${w}`);
 });
 

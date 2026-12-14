@@ -84,6 +84,20 @@ function fontFacts(id, version, pages) {
 }
 
 /**
+ * What the header of a font downloaded to PCL XL says.
+ * @param {string} id Font name.
+ * @param {object} version Resource version.
+ * @returns {object} Name, format, kind, symbol set and resolution.
+ */
+function xlFontFacts(id, version) {
+  const h = parseFontHeader(version.value.header);
+  return {
+    name: String(id).trim(), format: 'xl0', formatName: h.bitmap ? 'PCL XL bitmap' : 'PCL XL TrueType', bitmap: h.bitmap, scalable: !h.bitmap,
+    symbolSet: symbolSetName(h.symbolSet), resolution: h.bitmap ? h.resolution : null,
+  };
+}
+
+/**
  * The fonts a PCL XL job downloads (XL20 §5.7, §5.8), in the shape of fontFacts(): keyed by
  * name, format 'xl0', with the number of characters downloaded for each.
  * @param {object} ix Job index.
@@ -100,13 +114,10 @@ export function xlSoftFonts(ix) {
     chars.set(name, c);
   }
   return ix.store.list('xlfont').map(({ id, version }) => {
-    const h = parseFontHeader(version.value.header);
     const c = chars.get(id) ?? { n: 0, bytes: 0 };
     return {
-      id, name: String(id).trim(), format: 'xl0', formatName: h.bitmap ? 'PCL XL bitmap' : 'PCL XL TrueType',
-      bitmap: h.bitmap, scalable: !h.bitmap, height: null, pitch: null, spacing: null,
-      symbolSet: symbolSetName(h.symbolSet), typeface: null, typefaceName: String(id).trim(),
-      resolution: h.bitmap ? h.resolution : null, characters: c.n, bytes: version.value.header.length + c.bytes,
+      id, ...xlFontFacts(id, version), height: null, pitch: null, spacing: null, typeface: null, typefaceName: String(id).trim(),
+      characters: c.n, bytes: version.value.header.length + c.bytes,
       definedAt: version.definedAt, permanent: version.permanent, pages: pages.get(id) ?? [],
     };
   });
@@ -225,6 +236,7 @@ function xlPageFacts(job, p) {
   const src = x.mediaSource ?? 0;
   const pclSource = p.pclPaperSource ?? null;
   const pjl = pjlSettingsAt(ix.pjl, p.end - 1);
+  const downloads = ix.store.list('xlfont');
   return {
     number: n,
     language: 'pclxl',
@@ -250,7 +262,11 @@ function xlPageFacts(job, p) {
         : typeof x.mediaDestination === 'number' ? enumValueName('MediaDestination', x.mediaDestination) ?? `MediaDestination ${x.mediaDestination}` : x.mediaDestination,
       duplexBinding: x.duplexMode === null ? null : enumValueName('DuplexPageMode', x.duplexMode),
     },
-    fonts: p.fonts.map((name) => ({ id: name.trim(), name: name.trim() })),
+    fonts: p.fonts.map((name) => {
+      // the font as the page has it last
+      const v = downloads.filter((x) => x.id === name && x.version.definedAt < p.end && x.version.removedAt > p.start).pop()?.version;
+      return { id: name.trim(), name: name.trim(), ...(v ? xlFontFacts(name, v) : null) };
+    }),
     printerFonts: [],
     macros: [],
     start: p.start,

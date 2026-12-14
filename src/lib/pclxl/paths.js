@@ -290,7 +290,8 @@ export function strokePolygons(gs) {
   // or shears makes it an ellipse, so the path is stroked in user space and mapped back
   const conformal = Math.abs(m[0] - m[3]) < 1e-9 * k && Math.abs(m[1] + m[2]) < 1e-9 * k
     || Math.abs(m[0] + m[3]) < 1e-9 * k && Math.abs(m[1] - m[2]) < 1e-9 * k;
-  const user = !conformal && k > 0;
+  // (a zero width is one device dot in every direction)
+  const user = !conformal && k > 0 && gs.penWidth > 0;
   const det = m[0] * m[3] - m[1] * m[2];
   const toUser = (pts) => {
     const q = new Array(pts.length);

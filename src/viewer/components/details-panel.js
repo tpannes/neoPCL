@@ -48,10 +48,20 @@ export class DetailsPanel {
    * @returns {void}
    */
   setJob(jobId, summary) {
+    // the same job again (its index is complete): the page shown stays
+    this.page = jobId === this.jobId ? Math.max(1, Math.min(this.page, summary.pageCount || 1)) : 1;
     this.jobId = jobId;
     this.summary = summary;
-    this.page = 1;
     this.#draw();
+  }
+
+  /**
+   * Counts the pages found so far while the job is indexed.
+   * @param {number} count Number of pages.
+   * @returns {void}
+   */
+  setPageCount(count) {
+    this.summary.pageCount = count;
   }
 
   /**
@@ -192,7 +202,7 @@ export class DetailsPanel {
     const dl = el('dl', { className: 'encodings' });
     for (const c of enc) {
       const auto = c.automatic ?? c;
-      const autoText = auto.reason === 'glyphs' ? t('encoding.glyphs') : auto.codePage ? labels.get(auto.codePage) ?? auto.codePage : t('encoding.symbolSetValue', { symbolSet: auto.symbolSet });
+      const autoText = auto.reason === 'glyphs' || auto.reason === 'cmap' ? t(`encoding.${auto.reason}`) : auto.codePage ? labels.get(auto.codePage) ?? auto.codePage : t('encoding.symbolSetValue', { symbolSet: auto.symbolSet });
       const select = el('select', { className: 'select', attrs: { 'aria-label': t('encoding.for', { font: c.font }) }, on: { change: () => this.#setEncoding(c.font, select.value) } },
         el('option', { attrs: { value: '' }, text: t('encoding.auto', { choice: autoText }) }),
         ...ENCODING_CHOICES.map((id) => el('option', { attrs: { value: id }, text: labels.get(id) ?? id })));

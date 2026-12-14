@@ -619,7 +619,7 @@ export class Tokenizer {
       };
       // the data of an unknown command ending in W is skipped with it (IG 4-5)
       if (entry?.dataKind || (!entry && term === 'W') || (param === '&' && group === 'p' && term === 'X')) {
-        // the sign of a CRD value field is ignored (IG 15-2)
+        // some commands ignore the sign of the value field (IG 5-14, 14-15, 15-2)
         const count = Math.max(0, Math.trunc(entry?.absLength || !entry ? Math.abs(value) : value));
         fields.dataOffset = base + j;
         fields.dataLength = count;

@@ -84,8 +84,9 @@ export class PageView {
   addPage(page) {
     this.pages.push(page);
     const z = this.z;
-    // only a page that changes the fit zoom needs a new layout (the first 50 decide it)
-    const fits = this.pages.length > 1 && this.element.clientWidth > 0 && this.pages.length <= 50;
+    // only a page that changes the fit zoom needs a new layout (the first 50 decide it); the width
+    // is read last, since reading it makes the browser lay out all pages added so far
+    const fits = this.pages.length > 1 && this.pages.length <= 50 && this.element.clientWidth > 0;
     if (fits) this.#computeZoom();
     if (this.pages.length === 1 || Math.abs(this.z - z) > 1e-9) {
       const top = this.element.scrollTop / z;

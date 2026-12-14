@@ -6,7 +6,7 @@
  */
 
 import { isPrintable } from './soft-font.js';
-import { unicodeTable } from './symbol-sets.js';
+import { codePoint, unicodeTable } from './symbol-sets.js';
 import { rasterizeOutline, readSegments, readTrueTypeChar, TrueTypeFont } from './truetype.js';
 
 /**
@@ -89,7 +89,8 @@ export class ScalableTextFont {
    * @param {number} o.pitch Characters per inch (fixed-pitch fonts).
    * @param {Uint16Array|null} o.unicode Symbol set → Unicode table, or null for codes as is.
    * @param {boolean} [o.bound] Bound soft font: text codes are the codes of its characters.
-   * @param {number} [o.printType] Type of a downloaded symbol set (IG 12-7, see printable()).
+   * @param {number} [o.printType] Type of a downloaded symbol set (IG 12-7) or of a bound soft
+   *   font (IG 10-11), see printable().
    * @param {((code: number, at: number) => number|null)|null} [o.codeToGid] Downloaded
    *   character → glyph index (TrueType soft fonts).
    * @param {((at: number) => TrueTypeFont|null)|null} [o.ttfAt] The font with the glyphs a job had
@@ -165,8 +166,8 @@ export class ScalableTextFont {
    * @returns {boolean} Printable.
    */
   printable(code) {
-    // a downloaded symbol set says by its type which codes print (IG 12-7)
-    if (this.printType !== undefined && code < 256) return isPrintable(this.printType, code);
+    // a downloaded symbol set or bound font says by its type which codes print (IG 10-11, 12-7)
+    if (this.printType !== undefined && (code < 256 || this.printType === 3)) return isPrintable(this.printType, code);
     const control = code < 0x20 || code === 0x7f || (code >= 0x80 && code < 0xa0 && !!this.unicode && !this.bound);
     if (!control) return true;
     return !!this.unicode && this.unicode[code] !== 0xffff;
@@ -184,8 +185,8 @@ export class ScalableTextFont {
       if (g !== null) return g;
     }
     if (!this.ttf) return 0;
-    const cp = this.unicode ? this.unicode[code] : code;
-    if (cp === undefined || cp === 0xffff) return 0;
+    const cp = this.unicode ? codePoint(this.unicode, code) : code;
+    if (cp === 0xffff) return 0;
     return this.ttf.glyphIndex(cp);
   }
 

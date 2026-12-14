@@ -45,6 +45,17 @@ const MARKS_PAGES = 64;
 const DETAIL_BYTES = 1 << 20;
 
 /**
+ * What draws a printer font a user font is assigned to.
+ * @param {object} user User font.
+ * @returns {{source: string, name: string, fileName: string, target: {typeface: number|string, bold: boolean, italic: boolean}}}
+ *   Substitute; `target` is the printer font the user gave the file for, which may be another
+ *   weight or style of the typeface.
+ */
+function userSubstitute(user) {
+  return { source: 'user', name: user.label, fileName: user.fileName, target: { typeface: user.typeface, bold: !!user.bold, italic: !!user.italic } };
+}
+
+/**
  * An opened job.
  */
 export class Job {
@@ -365,7 +376,7 @@ export class Job {
       const unbound = isUnbound(h);
       // of several fonts with one name, one with an unknown symbol set decides (see #pageChars)
       const unicode = unbound ? unicodeTable(277) : unicodeTable(h.symbolSet);
-      if (!out.has(name) || (out.get(name).unicode && !unicode)) out.set(name, { name, symbolSet: h.symbolSet, unicode });
+      if (!out.has(name) || (out.get(name).unicode && !unicode)) out.set(name, { name, symbolSet: unbound ? 277 : h.symbolSet, unicode });
     }
     for (const r of this.ix.fontRequests?.values() ?? []) {
       const name = r.typefaceName ?? `Typeface ${r.typeface}`;
@@ -524,7 +535,7 @@ export class Job {
         key: r.key, typeface: r.typeface, typefaceName: r.typefaceName, drawnAs: r.used, bold: r.bold, italic: r.italic,
         spacing: r.spacing === 0 ? 'fixed' : 'proportional', symbolSet: symbolSetName(r.symbolSet), sizes: [...r.sizes],
         pages: [...r.pages].sort((a, b) => a - b),
-        substitute: user ? { source: 'user', name: user.label, fileName: user.fileName } : { source: 'substitute', name: substituteLabel(r.file), fileName: r.file },
+        substitute: user ? userSubstitute(user) : { source: 'substitute', name: substituteLabel(r.file), fileName: r.file },
       };
     });
     for (const f of xlSoftFonts(this.ix)) soft.push(f);
@@ -534,7 +545,7 @@ export class Job {
         key: `xl${r.name}`, typeface: r.name, typefaceName: r.name, drawnAs: null, bold: r.bold, italic: r.italic,
         spacing: r.cls === 'mono' ? 'fixed' : 'proportional', symbolSet: null, sizes: [], known: r.known,
         pages: [...r.pages].sort((a, b) => a - b),
-        substitute: user ? { source: 'user', name: user.label, fileName: user.fileName } : { source: 'substitute', name: substituteLabel(r.file), fileName: r.file },
+        substitute: user ? userSubstitute(user) : { source: 'substitute', name: substituteLabel(r.file), fileName: r.file },
       });
     }
     return { soft, requested };
@@ -891,7 +902,7 @@ export class Job {
       const ch = this.ix.store.list('xlchar').find(({ version }) => version.value?.row === charRow);
       if (ch) {
         const [name, code] = String(ch.id).split('\u0000');
-        const img = glyphImage(this.ix.store, name, Number(code), ch.version.definedAt + 1);
+        const img = glyphImage(this.ix.store, name, Number(code), ch.version.definedAt);
         if (img) preview = { kind: 'glyph', ...img };
       }
     }

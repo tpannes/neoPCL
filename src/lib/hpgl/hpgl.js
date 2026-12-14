@@ -25,12 +25,25 @@ import { crossHatch, density } from '../color/patterns.js';
 import { outlinePolygons } from '../fonts/truetype.js';
 
 /** Instructions that are accepted without effect on a page image. */
-const IGNORED = new Set(['CO', 'RP', 'BP', 'QL', 'PS', 'OI', 'OP', 'OW', 'OE', 'OS', 'OT', 'PP', 'EC', 'FR', 'NR', 'MG', 'VS', 'MT']);
+const IGNORED = new Set(['CO', 'RP', 'QL', 'PS', 'OI', 'OP', 'OW', 'OE', 'OS', 'OT', 'PP', 'EC', 'FR', 'NR', 'MG', 'VS', 'MT']);
 
 /** Instructions executed in polygon mode (TRM 21-35, table 21-19; DT also changes the parser). */
 const POLYGON_MODE = new Set(['DF', 'IN', 'AA', 'AR', 'AT', 'BR', 'BZ', 'CI', 'PA', 'PD', 'PE', 'PR', 'PU', 'RT', 'PM', 'CO', 'DT']);
 /** Instructions that move the carriage return point to the pen (TRM 23-5; PD and PU with points do too). */
 const CR_POINT = new Set(['AA', 'AR', 'AT', 'RT', 'BZ', 'BR', 'DF', 'DI', 'DR', 'DV', 'IN', 'LO', 'PA', 'PE', 'PR', 'RO']);
+
+/**
+ * Pen of the palette a pen number stands for: numbers beyond the palette wrap around the pens
+ * other than 0 (Color TRM 7-17, SP).
+ * @param {number} pen Pen number.
+ * @param {number} n Pens of the palette.
+ * @returns {number} Pen number below n.
+ */
+function wrapPen(pen, n) {
+  if (pen < n) return pen;
+  return n <= 2 ? 1 : ((pen - 1) % (n - 1)) + 1;
+}
+
 /** Width of character edges (CF) as a share of the font size; the manual leaves it open. */
 const EDGE_WIDTH = 0.02;
 /** Options of the fill types (FT) that were never given: 0 as line spacing is 1 % of P1–P2. */
@@ -172,6 +185,7 @@ export class HpglContext {
     switch (op) {
       // ---- configuration and status group (TRM 19)
       case 'IN': this.#initialize(); break;
+      case 'BP': this.#startColor(); break;
       // a page advance in the HP-GL/2 personality only (ignored inside PCL 5, TRM 19-26)
       case 'PG': this.#flushLine(); this.interp.advancePage(this.at); break;
       case 'DF': defaultValues(gl); this.parser.term = 3; this.parser.printTerminator = false; break;
@@ -341,6 +355,7 @@ export class HpglContext {
       this.#outOfRange('CR', a);
       return;
     }
+    if (this.#locked('CR')) return;
     this.gl.cr = a.length ? a.slice(0, 6) : [0, 255, 0, 255, 0, 255];
   }
 
@@ -405,7 +420,18 @@ export class HpglContext {
     s.rop = 252; // MC is defaulted by IN, not by DF (PCL 5 Color TRM 7-6)
     this.parser.term = 3;
     this.parser.printTerminator = false;
-    if (!s.palette.simple || s.palette.colors.length > 2) this.#setPalette(hpglPalette(8));
+    this.#startColor();
+  }
+
+  /**
+   * The palette part of IN and BP (IG 14-5, 14-29): the 8 pens of HP-GL/2, which NP, PC and CR may
+   * change. A black-and-white palette stays until one of them does, but is no longer locked.
+   * @returns {void}
+   */
+  #startColor() {
+    const p = this.s.palette;
+    if (p.simple && p.colors.length <= 2) p.unlocked = true;
+    else this.#setPalette(hpglPalette(8));
   }
 
   /**
@@ -618,10 +644,7 @@ export class HpglContext {
    */
   #penColor(pen) {
     const colors = this.s.palette.colors;
-    const n = colors.length;
-    let i = pen;
-    if (i >= n) i = n <= 2 ? 1 : ((i - 1) % (n - 1)) + 1;
-    return colors[Math.max(0, i)];
+    return colors[Math.max(0, wrapPen(pen, colors.length))];
   }
 
   /**
@@ -728,7 +751,7 @@ export class HpglContext {
     if (!out.length) return;
     const clip = this.#clip();
     if (!clip || x1 < clip[0] || x0 > clip[2] || y1 < clip[1] || y0 > clip[3]) return;
-    interp.marks.push({
+    interp.addMark({
       t: 'path', polys: out, rule, paint, minW, clip,
       bounds: [Math.max(x0, clip[0]), Math.max(y0, clip[1]), Math.min(x1, clip[2]), Math.min(y1, clip[3])],
       row: interp.row, callRow: interp.callRow,
@@ -1112,17 +1135,20 @@ export class HpglContext {
     }
     // circle through three points
     const d = 2 * (px * (iy - ey) + ix * (ey - py) + ex * (py - iy));
-    if (Math.abs(d) < 1e-9) {
+    // (in relation to the distances, which scaling may make very long)
+    const cross = (ix - px) * (ey - py) - (iy - py) * (ex - px);
+    if (Math.abs(cross) <= 1e-9 * Math.hypot(ix - px, iy - py) * Math.hypot(ex - px, ey - py)) {
       // collinear: a straight line to the end point; with the intermediate point outside, two
       // lines from both points away from each other to the limits of the window (TRM 20-17)
-      const len = Math.hypot(ex - px, ey - py);
       if (gl.down && !gl.pm && (ix - px) * (ex - ix) + (iy - py) * (ey - iy) < -1e-9) {
         const { fw, fh } = frameUnits(this.s.pf);
-        const far = (2 * (fw + fh + Math.hypot(px, py) + Math.hypot(ex, ey))) / len;
+        // in plotter units, like the size of the frame
+        const [sy, ty] = [py / ky, ey / ky];
+        const far = (2 * (fw + fh + Math.hypot(px, sy) + Math.hypot(ex, ty))) / Math.hypot(ex - px, ty - sy);
         const dx = (ex - px) * far;
-        const dy = (ey - py) * far;
-        this.#moveTo(px - dx, (py - dy) / ky, true);
-        this.#moveTo(ex + dx, (ey + dy) / ky, false);
+        const dy = (ty - sy) * far;
+        this.#moveTo(px - dx, sy - dy, true);
+        this.#moveTo(ex + dx, ty + dy, false);
       }
       this.#moveTo(ex, ey / ky, gl.down);
       return;
@@ -1178,11 +1204,13 @@ export class HpglContext {
   #circle(a) {
     if (!a.length) return;
     const gl = this.gl;
+    // closing an open subpolygon moves the pen and so the circle (TRM 21-14)
+    if (gl.pm) this.#closeSubpolygon();
     const [cx, cy] = gl.pen;
-    const pts = this.#arcPlu(cx, cy, Math.abs(a[0]), 0, 360, a[1]);
+    // a negative radius starts at 180° (TRM 20-28)
+    const pts = this.#arcPlu(cx, cy, Math.abs(a[0]), a[0] < 0 ? 180 : 0, 360, a[1]);
     pts.length -= 2;
     if (gl.pm) {
-      this.#closeSubpolygon();
       gl.pm.polys.push(allDown(pts));
       return;
     }
@@ -1214,7 +1242,7 @@ export class HpglContext {
 
   /**
    * Closes the subpolygon being defined: its last point is joined to the first one with the pen
-   * as it was on the way to the last point.
+   * as it was on the way to the last point, and the pen is there afterwards.
    * @returns {void}
    */
   #closeSubpolygon() {
@@ -1225,6 +1253,7 @@ export class HpglContext {
     const { pts, down } = cur;
     if (pts[0] === pts[pts.length - 2] && pts[1] === pts[pts.length - 1] && pts.length > 4) pts.length -= 2;
     else down.push(down[down.length - 1]);
+    this.gl.pen = [pts[0], pts[1]];
     pm.polys.push({ pts, down });
   }
 
@@ -1473,9 +1502,23 @@ export class HpglContext {
   }
 
   /**
-   * A palette HP-GL/2 can program: a simple (fixed) palette is replaced by the default HP-GL/2
-   * palette first, since a job that programs pens draws in color (PCL 5 Color TRM: IN/BP create
-   * the programmable palette).
+   * True if the current palette cannot be changed: NP, PC and CR are ignored with a palette of
+   * Simple Color or of a reset (IG 14-29, 17-16) until IN or BP starts HP-GL/2 color.
+   * @param {string} op Mnemonic.
+   * @returns {boolean} Locked.
+   */
+  #locked(op) {
+    const p = this.s.palette;
+    if (!p.simple || p.unlocked) return false;
+    this.interp.report('hpglUnsupported', `HP-GL/2 ${op} is ignored: the palette of Simple Color or a reset cannot be changed without IN or BP`, this.at, {
+      key: `gllock${op}`, params: { command: op },
+    });
+    return true;
+  }
+
+  /**
+   * The palette NP and PC change: the black-and-white one kept by IN is replaced by the default
+   * HP-GL/2 palette first, since a job that programs pens draws in color.
    * @returns {object} Palette.
    */
   #programmable() {
@@ -1493,6 +1536,7 @@ export class HpglContext {
       this.#outOfRange('NP', [n]);
       return;
     }
+    if (this.#locked('NP')) return;
     const p = this.#programmable();
     let size = 2;
     while (size < n && size < 256) size *= 2;
@@ -1500,6 +1544,11 @@ export class HpglContext {
     const next = hpglPalette(size);
     for (let i = 0; i < Math.min(old.length, size); i++) next.colors[i] = old[i].slice();
     this.#setPalette(next);
+    // pens that are gone lose their width, and a selected one becomes a pen of the new palette
+    // as SP does (Color TRM 7-17)
+    const { gl } = this;
+    for (const pen of Object.keys(gl.pw.pens)) if (Number(pen) >= size) delete gl.pw.pens[pen];
+    if (gl.sp !== null) gl.sp = wrapPen(gl.sp, size);
   }
 
   /**
@@ -1508,6 +1557,7 @@ export class HpglContext {
    * @returns {void}
    */
   #programPen(a) {
+    if (this.#locked('PC')) return;
     if (!a.length) {
       const n = this.#programmable().colors.length;
       this.#setPalette(hpglPalette(n));
@@ -1897,8 +1947,9 @@ export class HpglContext {
     this.#glyphPolys(f, c, x, y, ax, polys);
     if (mode !== 1) out.fill.push(...polys);
     if (mode === 2 || pen === 0) return;
-    // Stick characters have no edge: with mode 1 they are filled with the edge pen
-    if (f.stick) {
+    // Stick characters and, with SB1, all others have no edge (TRM 23-20, 23-67): with mode 1
+    // they are filled with the edge pen
+    if (f.stick || this.gl.label.sb) {
       if (mode === 1) out.edge.push(...polys);
       return;
     }

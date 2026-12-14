@@ -174,6 +174,7 @@ export function createState(defaults = {}) {
     colorComponents: [0, 0, 0],
     fg: 0, // foreground palette index (resolved to RGB when set)
     fgRGB: [0, 0, 0],
+    monochrome: false, // &b#M: everything prints in its gray equivalent
     // raster graphics (IG 13)
     rasterRes: 75,
     rasterPresentation: 0,

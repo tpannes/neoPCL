@@ -214,7 +214,13 @@ export class CommandInspector {
     const f = this.#filter();
     const id = ++this.listId;
     const single = f?.offsetFrom !== undefined && f.offsetFrom === f.offsetTo;
-    if (!keep && single && Object.keys(f).length === 2) {
+    const jump = single && Object.keys(f).length === 2;
+    // after a jump the grouped list stays
+    if (keep && jump && !this.rows) {
+      this.#layout();
+      return;
+    }
+    if (!keep && jump) {
       const row = await this.client.call('job.rowAt', this.jobId, f.offsetFrom);
       if (id !== this.listId) return;
       if (row >= 0) {

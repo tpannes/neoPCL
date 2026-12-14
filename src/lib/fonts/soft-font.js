@@ -154,6 +154,7 @@ export function isPrintable(fontType, code) {
   if (fontType === 0) return code >= 32 && code <= 127;
   if (fontType === 1) return (code >= 32 && code <= 127) || (code >= 160 && code <= 255);
   if (fontType === 2) return !(code === 0 || (code >= 7 && code <= 15) || code === 27);
+  if (fontType === 3) return !(code === 0 || (code >= 7 && code <= 15) || code === 27 || code === 65279 || code === 65534 || code === 65535);
   return true;
 }
 
@@ -212,6 +213,26 @@ export class SoftFont {
     list.push({ at, raw: data.slice(), glyph: null });
     this.charBytes += data.length;
     return null;
+  }
+
+  /**
+   * Copy of the font with its characters at an offset (font control 6, IG 10-39): later changes
+   * of one font leave the other as it is.
+   * @param {number} id Font ID of the copy.
+   * @param {number} at Offset of the command.
+   * @returns {SoftFont} Temporary font.
+   */
+  copy(id, at) {
+    const f = new SoftFont(id, this.header, at);
+    f.headerBytes = this.headerBytes;
+    f.headerOffset = this.headerOffset;
+    for (const [code, list] of this.chars) {
+      const e = list.findLast((c) => c.at < at);
+      if (!e?.raw) continue;
+      f.chars.set(code, [{ ...e }]);
+      f.charBytes += e.raw.length;
+    }
+    return f;
   }
 
   /**

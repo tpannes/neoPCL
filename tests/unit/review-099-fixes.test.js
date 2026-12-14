@@ -265,7 +265,7 @@ test('XL: a user font given for a font name draws it, on open and after setUserF
     assert.notDeepEqual(before, opened);
     assert.deepEqual(j.setUserFonts([user]).pagesInvalidated, [1]);
     assert.deepEqual(await shape(j), opened);
-    assert.deepEqual(j.fonts().requested[0].substitute, { source: 'user', name: 'Liberation Sans Bold', fileName: 'MyCourier.ttf' });
+    assert.deepEqual(j.fonts().requested[0].substitute, { source: 'user', name: 'Liberation Sans Bold', fileName: 'MyCourier.ttf', target: { typeface: 'Courier', bold: false, italic: false } });
   });
 });
 

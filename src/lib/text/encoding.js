@@ -83,7 +83,8 @@ export const UNICODE_SET = 590;
  * @property {string} font Font name.
  * @property {string|null} codePage Code page id, or null when the font's symbol set is used.
  * @property {string|null} symbolSet Symbol set (e.g. "8U") when it decodes the text.
- * @property {'symbolSet'|'detected'|'default'|'user'|'glyphs'} reason How the encoding was chosen;
+ * @property {'symbolSet'|'cmap'|'detected'|'default'|'user'|'glyphs'} reason How the encoding was
+ *   chosen; 'cmap': through the character map in the font's data (PCL XL downloads);
  *   'glyphs': the font's codes are glyph IDs that map to no character (PCL XL downloads).
  * @property {boolean} symbolFont True for fonts whose text cannot be searched: Symbol and
  *   Wingdings fonts and fonts with glyph IDs only.
@@ -93,8 +94,8 @@ export const UNICODE_SET = 590;
 
 /**
  * The encoding of every font of a job.
- * @param {{name: string, symbolSet: number|null, unicode: Uint16Array|null, unmappable?: boolean}[]}
- *   fonts Fonts; `unmappable`: codes are glyph IDs only.
+ * @param {{name: string, symbolSet: number|null, unicode: Uint16Array|null, unmappable?: boolean, cmap?: boolean}[]}
+ *   fonts Fonts; `unmappable`: codes are glyph IDs only; `cmap`: mapped by the font's own map.
  * @param {{codePage: string, reason: string, scores: object}|null} detected Detection result for
  *   fonts with unknown symbol sets (null when there are none).
  * @param {Map<string, string>} overrides Font name → code page chosen by the user.
@@ -107,7 +108,7 @@ export function chooseEncodings(fonts, detected, overrides) {
     const symbolFont = f.symbolSet !== null && isSymbolSet(f.symbolSet);
     let auto;
     if (f.unmappable) auto = { font: f.name, codePage: null, symbolSet: null, reason: 'glyphs', symbolFont: true, scores: null };
-    else if (f.unicode) auto = { font: f.name, codePage: null, symbolSet, reason: 'symbolSet', symbolFont, scores: null };
+    else if (f.unicode) auto = { font: f.name, codePage: null, symbolSet, reason: f.cmap ? 'cmap' : 'symbolSet', symbolFont, scores: null };
     else {
       const d = detected ?? { codePage: DEFAULT_CODE_PAGE, reason: 'default', scores: null };
       auto = { font: f.name, codePage: d.codePage, symbolSet: null, reason: d.reason, symbolFont, scores: d.scores };

@@ -412,9 +412,18 @@ export class Passthrough {
     let p = cur ?? this.cursor();
     for (let i = 0; i < codes.length; i++) {
       this.#enter(p);
-      // transparent print data: every code is a character, not a control code (IG 5-7)
-      const b = Uint8Array.of(0x1b, 0x26, 0x70, 0x31, 0x58, codes[i] & 0xff);
+      // transparent print data: every code is a character, not a control code (IG 5-7), of one
+      // or two bytes whatever text parsing method the PCL data chose (with two bytes a command
+      // follows a null byte, IG 5-17)
+      const wide = codes[i] > 0xff;
+      const { s } = this.interp;
+      const method = s.textParsing;
+      s.textParsing = wide ? 2 : 0;
+      const b = wide
+        ? Uint8Array.of(0, 0x1b, 0x26, 0x70, 0x32, 0x58, (codes[i] >> 8) & 0xff, codes[i] & 0xff)
+        : Uint8Array.of(0x1b, 0x26, 0x70, 0x31, 0x58, codes[i] & 0xff);
       marks.push(...this.#feed(b, offset, row, true));
+      s.textParsing = method;
       p = next(i, p, this.cursor());
     }
     return { marks, cursor: p };

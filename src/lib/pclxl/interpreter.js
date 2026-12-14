@@ -28,7 +28,7 @@ import { ClipRegion } from '../render/clip-region.js';
 import { usesTexture, markBounds } from '../render/rasterizer.js';
 import { U } from '../pcl/state.js';
 import { parseFontHeader, parseChar, XlTrueType, residentFont, xlUserFont } from './fonts.js';
-import { charKey, marksPage, patternVersion, decodeScanLines, streamEvents, streamJpegKey } from './xl-index.js';
+import { charKey, marksPage, patternVersion, decodeScanLines, streamEvents, streamJpegKey, streamOffset, MAX_STREAM_DEPTH } from './xl-index.js';
 import { substituteFont } from '../fonts/substitutes.js';
 import { substituteLabel } from '../fonts/substitutes.js';
 import { outlinePolygons } from '../fonts/truetype.js';
@@ -37,7 +37,6 @@ import { UNICODE_SET } from '../text/encoding.js';
 import { Passthrough } from './passthrough.js';
 
 /** Deepest ExecStream nesting (XL20 §5.11 leaves it to the device; neoPCL stops here). */
-const MAX_STREAM_DEPTH = 32;
 /** Parsed downloaded fonts, per stored font definition. */
 const FONTS = new WeakMap();
 /** Parsed downloaded characters, per stored character definition. */
@@ -102,8 +101,9 @@ export class XlInterpreter {
     this.callRow = -1;
     /** @type {string[]} Names of the streams being executed (recursion check). */
     this.streams = [];
-    /** Lowest depth of the graphics state stack since the outermost ExecStream began. */
-    this.lowest = 1;
+    /** Offset of the page's ExecStream and number of operators run since (streamOffset()). */
+    this.streamBase = 0;
+    this.streamSeq = 0;
     this.depth = 0;
     this.pending = null;
     this.image = null;
@@ -130,7 +130,7 @@ export class XlInterpreter {
     const key = `${code}|${message}`;
     if (this.reported.has(key)) return;
     this.reported.add(key);
-    this.diagnostics.push({ code, message, offset });
+    this.diagnostics.push({ code, message, offset: Math.floor(offset) });
   }
 
   /**
@@ -246,7 +246,6 @@ export class XlInterpreter {
         break;
       case 'PopGS':
         if (this.stack.length) this.gs = this.stack.pop();
-        this.lowest = Math.min(this.lowest, this.stack.length + 1);
         break;
       case 'SetDefaultGS': {
         // the default graphics state has no current path (XL30 "Default Graphics State", p. 5)
@@ -523,7 +522,7 @@ export class XlInterpreter {
     if (a[nullName] !== undefined) return { kind: 'null', color: [255, 255, 255] };
     if (a.PatternSelectID !== undefined) {
       const id = num(a.PatternSelectID, 0);
-      const pat = patternVersion(this.store, id, e.offset, this.depth ? this.lowest : Infinity)?.value ?? null;
+      const pat = patternVersion(this.store, id, e.offset)?.value ?? null;
       if (!pat) {
         this.report('xlAttribute', `RasterPatternUndefined: pattern ${id} is not defined`, e.offset);
         return { kind: 'color', color: [0, 0, 0] };
@@ -1114,7 +1113,7 @@ export class XlInterpreter {
     const r = pt.text(gs.font.pcl, codes, gs.cur ?? null, (i, p) => {
       const v = applyVector(gs.ctm, xs?.[i] ?? 0, ys?.[i] ?? 0);
       return [p[0] + v[0], p[1] + v[1]];
-    }, at, this.row);
+    }, Math.floor(at), this.row);
     const { clip, region } = this.#clipFields();
     const paint = fill ? { ...this.#paintOf(fill.color, fill.texture ?? null), st: true } : null;
     for (const m of fill ? r.marks : []) {
@@ -1289,7 +1288,8 @@ export class XlInterpreter {
   #passThrough(data, offset) {
     if (!data.length) return;
     const pt = this.#pass();
-    const cur = this.gs.cur ?? (this.gs.noCursor ? null : undefined);
+    // without a valid PCL XL cursor the data starts at the top of the text area (XL30 §2.2.2)
+    const cur = this.gs.cur ?? null;
     // whole-job passthrough before the page's first mark (XL30 §2.2.1.2.1): its marks are
     // taken by endWholeJob(); later data is a snippet drawn in place
     pt.wholeJob = !this.marked && !!this.page.passPages;
@@ -1329,17 +1329,18 @@ export class XlInterpreter {
     const keep = [this.callRow, this.row];
     if (!this.depth) {
       this.callRow = this.row;
-      this.lowest = this.stack.length + 1;
+      this.streamBase = at;
+      this.streamSeq = 0;
     }
     this.depth++;
     this.streams.push(name);
     this.flush();
     for (const e of events) {
       // marks point to the operator inside the stream (its row from the index) and to the call;
-      // resources are looked up as they are when the stream is executed
+      // resources are looked up as they are at this point of the stream
       this.row = s.rows?.get(e.offset) ?? this.callRow;
-      const data = e.dataOffset === undefined ? null : { dataOffset: at, jpegKey: streamJpegKey(s, e) };
-      this.event({ ...e, offset: at, ...data });
+      const data = e.dataOffset === undefined ? null : { dataOffset: this.streamBase, jpegKey: streamJpegKey(s, e) };
+      this.event({ ...e, offset: streamOffset(this.streamBase, ++this.streamSeq), ...data });
     }
     this.flush();
     this.streams.pop();

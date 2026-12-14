@@ -365,7 +365,33 @@ function drawPath(m, deposit, ctx, band) {
  * @returns {{on: number[], off: number[], density: number}} Texture.
  */
 function textureOf(p) {
+  // the white pixels of a transparent colored pattern let the page show through, also where the
+  // view is too small for the pixels themselves (XL20 pp. 126-128)
+  if (p.texels && p.pt) return { ...inkOf(p.texels.rgb), off: [255, 255, 255] };
   return { on: p.color, off: [255, 255, 255], density: p.density };
+}
+
+/** @type {WeakMap<Uint8Array, {on: number[], density: number}>} See inkOf(). */
+const INKS = new WeakMap();
+
+/**
+ * Average color of the pixels of a colored pattern that are not white, and their share.
+ * @param {Uint8Array} rgb Pixels.
+ * @returns {{on: number[], density: number}} Color and share 0–1.
+ */
+function inkOf(rgb) {
+  let ink = INKS.get(rgb);
+  if (ink) return ink;
+  const sum = [0, 0, 0];
+  let n = 0;
+  for (let i = 0; i < rgb.length; i += 3) {
+    if (rgb[i] === 255 && rgb[i + 1] === 255 && rgb[i + 2] === 255) continue;
+    n++;
+    for (let c = 0; c < 3; c++) sum[c] += rgb[i + c];
+  }
+  ink = { on: sum.map((v) => (n ? Math.round(v / n) : 255)), density: rgb.length ? n / (rgb.length / 3) : 0 };
+  INKS.set(rgb, ink);
+  return ink;
 }
 
 /** Largest number of device dots per output pixel (each way) at which pattern dots are drawn. */

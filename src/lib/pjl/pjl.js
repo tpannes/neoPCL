@@ -155,6 +155,8 @@ export class PjlState {
     this.entered = false;
     /** True after PJL lines that entered no language: the next print data uses the environment they leave. */
     this.pending = false;
+    /** True once SET or DEFAULT gave values since the last language was entered. */
+    this.changed = false;
     /** @type {{offset: number, settings: object}[]} The environment at every ENTER LANGUAGE. */
     this.entries = [];
     /** @type {PjlSettings} */
@@ -182,6 +184,8 @@ export class PjlState {
     if (length !== undefined) c.length = length;
     this.commands.push(c);
     this.pending = c.command !== 'ENTER';
+    if (c.command === 'ENTER') this.changed = false;
+    else if (c.command === 'SET' || c.command === 'DEFAULT') this.changed = true;
     const s = this.settings;
     if (c.command === 'JOB' && s.jobName === null && c.name) s.jobName = c.name;
     if (c.command === 'ENTER' && c.variables.LANGUAGE) s.language = c.variables.LANGUAGE.toUpperCase();
@@ -211,7 +215,9 @@ export class PjlState {
     this.pending = false;
     this.entries.push({ offset, settings: this.#public() });
     this.entered = true;
-    Object.assign(this.settings, this.#public());
+    // data after the job (a reset after EOJ) sets nothing: the settings stay those of the job
+    if (this.changed) Object.assign(this.settings, this.#public());
+    this.changed = false;
   }
 }
 

@@ -463,6 +463,7 @@ export class AppShell extends HTMLElement {
     this.pageView.addPage(e.page);
     this.pageOf.textContent = t('toolbar.pageOf', { count: job.pages.length });
     this.nextBtn.disabled = this.lastBtn.disabled = this.pageView.current >= job.pages.length;
+    this.details.setPageCount(job.pages.length);
     if (job.pages.length === 1) {
       this.thumbs.setActive(1);
       this.details.setPage(1);

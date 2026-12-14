@@ -54,6 +54,18 @@ export function unicodeTable(value) {
 }
 
 /**
+ * Code point of a character code. Unicode codes beyond the Basic Multilingual Plane (four bytes
+ * in UTF-8 text) are code points themselves.
+ * @param {ArrayLike<number>} table Table of the symbol set.
+ * @param {number} code Character code.
+ * @returns {number} Code point, or 0xFFFF if the set does not map the code.
+ */
+export function codePoint(table, code) {
+  if (code > 0xffff && code <= 0x10ffff && table === identity) return code;
+  return table[code] ?? 0xffff;
+}
+
+/**
  * Name of a symbol set, if known.
  * @param {number} value Symbol set value.
  * @returns {string|null} Name, e.g. "HP Roman-8".

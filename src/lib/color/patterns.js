@@ -10,18 +10,19 @@
 
 /** Shading percentages the reference defines (`Esc*c#G` with pattern type 2, IG 16-12). */
 const SHADING_LEVELS = [
-  [0, 0, 0], [1, 2, 2], [3, 10, 10], [11, 20, 15], [21, 35, 30], [36, 55, 45], [56, 80, 70], [81, 99, 90], [100, 100, 100],
+  [1, 2, 2], [3, 10, 10], [11, 20, 15], [21, 35, 30], [36, 55, 45], [56, 80, 70], [81, 99, 90], [100, 100, 100],
 ];
 
 /**
  * Maps a requested shading value to the printed percentage (IG 16-12: ranges map to 2, 10, 15,
  * 30, 45, 70, 90 and 100 %).
  * @param {number} v Requested percentage.
- * @returns {number} Printed percentage.
+ * @returns {number|null} Printed percentage, or null outside 1–100: there is no such shade (IG
+ *   16-16).
  */
 export function shadingPercent(v) {
   for (const [lo, hi, pct] of SHADING_LEVELS) if (v >= lo && v <= hi) return pct;
-  return v > 100 ? 100 : 0;
+  return null;
 }
 
 /**

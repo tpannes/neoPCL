@@ -26,9 +26,10 @@ import { decodeFontHeader, isUnbound, SoftFont, symbolSetName } from '../fonts/s
 import { BitmapTextFont, ScalableTextFont, trueTypeSoftFont } from '../fonts/text-font.js';
 import { chooseFont } from '../fonts/selection.js';
 import { typefaceInfo } from '../fonts/typefaces.js';
-import { unicodeTable } from '../fonts/symbol-sets.js';
+import { codePoint, unicodeTable } from '../fonts/symbol-sets.js';
 import { substituteFile, substituteFont, substituteLabel, isBold, isItalic } from '../fonts/substitutes.js';
 import { decodeCid, componentsToRGB, pixelToRGB, paletteColor } from '../color/color.js';
+import { grayMark } from '../color/grayscale.js';
 import { shadingPercent, crossHatch, decodeUserPattern, patternColors, density } from '../color/patterns.js';
 import { decodeRow, decodeAdaptive, adaptiveRows } from '../raster/decoders.js';
 import { decodeCrd, crdAtResolution, crdStripRows, crdPlaneBytes } from '../raster/crd.js';
@@ -55,7 +56,7 @@ const MAX_PADDED_BYTES = 1 << 28;
 /** A blank row that is white whatever value 0 stands for (see #rasterYOffset). */
 const WHITE_ROW = new Uint8Array(0);
 /** Commands that end the page first if it has marks (IG 8-3, "conditional page eject"). */
-const CONDITIONAL_EJECT = new Set(['&lA', '&lO', '&lP', '&lH', '&lS', '&aG']);
+const CONDITIONAL_EJECT = new Set(['&lA', '&lO', '&lP', '&lH', '&lS', '&aG', '&bM']);
 const WHITE = [255, 255, 255];
 /** Value of `s.hmiFont` while the HMI is the one `Esc&k#H` set. */
 const HMI_SET = 'set';
@@ -178,6 +179,15 @@ export class Interpreter {
   report(code, message, offset, extra = {}) {
     if (!this.diag || this.quiet || (this.depth > 0 && !this.indexing)) return;
     this.diag.add(code, message, { offset, page: this.page || undefined, ...extra });
+  }
+
+  /**
+   * Adds a mark to the display list, in gray while monochrome print mode is on (Color TRM 4-18).
+   * @param {object} m Mark.
+   * @returns {void}
+   */
+  addMark(m) {
+    this.marks.push(this.s.monochrome ? grayMark(m) : m);
   }
 
   // ---------------------------------------------------------------- token entry point
@@ -569,11 +579,13 @@ export class Interpreter {
         const proportional = !!font && !font.fixed;
         this.#syncHmi(offset);
         const back = proportional ? s.lastAdvance || s.hmi : s.hmi;
+        // left of the left margin the edge of the logical page takes its place (IG 5-4)
+        const limit = s.x < s.leftMargin ? 0 : s.leftMargin;
         // with a proportional font a single backspace centres the next character on the last
         // one and returns to where it was; a second one just moves back again
-        s.overstrike = proportional && !s.overstrike && from === s.x && from - back >= s.leftMargin
+        s.overstrike = proportional && !s.overstrike && from === s.x && from - back >= limit
           ? { prevX: from, prevAdv: back, at: from - back, y: s.y } : null;
-        if (s.x > s.leftMargin) s.x = Math.max(s.leftMargin, from - back);
+        if (s.x > limit) s.x = Math.max(limit, from - back);
         break;
       }
       case 0x09: { // HT (TRM 6-9): next tab stop every 8 columns from the left margin, at most
@@ -585,6 +597,8 @@ export class Interpreter {
           // left of the left margin the first tab stop is the margin itself
           s.x = s.x < s.leftMargin ? s.leftMargin : s.leftMargin + (Math.floor((s.x - s.leftMargin) / tab) + 1) * tab;
           if (x0 <= s.rightMargin && s.x > s.rightMargin) s.x = s.rightMargin;
+          // right of the right margin to the edge of the page at most (IG 5-5)
+          else if (s.x > s.logW) s.x = Math.max(x0, s.logW);
           if (s.underline && s.x > x0) this.#underlineSpan(this.#currentFont(offset), x0, s.x, offset);
         }
         break;
@@ -747,12 +761,11 @@ export class Interpreter {
         else if (this.marked) this.#eject(t.offset + t.length, t.offset + t.length, 'paper');
         break;
       case '&aP': {
-        // only multiples of 90° are defined (IG 7-12); other values are ignored
-        const dir = ((iv % 360) + 360) % 360;
-        if (dir % 90 === 0) {
+        // only 0, 90, 180 and 270 are defined (IG 7-12); other values are ignored
+        if (iv === 0 || iv === 90 || iv === 180 || iv === 270) {
           this.#endRaster(t.offset);
-          setPrintDirection(s, dir);
-        } else this.report('unsupportedValue', `Print direction ${iv}° is not a multiple of 90° and is ignored`, t.offset, { key: 'printdir' });
+          setPrintDirection(s, iv);
+        } else this.report('unsupportedValue', `Print direction ${iv}° is not 0, 90, 180 or 270 and is ignored`, t.offset, { key: 'printdir' });
         break;
       }
       case '&lE':
@@ -793,7 +806,8 @@ export class Interpreter {
         if (s.x > m) s.x = m;
         break;
       }
-      case '&lC': if (v >= 0) s.vmi = v * (U / 48); break;
+      // a line spacing beyond the logical page length is ignored (TRM 5-22)
+      case '&lC': if (v >= 0 && v * (U / 48) <= s.logH + 1e-6) s.vmi = v * (U / 48); break;
       // 0 lines per inch selects the default of 6 (IG 7-15); 0 VMI is set with Esc&l0C
       case '&lD': if (v > 0) s.vmi = U / v; else if (v === 0) s.vmi = U / 6; break;
       // in force until another font is selected (IG 7-14)
@@ -914,6 +928,8 @@ export class Interpreter {
         if (v > 0) {
           s.rasterRes = v;
           if (s.crd) s.crd = crdAtResolution(s.crd, v);
+          // both resolutions of a CRD format 6 block (IG 15-2)
+          if (s.rgbRaster) s.rgbRaster = { h: v, v };
         }
         break;
       // an explicit 0 is kept apart from a size never set: raster data then prints nothing (IG 13-8)
@@ -984,6 +1000,8 @@ export class Interpreter {
         s.colorComponents = [0, 0, 0];
         break;
       case '*vS': s.fg = iv; s.fgRGB = paletteColor(s.palette, iv).slice(); break;
+      // the page has ended before if it has marks (Color TRM 4-18)
+      case '&bM': if (iv === 0 || iv === 1) s.monochrome = iv === 1; break;
       case '*pP':
         if (iv === 0 && s.paletteStack.length < 32) s.paletteStack.push(structuredClone(s.palette));
         else if (iv === 1 && s.paletteStack.length) s.palette = s.paletteStack.pop();
@@ -1045,6 +1063,7 @@ export class Interpreter {
     if (key === '&lO') return iv >= 0 && iv <= 3 && iv !== this.s.orientation;
     if (key === '&lP') return this.s.vmi > 0 && (iv === 0 || (iv > 0 && this.#pageLengthSize(iv) !== null));
     if (key === '&lS' || key === '&aG') return iv >= 0 && iv <= 2;
+    if (key === '&bM') return (iv === 0 || iv === 1) && (iv === 1) !== this.s.monochrome;
     return true;
   }
 
@@ -1135,9 +1154,10 @@ export class Interpreter {
     }
     const h = font.header;
     const prev = s.fontSel[which];
-    // a scalable font keeps the height or pitch selected before (IG 9-20)
+    // a scalable font keeps the height or pitch selected before (IG 9-20), an unbound one also the
+    // symbol set (IG 12-3)
     s.fontSel[which] = {
-      id, symbolSet: h.symbolSet, spacing: h.spacing,
+      id, symbolSet: isUnbound(h) ? prev.symbolSet : h.symbolSet, spacing: h.spacing,
       pitch: h.scalable ? prev.pitch : h.pitch ? (h.xResolution * 4) / h.pitch : 10,
       height: h.scalable ? prev.height : (h.height / 4) * (72 / h.yResolution),
       style: h.style, weight: h.strokeWeight, typeface: h.typeface,
@@ -1230,16 +1250,22 @@ export class Interpreter {
       return null;
     }
     // unbound fonts (symbol set 1X = 56, IG 10-11; type 11 = characters downloaded by Unicode
-    // number): text codes go through the selected symbol set to the downloaded characters
-    const unicode = this.#symbolTable(sel.symbolSet, at);
+    // number): text codes go through the selected symbol set to the downloaded characters; a
+    // bound font has the symbol set and the type of its header (IG 10-11)
     const unbound = isUnbound(h);
+    const symbolSet = unbound ? sel.symbolSet : h.symbolSet;
+    const unicode = this.#symbolTable(symbolSet, at);
     if (unbound && !unicode) this.#unknownSymbolSet(sel.symbolSet, 'character codes are used as Unicode', at);
     const codeToGid = unbound && unicode
-      ? (code, a) => (unicode[code] === 0xffff ? null : tt.codeToGid(unicode[code], a))
+      ? (code, a) => {
+        const cp = codePoint(unicode, code);
+        return cp === 0xffff ? null : tt.codeToGid(cp, a);
+      }
       : tt.codeToGid;
     return new ScalableTextFont({
       ttf: tt.ttf, source: 'soft', id: soft.id, fixed: h.spacing === 0, height: sel.height, pitch: sel.pitch,
-      unicode, codeToGid, bound: !unbound, underline: h.masterUnderline, ttfAt: (a) => trueTypeSoftFont(soft, a).ttf, printType: unbound ? this.#symbolSetType(sel.symbolSet, at) : undefined, dpi: this.dpi, U, name: h.name?.trim() || `Font ID ${soft.id}`, symbolSet: h.symbolSet,
+      unicode, codeToGid, bound: !unbound, underline: h.masterUnderline, ttfAt: (a) => trueTypeSoftFont(soft, a).ttf,
+      printType: unbound ? this.#symbolSetType(symbolSet, at) : h.fontType, dpi: this.dpi, U, name: h.name?.trim() || `Font ID ${soft.id}`, symbolSet,
     });
   }
 
@@ -1358,10 +1384,11 @@ export class Interpreter {
    * @returns {void}
    */
   #fontControl(v, at) {
+    // the font selected by characteristics is chosen again, also when drawing
+    this.fontGen++;
     if (!this.#defines()) return;
     const s = this.s;
     const st = this.store;
-    this.fontGen++;
     switch (v) {
       case 0: st.removeAll('font', at, false); break;
       case 1: st.removeAll('font', at, true); break;
@@ -1370,9 +1397,13 @@ export class Interpreter {
       case 4: { const ver = st.version('font', s.fontId, at); if (ver) ver.permanent = false; break; }
       case 5: { const ver = st.version('font', s.fontId, at); if (ver) ver.permanent = true; break; }
       case 6: {
-        const sel = s.fontSel[s.activeFont];
-        const f = sel.id !== null ? st.get('font', sel.id, at) : null;
-        if (f) st.define('font', s.fontId, f, at);
+        // the current font, also one chosen by characteristics; nothing happens if it has this
+        // ID already (IG 10-39)
+        const current = this.#currentFont(at);
+        if (current?.source !== 'soft' || current.id === s.fontId) break;
+        const f = st.get('font', current.id, at);
+        if (f) st.define('font', s.fontId, f.copy(s.fontId, at), at);
+        this.fontGen++;
         break;
       }
       default: break;
@@ -1385,6 +1416,7 @@ export class Interpreter {
    * @returns {void}
    */
   #fontHeader(t) {
+    this.fontGen++;
     if (!this.#defines()) return;
     if (!t.data || t.truncated) {
       this.report('truncated', 'Font header is cut off', t.offset);
@@ -1402,7 +1434,6 @@ export class Interpreter {
     font.headerBytes = t.data.slice();
     font.headerOffset = t.offset;
     this.store.define('font', this.s.fontId, font, t.offset);
-    this.fontGen++;
   }
 
   /**
@@ -1526,7 +1557,7 @@ export class Interpreter {
         const g = font.glyph(c, at);
         if (g && g.width > 0 && g.height > 0) {
           const [ax, ay] = this.toDevice(s.x, s.y);
-          this.marks.push({
+          this.addMark({
             t: 'glyph', x: ax, y: ay, g, f: this.dpi / g.resolution, fy: this.dpi / (g.resolutionY ?? g.resolution),
             // the image of a bitmap character is already turned like its font (IG 11-11, 11-12)
             q: (q - (g.orientation ?? 0)) & 3, paint,
@@ -1757,6 +1788,7 @@ export class Interpreter {
     const s = this.s;
     if (s.rectW <= 0 || s.rectH <= 0 || v < 0 || v > 5) return;
     // a fill with a pattern that does not exist is ignored (IG 16-16, 16-20)
+    if (v === 2 && shadingPercent(s.areaPattern) === null) return;
     if (v === 3 && !crossHatch(s.areaPattern)) return;
     if (v === 4 && !this.store.get('pattern', s.areaPattern, this.depth > 0 ? this.callOffset : offset)) {
       this.report('invalidData', `User pattern ${s.areaPattern} is not defined`, offset, { key: `pat${s.areaPattern}` });
@@ -1792,7 +1824,7 @@ export class Interpreter {
    * @returns {void}
    */
   #rectMark(lx, ly, w, h, paint) {
-    this.marks.push({ t: 'rect', ...this.#rectGeometry(lx, ly, w, h), paint, row: this.row, callRow: this.callRow });
+    this.addMark({ t: 'rect', ...this.#rectGeometry(lx, ly, w, h), paint, row: this.row, callRow: this.callRow });
   }
 
   /**
@@ -1817,7 +1849,7 @@ export class Interpreter {
       // all pixels of the pattern are white: they print only if it is opaque (IG 16-5, 16-10)
       color = WHITE;
       dens = 0;
-    } else if (type === 2) dens = shadingPercent(id) / 100;
+    } else if (type === 2) dens = (shadingPercent(id) ?? 100) / 100; // no such shade: foreground color (IG 16-16)
     else if (type === 3) {
       image = crossHatch(id);
       dens = image ? density(image) : 1;
@@ -2138,7 +2170,7 @@ export class Interpreter {
     const [ax, ay] = this.toDevice(r.x, r.y);
     const fx = px * this.k;
     const fy = py * this.k;
-    this.marks.push({
+    this.addMark({
       t: 'raster', x: ax, y: ay, q: r.q, fx, fy, width: r.width, height: r.rows, kind: r.kind, stride, data,
       palette: r.palette, paint: this.#paint(s.patternType, s.patternId, at), row: r.row, callRow: this.callRow,
     });
@@ -2559,9 +2591,14 @@ export class Interpreter {
     if (saved) {
       // positions stay at their place on the page when the print direction returns (IG 7-12)
       if (how === 'call' && !reformatted) setPrintDirection(this.s, saved.printDirection);
-      const { x, y, posStack, overlay } = this.s;
+      const { x, y, posStack, overlay, paletteId, palette, paletteStack, savedPalettes } = this.s;
+      // the stack and the store of palettes belong to the printer, not to the environment; only
+      // the active palette and its ID return, in place of a stored one with this ID (Color TRM
+      // 3-4, 3-8); a palette selected from the store goes back there
+      if (paletteId !== saved.paletteId) savedPalettes[paletteId] = palette;
+      delete savedPalettes[saved.paletteId];
       for (const key of Object.keys(this.s)) delete this.s[key];
-      Object.assign(this.s, saved);
+      Object.assign(this.s, saved, { paletteStack, savedPalettes });
       if (how === 'call') {
         // the cursor, its stack and the overlay are not part of the saved environment (IG 18-4)
         this.s.x = reformatted ? 0 : x;
