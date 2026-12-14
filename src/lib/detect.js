@@ -81,7 +81,7 @@ function pjlEnterLanguage(text) {
     let e = text.indexOf('\n', i);
     if (e < 0) e = text.length;
     const line = text.slice(i, e).replace(/\r$/, '');
-    const m = /^@PJL\s+ENTER\s+LANGUAGE\s*=\s*([A-Za-z0-9]+)/i.exec(line);
+    const m = /^@PJL\s+ENTER\s+LANGUAGE\s*=\s*"?\s*([A-Za-z0-9]+)/i.exec(line);
     if (m) return m[1].toUpperCase();
     i = e + 1;
   }

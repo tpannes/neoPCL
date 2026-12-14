@@ -51,6 +51,8 @@ export const HEADER_FORMATS = Object.freeze({
  * @property {string} name Font name (16 characters, trailing blanks removed).
  * @property {number} xResolution Resolution in dots per inch (300 for format 0).
  * @property {number} yResolution Resolution in dots per inch.
+ * @property {{position: number, thickness: number}|null} masterUnderline Underline of a TrueType
+ *   header in ems: position relative to the baseline (negative = below) and thickness.
  * @property {boolean} scalable True for Intellifont and TrueType headers.
  * @property {boolean} bitmap True for bitmap formats 0 and 20.
  */
@@ -75,7 +77,10 @@ export function decodeFontHeader(d) {
   if (format === 20 && d.length >= 68) {
     xRes = u16(64);
     yRes = u16(66);
+    if (!xRes || !yRes) return { header: null, error: `font header with a resolution of ${xRes} × ${yRes} dpi` };
   }
+  // formats 15 and 16: underline on the design grid, whose size is the scale factor (IG 10-5)
+  const tt = (format === 15 || format === 16) && d.length >= 70 && u16(64) > 0;
   const header = {
     size: u16(0),
     format,
@@ -110,6 +115,7 @@ export function decodeFontHeader(d) {
     name: name.replace(/[\s\0]+$/, ''),
     xResolution: xRes,
     yResolution: yRes,
+    masterUnderline: tt ? { position: ((u16(66) << 16) >> 16) / u16(64), thickness: u16(68) / u16(64) } : null,
     scalable: format === 10 || format === 11 || format === 15 || format === 16,
     bitmap: format === 0 || format === 20,
   };
@@ -126,6 +132,16 @@ export function symbolSetName(v) {
   const letter = v % 32;
   const num = Math.floor(v / 32);
   return letter >= 1 && letter <= 26 ? `${num}${String.fromCharCode(64 + letter)}` : `${v}`;
+}
+
+/**
+ * True if a font is unbound: its characters are selected through the symbol set in force (symbol
+ * set 1X = 56, IG 10-11, or font type 10 and 11, IG 10-7).
+ * @param {FontHeader} h Font header.
+ * @returns {boolean} Unbound.
+ */
+export function isUnbound(h) {
+  return h.scalable && (h.symbolSet === 56 || h.fontType >= 10);
 }
 
 /**
@@ -159,8 +175,8 @@ export class SoftFont {
     this.chars = new Map();
     this.permanent = false;
     this.charBytes = 0;
-    /** @type {{at: number, raw: Uint8Array}|null} Descriptor waiting for continuation blocks. */
-    this.pending = null;
+    /** Changes with every character added, continued or deleted. */
+    this.changes = 0;
   }
 
   /**
@@ -172,21 +188,27 @@ export class SoftFont {
    */
   addChar(code, data, at) {
     if (data.length < 2) return 'character descriptor too short';
-    const continuation = data[1] === 1;
-    if (continuation) {
+    if (data[1] !== 0) {
       const list = this.chars.get(code);
       const last = list?.[list.length - 1];
-      if (!last) return 'continuation block without a character';
+      // also after the character was deleted (IG 11-7)
+      if (!last?.raw) return 'continuation block without a character';
       const merged = new Uint8Array(last.raw.length + data.length - 2);
       merged.set(last.raw);
       merged.set(data.subarray(2), last.raw.length);
       last.raw = merged;
       last.glyph = null;
+      this.changes++;
       this.charBytes += data.length - 2;
       return null;
     }
+    // characters turned differently than the font are discarded (IG 11-11)
+    if (this.header.bitmap && data[0] === 4 && data.length > 4 && data[4] !== this.header.orientation) {
+      return `character orientation ${data[4]} differs from the font's orientation ${this.header.orientation}`;
+    }
     let list = this.chars.get(code);
     if (!list) this.chars.set(code, (list = []));
+    this.changes++;
     list.push({ at, raw: data.slice(), glyph: null });
     this.charBytes += data.length;
     return null;
@@ -201,6 +223,7 @@ export class SoftFont {
   deleteChar(code, at) {
     let list = this.chars.get(code);
     if (!list) this.chars.set(code, (list = []));
+    this.changes++;
     list.push({ at, raw: null, glyph: null });
   }
 

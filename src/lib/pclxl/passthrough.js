@@ -21,7 +21,7 @@ import { applyFormat, homeCursor, pageSize, U } from '../pcl/state.js';
 import { measureUnit } from './media.js';
 
 /** PCL 5 page control commands a snippet may not use (XL30 §2.2.1.2.2). */
-const PAGE_CONTROL = new Set(['&lA', '&lO', '&lS', '&lH', '&lM', '&lG', '&lT', '&lU', '&lZ', '&lX']);
+const PAGE_CONTROL = new Set(['&lA', '&lO', '&lS', '&lH', '&lM', '&lG', '&lT', '&lU', '&lZ', '&lX', '&lP', '&aG', '&aW']);
 
 /**
  * PCL 5 state and marks of the passthrough snippets of one PCL XL page.
@@ -103,28 +103,38 @@ export class Passthrough {
     Object.assign(s, d);
     s.side = p.side ?? 0;
     applyFormat(s);
-    if (!p.pageSize && p.size) {
-      // custom paper: the default offsets of Letter, the size of the XL page
-      const dw = p.size.width - s.physW;
-      const dl = p.size.length - s.physH;
-      s.physW = p.size.width;
-      s.physH = p.size.length;
-      if (s.orientation & 1) {
-        s.logW += dl;
-        s.logH += dw;
-      } else {
-        s.logW += dw;
-        s.logH += dl;
-      }
-      s.oriW = s.logW;
-      s.oriH = s.logH;
-      s.rightMargin = s.logW;
-    }
+    this.#paper();
     // PCL unit = UnitsPerMeasure at first; top margin 1/6 inch on every page (XL30 §2.2.2)
     const units = p.xl?.units?.[0];
     if (first && units > 0) s.unit = measureUnit(p.xl.measure ?? 0) / units;
     s.topMargin = U / 6;
     homeCursor(s);
+  }
+
+  /**
+   * Paper without a PCL 5 size code (custom and some Japanese sizes): the logical page has the
+   * default offsets of Letter and the size of the PCL XL page.
+   * @returns {void}
+   */
+  #paper() {
+    const { page: p, interp: { s } } = this;
+    if (p.pageSize || s.pageSize || !p.size) return;
+    const dw = p.size.width - s.physW;
+    const dl = p.size.length - s.physH;
+    if (!dw && !dl) return;
+    s.physW = p.size.width;
+    s.physH = p.size.length;
+    if (s.orientation & 1) {
+      s.logW += dl;
+      s.logH += dw;
+    } else {
+      s.logW += dw;
+      s.logH += dl;
+    }
+    s.oriW = s.logW;
+    s.oriH = s.logH;
+    s.rightMargin = s.logW;
+    s.textLength = Math.floor((s.logH - U) / s.vmi);
   }
 
   /**
@@ -245,6 +255,7 @@ export class Passthrough {
       if (t.dataOffset !== undefined) t.dataOffset = this.#jobOffset(t.dataOffset);
       if (this.wholeJob) {
         it.token(t, this.row);
+        this.#paper(); // a reset returned to the page's paper
         return;
       }
       if (t.kind === 'param' && PAGE_CONTROL.has(t.entry?.key)) return;
@@ -255,6 +266,7 @@ export class Passthrough {
       it.done = false;
       // a reset (Esc E) returns to the defaults, which hold the page's paper and orientation
       it.token(t, this.row);
+      this.#paper();
     };
     this.tk = new Tokenizer(onToken, { keepData: true, holdData: true, ...it.textOptions() });
     this.tk.atStart = false; // PCL 5 data, never a PCL XL stream header

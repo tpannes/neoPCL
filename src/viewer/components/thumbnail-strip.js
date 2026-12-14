@@ -185,7 +185,11 @@ export class ThumbnailStrip {
    * @returns {void}
    */
   invalidate() {
-    for (const v of this.cells.values()) v.drawn = false;
+    for (const v of this.cells.values()) {
+      v.drawn = false;
+      v.version = (v.version ?? 0) + 1;
+    }
+    for (const n of this.visible) this.#draw(n);
   }
 
   // ---------------------------------------------------------------- mode and rows
@@ -358,16 +362,18 @@ export class ThumbnailStrip {
     const v = this.cells.get(n);
     if (!v || v.drawn) return;
     v.drawn = true;
+    const version = v.version;
     const scale = this.#scale(v.page);
     try {
       const img = await this.client.request({ method: 'job.renderPage', args: [this.jobId, n, { scale }], priority: 'low' });
-      if (this.cells.get(n) !== v) return; // the list was built again meanwhile
+      // the list was built again or the fonts changed meanwhile
+      if (this.cells.get(n) !== v || v.version !== version) return;
       v.scale = scale;
       v.canvas.width = img.width;
       v.canvas.height = img.height;
       v.canvas.getContext('2d').putImageData(new ImageData(img.pixels, img.width, img.height), 0, 0);
     } catch {
-      v.drawn = false;
+      if (v.version === version) v.drawn = false;
     }
   }
 }

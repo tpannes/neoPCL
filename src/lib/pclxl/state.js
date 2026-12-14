@@ -125,8 +125,9 @@ export function defaultState(ctm, pageClip) {
     ctm,
     defaultCtm: ctm,
     cursor: [0, 0],
-    // current path: subpaths of device points
+    // current path: subpaths of device points; `newSubpath`: SetCursor started another one
     path: [],
+    newSubpath: false,
     // clip: rectangle (always) and path parts intersected with it (null = rectangle only)
     clip: { rect: pageClip.slice(), parts: null },
     pageClip,
@@ -170,4 +171,14 @@ export function pushState(gs) {
   // so do the characters TextPath put into it (page text once the path is painted)
   const pathChars = gs.pathChars?.path === gs.path ? { path, chars: gs.pathChars.chars } : null;
   return { ...gs, cursor: gs.cursor.slice(), path, pathClip, pathChars };
+}
+
+/**
+ * Color space of a ColorSpace attribute as neoPCL handles it (App. G: 1 gray, 2 RGB). Printer
+ * drivers also send 6 (eSRGB), an RGB space that the reference does not list.
+ * @param {number} v ColorSpace value.
+ * @returns {number} 1, 2 or the value itself if it is unknown.
+ */
+export function colorSpaceOf(v) {
+  return v === 6 ? 2 : v;
 }

@@ -219,7 +219,8 @@ function decodeRows(f, a, data, out, st, jpeg) {
       const end = packBits(data, 0, data.length, src, 0);
       if (end < src.length) src = src.subarray(0, Math.max(0, end));
     }
-    const rows = Math.min(count, Math.floor(src.length / padded) + (src.length % padded >= f.rowBytes ? 1 : 0));
+    // an image without width has no row data
+    const rows = padded ? Math.min(count, Math.floor(src.length / padded) + (src.length % padded >= f.rowBytes ? 1 : 0)) : count;
     for (let y = 0; y < rows; y++) putRow(f, src, y * padded, out, start + y);
     return { rows, complete: rows === count };
   }

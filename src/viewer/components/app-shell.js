@@ -298,6 +298,7 @@ export class AppShell extends HTMLElement {
     this.pageBar.hidden = !job || rejected || inspector;
     this.inspectorBtn.disabled = !job || rejected;
     this.fontsBtn.disabled = !job;
+    this.pagesTab.disabled = rejected;
     this.pagesTab.setAttribute('aria-pressed', String(!inspector));
     this.inspectorBtn.setAttribute('aria-pressed', String(inspector));
   }
@@ -488,6 +489,8 @@ export class AppShell extends HTMLElement {
     this.#updateBanner(job);
     this.#updateRejected(job);
     this.search.refresh();
+    // commands listed while indexing: show the complete list
+    if (this.inspector.loaded && job.summary.state !== 'rejected') this.inspector.refresh();
   }
 
   /**
@@ -553,7 +556,8 @@ export class AppShell extends HTMLElement {
     const fonts = toLibraryFonts(await listUserFonts());
     let errors = [];
     for (const job of this.jobs.values()) {
-      if (!job.summary || job.summary.state === 'rejected') continue;
+      // a job still being indexed gets them too
+      if (job.summary?.state === 'rejected') continue;
       const res = await this.client.call('job.setUserFonts', job.jobId, fonts);
       if (job.jobId === this.jobId) errors = res.errors;
     }
@@ -715,7 +719,7 @@ export class AppShell extends HTMLElement {
     const job = this.#job();
     if (show && (!job || job.summary?.state === 'rejected')) return;
     this.inspector.element.hidden = !show;
-    this.pageView.element.hidden = show;
+    this.pageView.element.hidden = show || job?.summary?.state === 'rejected';
     this.#updatePanels();
     this.#updateBars();
     if (show && !this.inspector.loaded) {

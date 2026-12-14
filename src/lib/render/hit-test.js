@@ -140,7 +140,7 @@ function glyphOpaqueAt(m, x, y) {
   if (!m.paint?.st || !g?.bits) return true;
   const [u, v] = localOf(m, x + 0.5, y + 0.5);
   const col = Math.floor(u / m.f - g.left);
-  const row = Math.floor(v / m.f + g.top);
+  const row = Math.floor(v / (m.fy ?? m.f) + g.top);
   if (col < 0 || row < 0 || col >= g.width || row >= g.height) return false;
   return ((g.bits[row * g.stride + (col >> 3)] >> (7 - (col & 7))) & 1) === 1;
 }

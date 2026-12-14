@@ -53,7 +53,11 @@ export function decodeCid(d) {
   const bitsPerIndex = d[2];
   if (!(space in COLOR_SPACES)) return { palette: null, error: `unknown CID color space ${space}` };
   if (!(encoding in ENCODINGS)) return { palette: null, error: `unknown CID pixel encoding ${encoding}` };
+  const indexed = encoding === 0 || encoding === 1;
+  // invalid configurations are ignored (IG 14-15, 14-16)
+  if (indexed && (bitsPerIndex < 1 || bitsPerIndex > 8)) return { palette: null, error: `${bitsPerIndex} bits per index are not between 1 and 8` };
   const bitsPerPrimary = [d[3], d[4], d[5]];
+  if (!indexed && bitsPerPrimary.some((b) => b > 16)) return { palette: null, error: `${bitsPerPrimary.join(', ')} bits per primary are too many` };
   const white = [];
   const black = [];
   // short form defaults (Color TRM 2-17): device RGB has white at the maximum value, device
@@ -79,14 +83,13 @@ export function decodeCid(d) {
     const dv = new DataView(d.buffer, d.byteOffset, d.byteLength);
     labRange = [0, 1, 2].map((i) => [dv.getFloat32(6 + i * 8, false), dv.getFloat32(10 + i * 8, false)]);
   }
-  const indexed = encoding === 0 || encoding === 1;
   const palette = {
     labRange,
     mode: 0,
     space: ['RGB', 'CMY', 'RGB', 'Lab', 'YCC'][space],
     spaceCode: space,
     encoding,
-    bitsPerIndex: indexed ? Math.max(1, Math.min(8, bitsPerIndex)) : bitsPerIndex,
+    bitsPerIndex,
     bitsPerPrimary,
     white,
     black,

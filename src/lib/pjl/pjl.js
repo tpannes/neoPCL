@@ -153,6 +153,8 @@ export class PjlState {
     this.current = emptySettings();
     /** True once a language was entered. */
     this.entered = false;
+    /** True after PJL lines that entered no language: the next print data uses the environment they leave. */
+    this.pending = false;
     /** @type {{offset: number, settings: object}[]} The environment at every ENTER LANGUAGE. */
     this.entries = [];
     /** @type {PjlSettings} */
@@ -179,6 +181,7 @@ export class PjlState {
     const c = parsePjlLine(text, offset);
     if (length !== undefined) c.length = length;
     this.commands.push(c);
+    this.pending = c.command !== 'ENTER';
     const s = this.settings;
     if (c.command === 'JOB' && s.jobName === null && c.name) s.jobName = c.name;
     if (c.command === 'ENTER' && c.variables.LANGUAGE) s.language = c.variables.LANGUAGE.toUpperCase();
@@ -194,6 +197,20 @@ export class PjlState {
     }
     if (c.command === 'ENTER' || !this.entered) Object.assign(s, this.#public());
     return c;
+  }
+
+  /**
+   * Print data starts. Without an ENTER LANGUAGE the printer enters its default language here:
+   * the data prints with the current environment (PJL TRM pp. 6-2, 6-3), which a reset condition
+   * after the job (EOJ, RESET) does not change any more.
+   * @param {number} offset Byte offset of the data.
+   * @returns {void}
+   */
+  begin(offset) {
+    if (!this.pending) return;
+    this.pending = false;
+    this.entries.push({ offset, settings: this.#public() });
+    this.entered = true;
   }
 }
 

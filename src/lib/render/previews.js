@@ -91,8 +91,9 @@ function xlGlyphImage(store, name, code, at) {
   if (!c) return null;
   if (c.kind === 'bitmap') return c.width && c.height ? { ...bitsToImage(c), resolution: header.resolution } : null;
   if (header.bitmap || !header.tables) return null;
-  const tt = new XlTrueType(header);
-  tt.add(c);
+  // the parts of a composite glyph may be downloaded after it
+  const tt = new XlTrueType(header, [...(font.chars ?? []), { at: Infinity, data: data.data }]);
+  tt.sync(Infinity);
   const s = TT_EM / tt.ttf.unitsPerEm;
   const g = rasterizeOutline(tt.ttf.outline(c.gid), s, s, (c.advance ?? tt.ttf.advance(c.gid)) * s, 300);
   return g.width && g.height ? { ...bitsToImage(g), resolution: 300 } : null;

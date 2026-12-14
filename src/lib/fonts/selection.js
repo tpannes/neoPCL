@@ -58,12 +58,14 @@ function near(list, cost, tolerance) {
  * @param {{symbolSet: number, spacing: number, pitch: number, height: number, style: number,
  *   weight: number, typeface: number}} sel Requested characteristics.
  * @param {Candidate[]} candidates Candidates.
+ * @param {boolean} [known] True if the requested symbol set is known (built in or downloaded), so
+ *   that an unbound font can print it.
  * @returns {Candidate|null} The chosen font.
  */
-export function chooseFont(sel, candidates) {
+export function chooseFont(sel, candidates, known = !!unicodeTable(sel.symbolSet)) {
   if (!candidates.length) return null;
   let list = candidates;
-  list = best(list, (c) => (c.symbolSet === null ? (unicodeTable(sel.symbolSet) ? 0 : 1) : c.symbolSet === sel.symbolSet ? 0 : 1));
+  list = best(list, (c) => (c.symbolSet === null ? (known ? 0 : 1) : c.symbolSet === sel.symbolSet ? 0 : 1));
   list = best(list, (c) => (c.spacing === sel.spacing ? 0 : 1));
   // pitch (IG 9-5, item 4): the closest greater pitch, else the closest smaller one
   if (sel.spacing === 0) list = best(list, (c) => (c.scalable || c.spacing !== 0 ? 0 : directed(c.pitch - sel.pitch, 0.05, true)));

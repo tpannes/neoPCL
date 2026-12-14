@@ -64,14 +64,15 @@ export class ExportDialog {
    */
   #pages() {
     const count = this.job.pages.length;
+    if (!count) return [];
     if (this.which.value === 'current') return [this.current];
     if (this.which.value === 'all') return Array.from({ length: count }, (_, i) => i + 1);
     const out = new Set();
     for (const part of this.range.value.split(',')) {
       const m = /^\s*(\d+)\s*(?:-\s*(\d+))?\s*$/.exec(part);
       if (!m) continue;
-      const a = Number(m[1]);
-      const b = Number(m[2] ?? m[1]);
+      // a range may be written backwards (5-3)
+      const [a, b] = [Number(m[1]), Number(m[2] ?? m[1])].sort((x, y) => x - y);
       for (let n = Math.max(1, a); n <= Math.min(count, b); n++) out.add(n);
     }
     return [...out].sort((x, y) => x - y);
@@ -84,7 +85,10 @@ export class ExportDialog {
    */
   async #run() {
     const pages = this.#pages();
-    if (!pages.length) return;
+    if (!pages.length) {
+      this.progress.textContent = t('export.noPages');
+      return;
+    }
     const run = ++this.runId;
     // the dialog closes at once, its close event comes later: a closed dialog ends the run too
     const live = () => this.runId === run && this.element.open;

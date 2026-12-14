@@ -94,7 +94,7 @@ export const UNICODE_SET = 590;
 /**
  * The encoding of every font of a job.
  * @param {{name: string, symbolSet: number|null, unicode: Uint16Array|null, unmappable?: boolean}[]}
- *   fonts Fonts (one per name); `unmappable`: codes are glyph IDs only.
+ *   fonts Fonts; `unmappable`: codes are glyph IDs only.
  * @param {{codePage: string, reason: string, scores: object}|null} detected Detection result for
  *   fonts with unknown symbol sets (null when there are none).
  * @param {Map<string, string>} overrides Font name → code page chosen by the user.

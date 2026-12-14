@@ -219,8 +219,13 @@ export class Tokenizer {
       if (this.atCommand) {
         this.atCommand = false;
         if (b === ESC) {
+          this.lead = true;
           const r = this.#escape(buf, base, i, final);
-          if (r < 0) return i;
+          if (r < 0) {
+            // the rest of the command comes with the next slice
+            this.atCommand = true;
+            return i;
+          }
           i = r;
           continue;
         }
@@ -570,22 +575,31 @@ export class Tokenizer {
       return partStart;
     };
     for (;;) {
-      // value field: spaces are allowed before the number (also after a sign)
+      // value field: spaces are allowed before the number (also after a sign). Once started it is
+      // closed by any character from SPACE to -, /, : to ? or a second decimal point; what
+      // follows up to the parameter character is not used (IG 4-3, 4-4)
       const vStart = j;
+      let vEnd = -1;
       let number = false;
+      let point = false;
       while (j < n) {
         const b = buf[j];
-        if (b >= 0x30 && b <= 0x39) number = true;
-        else if (b === 0x2e) number = true;
-        else if (b === 0x20) {
-          if (number) break;
-        } else if (b !== 0x2b && b !== 0x2d) break;
+        if (b < 0x20 || b > 0x3f) break;
+        if (vEnd < 0) {
+          const digit = (b >= 0x30 && b <= 0x39) || (b === 0x2e && !point);
+          if (digit) {
+            number = true;
+            point ||= b === 0x2e;
+          } else if (number) vEnd = j;
+          else if (b !== 0x20 && b !== 0x2b && b !== 0x2d) break;
+        }
         j++;
       }
       if (j >= n) return needMore();
-      const raw = latin1(buf, vStart, j - vStart).replaceAll(' ', '');
+      const raw = latin1(buf, vStart, (vEnd < 0 ? j : vEnd) - vStart).replaceAll(' ', '');
       const pc = buf[j];
-      if (!(pc >= 0x40 && pc <= 0x7e)) {
+      // 0x5F is neither a parameter (0x60-0x7E) nor a terminating character (0x40-0x5E)
+      if (!(pc >= 0x40 && pc <= 0x7e && pc !== 0x5f)) {
         // not a parameter character: malformed sequence, resynchronize after it
         this.#emit({ kind: 'unknown', offset: base + partStart, length: Math.max(1, j - partStart), entry: BY_KEY.get('UNKNOWN') });
         return Math.max(j, partStart + 1);
@@ -603,12 +617,13 @@ export class Tokenizer {
         kind: 'param', offset: base + partStart, length: j - partStart, entry, param, group, term, value, raw,
         signed: raw.startsWith('+') || raw.startsWith('-'), combined, data: null,
       };
-      if (entry?.dataKind || (param === '&' && group === 'p' && term === 'X')) {
+      // the data of an unknown command ending in W is skipped with it (IG 4-5)
+      if (entry?.dataKind || (!entry && term === 'W') || (param === '&' && group === 'p' && term === 'X')) {
         // the sign of a CRD value field is ignored (IG 15-2)
-        const count = Math.max(0, Math.trunc(entry?.absLength ? Math.abs(value) : value));
+        const count = Math.max(0, Math.trunc(entry?.absLength || !entry ? Math.abs(value) : value));
         fields.dataOffset = base + j;
         fields.dataLength = count;
-        const needed = this.keepData || ((NEEDED_DATA.has(entry?.dataKind ?? 'text') || this.needData?.(entry)) && count <= MAX_NEEDED);
+        const needed = this.keepData || ((NEEDED_DATA.has(entry ? entry.dataKind ?? 'text' : 'unknown') || this.needData?.(entry)) && count <= MAX_NEEDED);
         if (j + count > n) {
           if (!final && needed && (!this.keepData || this.holdData)) {
             // collect the whole block first

@@ -78,8 +78,11 @@ test('spaces before the number of a value field are skipped', () => {
   assert.deepEqual(ts.map((t) => t.kind), ['param', 'param', 'text']);
   assert.deepEqual(ts.slice(0, 2).map((t) => `${t.term}:${t.value}:${t.signed}`), ['X:100:false', 'Y:-5:true']);
   assertCoverage(ts, d.length);
-  // a space after the number still ends the field: the sequence is malformed
-  assert.equal(tokens(bytes(`${'\x1b'}*p1 X`))[0].kind, 'unknown');
+  // trailing spaces are stripped, and a "/" ends the field (IG 4-4, examples)
+  for (const [field, value] of [['1 ', 1], [' 009 ', 9], ['4./25', 4], ['4.75', 4.75]]) {
+    const [t] = tokens(bytes(`${'\x1b'}*p${field}X`));
+    assert.deepEqual([t.kind, t.term, t.value], ['param', 'X', value], field);
+  }
 });
 
 test('Define Logical Page and Palette Configuration carry data blocks', () => {

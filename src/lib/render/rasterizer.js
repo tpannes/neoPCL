@@ -143,8 +143,9 @@ function drawnBounds(m) {
   if (m.t === 'glyph') {
     u0 = m.g.left * m.f;
     u1 = (m.g.left + m.g.width) * m.f;
-    v0 = -m.g.top * m.f;
-    v1 = (-m.g.top + m.g.height) * m.f;
+    const fy = m.fy ?? m.f;
+    v0 = -m.g.top * fy;
+    v1 = (-m.g.top + m.g.height) * fy;
   } else {
     u0 = 0;
     u1 = m.width * m.fx;
@@ -214,7 +215,7 @@ function drawBand(ctx, m, band) {
   if (m.t === 'rect') {
     depositor(m.x, m.y, m.x + m.w, m.y + m.h, 0, 0, 0);
   } else if (m.t === 'glyph') {
-    drawBitmapRuns(m, m.g.bits, m.g.stride, m.g.width, m.g.height, m.g.left * m.f, -m.g.top * m.f, m.f, m.f,
+    drawBitmapRuns(m, m.g.bits, m.g.stride, m.g.width, m.g.height, m.g.left * m.f, -m.g.top * (m.fy ?? m.f), m.f, m.fy ?? m.f,
       null, p.st, depositor, ctx, band);
   } else if (m.t === 'raster') {
     drawRaster(m, depositor, ctx, band);
@@ -392,6 +393,7 @@ function patternShare(ctx, p) {
   // columns turn with the orientation); without axes the pattern is upright
   const [ax, ay, bx, by] = p.axes ?? [f, 0, 0, f];
   const det = ax * by - ay * bx;
+  if (!(Math.abs(det) > 1e-12)) return null; // a pattern scaled to nothing has no dots to show
   const { width, height, stride, bits } = img;
   const at = (dx, dy) => {
     const x = dx - rx;
@@ -435,6 +437,7 @@ function patternTexels(ctx, p) {
   const [rx, ry] = p.ref;
   const [ax, ay, bx, by] = p.axes;
   const det = ax * by - ay * bx;
+  if (!(Math.abs(det) > 1e-12)) return null;
   const { width, height } = t;
   return {
     n: m * m,
@@ -477,7 +480,7 @@ function texelDepositor(ctx, band, acc, bw, p, texels) {
     const ix1 = Math.min(band.x1, Math.ceil(fx1));
     const iy1 = Math.min(band.y1, Math.ceil(fy1));
     if (ix1 <= ix0 || iy1 <= iy0) return;
-    const skipWhite = p.pt && sr === 0 && sg === 0 && sb === 0;
+    const skipWhite = p.pt && !(sr === 255 && sg === 255 && sb === 255);
     for (let y = iy0; y < iy1; y++) {
       const wy = Math.min(fy1, y + 1) - Math.max(fy0, y);
       if (wy <= 0) continue;
@@ -522,7 +525,7 @@ function makeDepositor(ctx, band, acc, bw, p, tex) {
   const indep = independentOfD(rop);
   const dens = tex.density;
   const parts = [];
-  // texture parts: [weight, texture color, skipIfSourceBlack]
+  // texture parts: [weight, texture color, transparent where the source is not white] (IG 16-5)
   if (dens >= 1) parts.push([1, tex.on]);
   else if (dens <= 0) parts.push([1, tex.off, p.pt]);
   else {
@@ -544,9 +547,9 @@ function makeDepositor(ctx, band, acc, bw, p, tex) {
     const ix1 = Math.min(band.x1, Math.ceil(fx1));
     const iy1 = Math.min(band.y1, Math.ceil(fy1));
     if (ix1 <= ix0 || iy1 <= iy0) return;
-    const sourceBlack = sr === 0 && sg === 0 && sb === 0;
-    for (const [w, t, skipBlack] of parts) {
-      if (skipBlack && sourceBlack) continue;
+    const sourceWhite = sr === 255 && sg === 255 && sb === 255;
+    for (const [w, t, transparent] of parts) {
+      if (transparent && !sourceWhite) continue;
       if (indep) {
         res[0] = rop3(rop, sr, t[0], 0);
         res[1] = rop3(rop, sg, t[1], 0);
@@ -605,7 +608,7 @@ function patternDepositor(ctx, band, acc, bw, p, tex, share) {
     const ix1 = Math.min(band.x1, Math.ceil(fx1));
     const iy1 = Math.min(band.y1, Math.ceil(fy1));
     if (ix1 <= ix0 || iy1 <= iy0) return;
-    const skipOff = p.pt && sr === 0 && sg === 0 && sb === 0;
+    const skipOff = p.pt && !(sr === 255 && sg === 255 && sb === 255);
     for (let y = iy0; y < iy1; y++) {
       const wy = Math.min(fy1, y + 1) - Math.max(fy0, y);
       if (wy <= 0) continue;

@@ -67,8 +67,10 @@ export function createGlState(pf) {
     abs: true,
     wu: 0, // 0 metric (mm), 1 relative (% of the P1–P2 diagonal)
     pw: { all: DEFAULT_WIDTH_MM, pens: {} },
+    // polygon buffer: subpolygons {pts: number[] in plotter units, down: boolean[] per edge}, and
+    // in polygon mode the one being defined (`pm.cur`)
     savedPm: null,
-    pm: null, // polygon buffer: {polys: number[][], cur: number[]|null} in plotter units
+    pm: null,
     entered: false,
     cr: [0, 255, 0, 255, 0, 255], // color range (CR)
     rf: {}, // raster fill patterns by index: density
@@ -96,8 +98,12 @@ export function defaultValues(gl) {
   gl.ltPrev = { type: null, len: 4, mode: 0 };
   gl.ul = {};
   gl.pm = null;
+  gl.savedPm = null;
   gl.tr = 1;
   gl.sv = { type: 0, a: 0, b: 0 };
+  gl.ftOptions = {}; // options given before, by fill type
+  gl.svOptions = {}; // and by screen type
+  gl.rf = {};
   gl.mc = null;
   gl.sm = null;
   gl.label = {
@@ -160,7 +166,9 @@ export function frameChanged(gl, pf) {
   gl.iw = null;
   gl.iwUser = null;
   gl.pm = null;
+  gl.savedPm = null;
   gl.pen = toRotation(gl.ro, 0, 0, pf);
+  gl.label.crPoint = gl.pen.slice();
 }
 
 /**

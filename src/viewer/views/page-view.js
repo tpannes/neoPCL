@@ -83,8 +83,15 @@ export class PageView {
    */
   addPage(page) {
     this.pages.push(page);
-    if (this.pages.length <= 3 || this.pages.length % 25 === 0) this.#layout();
-    else this.#appendRow([page.number]);
+    const z = this.z;
+    // only a page that changes the fit zoom needs a new layout (the first 50 decide it)
+    const fits = this.pages.length > 1 && this.element.clientWidth > 0 && this.pages.length <= 50;
+    if (fits) this.#computeZoom();
+    if (this.pages.length === 1 || Math.abs(this.z - z) > 1e-9) {
+      const top = this.element.scrollTop / z;
+      this.#layout();
+      if (top > 0) this.element.scrollTop = top * this.z;
+    } else this.#appendRow([page.number]);
   }
 
   /**
@@ -279,7 +286,12 @@ export class PageView {
    * @returns {void}
    */
   invalidate() {
-    for (const b of this.boxes.values()) b.scale = 0;
+    for (const b of this.boxes.values()) {
+      // a drawing on its way still shows the old fonts
+      if (b.pending) this.client.cancel(b.pending.requestId);
+      b.pending = null;
+      b.scale = 0;
+    }
     this.#renderVisible();
   }
 
@@ -307,7 +319,7 @@ export class PageView {
       return;
     }
     const rows = this.#rows();
-    const first = rows[Math.max(0, this.current - 1)] ?? rows[0];
+    const first = rows.find((r) => r.includes(this.current)) ?? rows[0];
     if (!first) return;
     const gap = 12;
     const widest = Math.max(...rows.slice(0, 50).map((r) => r.reduce((w, n) => w + (this.#page(n)?.widthDots ?? 4960), 0) + (r.length - 1) * gap * (this.deviceDpi / CSS_DPI)));

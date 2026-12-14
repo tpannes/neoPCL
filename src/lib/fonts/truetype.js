@@ -42,6 +42,9 @@ export class TrueTypeFont {
     const os2 = tables.get('OS/2');
     this.weightClass = os2 && os2.length >= 6 ? u16(os2, 4) : 400;
     this.italic = os2 && os2.length >= 64 ? (u16(os2, 62) & 1) !== 0 : false;
+    const post = tables.get('post');
+    /** Top of the underline relative to the baseline in font units (negative = below), or null. */
+    this.underlinePosition = post && post.length >= 12 ? s16(post, 8) : null;
     this.cmaps = readCmaps(tables.get('cmap'));
     /** @type {Map<number, Contour[]|null>} */
     this.outlines = new Map();
@@ -88,8 +91,8 @@ export class TrueTypeFont {
 
   /**
    * The Unicode code point a glyph stands for, from the font's text cmaps (not the symbol cmap,
-   * whose codes are U+F0xx): the lowest code point that maps to the glyph. The reverse table is
-   * built on first use.
+   * whose codes are U+F0xx): the lowest code point that maps to the glyph in the best cmap that
+   * has it. The reverse table is built on first use.
    * @param {number} gid Glyph index.
    * @returns {number|null} Code point, or null if no text cmap maps to the glyph.
    */
@@ -98,10 +101,12 @@ export class TrueTypeFont {
       this.reverse = new Map();
       for (const m of this.cmaps) {
         if (m.symbol) continue;
+        const found = new Map();
         for (let cp = 0xffff; cp >= 0x20; cp--) {
           const g = m.lookup(cp);
-          if (g) this.reverse.set(g, cp);
+          if (g) found.set(g, cp);
         }
+        for (const [g, cp] of found) if (!this.reverse.has(g)) this.reverse.set(g, cp);
       }
     }
     return this.reverse.get(gid) ?? null;
@@ -587,10 +592,29 @@ function readCmaps(t) {
     else if (platform === 3 && encoding === 0) rank = 4;
     else if (platform === 1 && encoding === 0) rank = 5;
     if (rank < 0) continue;
-    const lookup = cmapLookup(t, off, format);
+    const codes = cmapLookup(t, off, format);
+    // the codes of a Macintosh subtable are Mac Roman, not Unicode
+    const lookup = codes && platform === 1 ? (cp) => { const c = macRoman(cp); return c < 0 ? 0 : codes(c); } : codes;
     if (lookup) found.push({ rank, lookup, symbol: platform === 3 && encoding === 0 });
   }
   return found.sort((a, b) => a.rank - b.rank);
+}
+
+/** Unicode code point → Mac Roman code, for the codes from 0x80 (built on first use). */
+let MAC_ROMAN = null;
+
+/**
+ * Mac Roman code of a Unicode code point.
+ * @param {number} cp Code point.
+ * @returns {number} Code, or -1 if Mac Roman does not have the character.
+ */
+function macRoman(cp) {
+  if (cp < 0x80) return cp;
+  if (!MAC_ROMAN) {
+    const upper = new TextDecoder('macintosh').decode(Uint8Array.from({ length: 128 }, (_, i) => 0x80 + i));
+    MAC_ROMAN = new Map([...upper].map((ch, i) => [ch.codePointAt(0), 0x80 + i]));
+  }
+  return MAC_ROMAN.get(cp) ?? -1;
 }
 
 /**

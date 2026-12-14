@@ -52,6 +52,11 @@ async function run(mode, fn) {
       db.close();
       reject(tx.error);
     };
+    // e.g. the storage quota is used up: no error event, only abort
+    tx.onabort = () => {
+      db.close();
+      reject(tx.error ?? new Error('transaction aborted'));
+    };
   });
 }
 

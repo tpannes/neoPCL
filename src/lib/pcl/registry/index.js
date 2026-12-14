@@ -191,7 +191,7 @@ const TABLE = [
 
   // Color (IG chapters 14 and 15)
   ['*rU', 'Simple Color', 'color', 'IG 14-13', { values: { '-4': 'KCMY palette', '-3': 'CMY palette', 1: 'Black and white', 3: 'RGB palette' } }],
-  ['*vW', 'Configure Image Data (CID)', 'color', 'IG 14-15', { dataKind: 'cid' }],
+  ['*vW', 'Configure Image Data (CID)', 'color', 'IG 14-15', { dataKind: 'cid', absLength: true }],
   ['*vA', 'Color Component 1', 'color', 'IG 14-36'],
   ['*vB', 'Color Component 2', 'color', 'IG 14-36'],
   ['*vC', 'Color Component 3', 'color', 'IG 14-36'],

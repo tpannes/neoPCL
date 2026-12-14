@@ -178,7 +178,7 @@ export class XlScanner {
           break;
         }
         // attribute ID
-        let k = v.end;
+        let k = skipWhite(buf, v.end);
         if (k >= n && !final) return more(rowStart);
         let id;
         if (buf[k] === ATTR_UBYTE) {
@@ -290,6 +290,11 @@ export class XlScanner {
     let e = s;
     while (e < n && e - s < MAX_HEADER && buf[e] !== 0x0a && buf[e] !== ESC) e++;
     if (e >= n && !final) return -1;
+    // the comment of a header can be longer; the header ends with its line
+    if (e - s >= MAX_HEADER && /^[()'] ?HP-PCL XL;/.test(String.fromCharCode(...buf.subarray(s, s + 12)))) {
+      while (e < n && buf[e] !== 0x0a && buf[e] !== ESC) e++;
+      if (e >= n && !final) return -1;
+    }
     this.expectHeader = false;
     const end = e < n && buf[e] === 0x0a ? e + 1 : e;
     let text = '';
@@ -328,6 +333,7 @@ export function readValue(buf, dv, j, le) {
   if (t.shape === 'xy') count = 2;
   else if (t.shape === 'box') count = 4;
   else if (t.shape === 'array') {
+    p = skipWhite(buf, p);
     if (p >= n) return null;
     if (buf[p] === 0xc0) {
       if (p + 2 > n) return null;
@@ -364,6 +370,17 @@ function elem(dv, p, type, le) {
     case 'sint32': return dv.getInt32(p, le);
     default: return dv.getFloat32(p, le);
   }
+}
+
+/**
+ * Position of the next byte that is no white space (it may stand before any tag, XL20 §2.8.3.5).
+ * @param {Uint8Array} buf Bytes.
+ * @param {number} i Position.
+ * @returns {number} Position.
+ */
+function skipWhite(buf, i) {
+  while (i < buf.length && isWhiteSpace(buf[i])) i++;
+  return i;
 }
 
 /**

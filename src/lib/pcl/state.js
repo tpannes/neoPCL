@@ -143,7 +143,7 @@ export function createState(defaults = {}) {
     fontSel: [{ id: null, symbolSet: 277, spacing: 0, pitch: 10, height: 12, style: 0, weight: 0, typeface: 4099 },
       { id: null, symbolSet: 277, spacing: 0, pitch: 10, height: 12, style: 0, weight: 0, typeface: 4099 }],
     activeFont: 0, // 0 primary, 1 secondary
-    hmiFont: null, // font the HMI was last taken from (IG 5-10)
+    hmiFont: null, // font the HMI was last taken from, null after a font change, 'set' after Esc&k#H (IG 7-14)
     underline: 0, // 0 off, 1 fixed, 3 floating
     textParsing: 0, // text parsing method (IG 5-17)
     display: false, // display functions mode (IG 5-11)
@@ -160,7 +160,7 @@ export function createState(defaults = {}) {
     areaPattern: 0, // *c#G
     patternType: 0, // *v#T: 0 solid fg, 1 solid white, 2 shading, 3 cross-hatch, 4 user pattern
     patternId: 0, // value of the last *c#G used with *v#T
-    patternRef: { x: 0, y: 0, rotate: 0 },
+    patternRef: { x: 0, y: 0, rotate: 1 }, // *p#R: position at print direction 0; patterns turn with the direction (IG 16-21)
     userPatternId: 0,
     sourceTransparent: true, // *v#N: 0 = transparent (default)
     patternTransparent: true, // *v#O

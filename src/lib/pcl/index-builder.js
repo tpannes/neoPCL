@@ -62,7 +62,6 @@ export async function buildIndex(source, o = {}) {
   const pages = [];
   const sliceSize = o.sliceSize ?? SLICE_SIZE;
   const result = { commands, store, pjl, pages, diagnostics, size: source.size, complete: false };
-  o.onStart?.(result);
 
   let buf = new Uint8Array(0);
   let base = 0;
@@ -70,7 +69,11 @@ export async function buildIndex(source, o = {}) {
   let capture = null;
 
   const interp = new Interpreter({ mode: 'index', store, diagnostics, deviceDpi: o.deviceDpi ?? 600, fonts: o.fonts });
+  // filled while indexing: a page drawn before the end of the job needs its printer fonts too
+  result.fontRequests = interp.fontRequests;
   let current = null;
+  /** True after a printer reset or UEL until the next page ends: that page starts a new sheet. */
+  let reset = false;
   const startPage = (start, resume = null, reentry = null) => {
     interp.page = pages.length + 1;
     current = {
@@ -92,8 +95,13 @@ export async function buildIndex(source, o = {}) {
         ...(CUSTOM_PAGE_SIZES.includes(s.pageSize) ? { size: { code: s.pageSize, name: 'Custom', width: s.physW, length: s.physH } } : {}),
         fonts: [...interp.pageFonts], fontDefs: [...interp.pageFontDefs], macros: [...interp.pageMacros], macroDefs: [...interp.pageMacroDefs],
       };
+      if (reset) page.newSheet = true;
+      reset = false;
       pages.push(page);
       o.onPage?.(page);
+    },
+    onReset: () => {
+      reset = true;
     },
     onPageStart: ({ start, resume, reentry }) => startPage(start, resume, reentry),
     onPjl: (t) => pjl.add(t.text, t.offset, t.length),
@@ -133,8 +141,10 @@ export async function buildIndex(source, o = {}) {
   result.xlStreams = xl.streams;
   result.xlFontRequests = xl.fontRequests;
   result.xlStreamDefs = xl.streamDefs;
+  o.onStart?.(result);
 
   const tokenizer = new Tokenizer((t) => {
+    if (pjl.pending && t.kind !== 'pjl' && t.kind !== 'uel' && t.kind !== 'control') pjl.begin(t.offset);
     if (t.kind === 'xlheader' || t.kind === 'xlop' || t.kind === 'xldata' || t.kind === 'xlunknown') {
       xl.token(t);
       return;
@@ -191,7 +201,6 @@ export async function buildIndex(source, o = {}) {
   if (pages.length === 0 && size > 0) {
     diagnostics.add('notPcl', 'The job prints no page', { offset: 0, severity: 'warning' });
   }
-  result.fontRequests = interp.fontRequests;
   result.complete = true;
   return result;
 }

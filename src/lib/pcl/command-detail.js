@@ -42,10 +42,11 @@ const LOOK_BACK = 200000;
  * @param {number} row Row to start before.
  * @param {number} id Registry id.
  * @param {number} [stop] Do not look before this row.
+ * @param {number} [value] Only a row with this value.
  * @returns {number} Row, or −1.
  */
-export function findBack(c, row, id, stop = Math.max(0, row - LOOK_BACK)) {
-  for (let r = row - 1; r >= stop; r--) if (c.registryId[r] === id) return r;
+export function findBack(c, row, id, stop = Math.max(0, row - LOOK_BACK), value = undefined) {
+  for (let r = row - 1; r >= stop; r--) if (c.registryId[r] === id && (value === undefined || c.value[r] === value)) return r;
   return -1;
 }
 
@@ -53,7 +54,7 @@ export function findBack(c, row, id, stop = Math.max(0, row - LOOK_BACK)) {
  * Decodes a command row.
  * @param {import('./command-index.js').CommandIndex} c Command index.
  * @param {number} row Row.
- * @param {Uint8Array} bytes Bytes of the row (the first 4 KB or more).
+ * @param {Uint8Array} bytes Bytes of the row (its first part at least).
  * @param {import('./resource-store.js').ResourceStore} store Resources of the job.
  * @returns {CommandDecoding} Decoding.
  */
@@ -82,7 +83,7 @@ export function decodeCommand(c, row, bytes, store) {
     f('Data bytes', length);
     if (length < declared) f('Declared length', declared);
     const data = bytes.subarray(head, head + length);
-    decodeData(e.dataKind, data, c, row, store, out, f, link);
+    decodeData(e.dataKind, data, c, row, store, out, f, link, length);
   }
 
   switch (e.key) {
@@ -96,7 +97,7 @@ export function decodeCommand(c, row, bytes, store) {
       const id = store.macroNames?.get(c.offset[row]) ?? macroIdAt(c, row);
       if (id !== null) f('Macro ID', typeof id === 'string' ? `"${id}"` : id);
       if (value === 0 || value === 1) {
-        const other = value === 0 ? findForward(c, row, ID['&fX'], 1) : findBack(c, row, ID['&fX']);
+        const other = value === 0 ? findForward(c, row, ID['&fX'], 1) : findBack(c, row, ID['&fX'], undefined, 0);
         if (other >= 0) {
           link(value === 0 ? 'End of definition' : 'Start of definition', other);
           const first = value === 0 ? row + 1 : other + 1;
@@ -132,7 +133,7 @@ export function decodeCommand(c, row, bytes, store) {
       break;
     default:
   }
-  if ((c.flags[row] & FLAG.inMacro) !== 0) link('Start of macro definition', findBack(c, row, ID['&fX']));
+  if ((c.flags[row] & FLAG.inMacro) !== 0) link('Start of macro definition', findBack(c, row, ID['&fX'], undefined, 0));
   return out;
 }
 
@@ -146,9 +147,10 @@ export function decodeCommand(c, row, bytes, store) {
  * @param {CommandDecoding} out Result to fill.
  * @param {(name: string, v: *) => void} f Adds a field.
  * @param {(label: string, r: number) => void} link Adds a link.
+ * @param {number} [length] Length of the whole block (`data` may be its first part).
  * @returns {void}
  */
-function decodeData(kind, data, c, row, store, out, f, link) {
+function decodeData(kind, data, c, row, store, out, f, link, length = data.length) {
   if (kind === 'fontHeader') {
     const fr = findBack(c, row, ID['*cD']);
     if (fr >= 0) {
@@ -225,7 +227,7 @@ function decodeData(kind, data, c, row, store, out, f, link) {
     // Escapement Encapsulated Text (IG 5-14): format byte, then character + SINT16 escapement
     if (data.length < 1) return;
     f('Format', `${data[0]}${data[0] === 0 ? ' (CAP relative escapements)' : ' (not supported: ignored)'}`);
-    f('Characters', Math.floor((data.length - 1) / 3));
+    f('Characters', Math.floor((length - 1) / 3));
   } else if (kind === 'raster') {
     const range = rasterRange(c, row);
     out.raster = range !== null;

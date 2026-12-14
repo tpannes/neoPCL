@@ -14,12 +14,30 @@ export class WorkerClient {
   constructor(url = new URL('./worker/pcl-worker.js', import.meta.url)) {
     this.worker = new Worker(url, { type: 'module' });
     this.nextId = 1;
+    /** True once the worker sent a message. */
+    this.alive = false;
+    /** Error text of a worker that did not start, else null. @type {string|null} */
+    this.failed = null;
     /** @type {Map<number, {resolve: Function, reject: Function}>} */
     this.pending = new Map();
     /** @type {Map<string, Set<Function>>} */
     this.listeners = new Map();
     this.worker.addEventListener('message', (e) => this.#onMessage(e.data));
-    this.worker.addEventListener('error', (e) => this.#emit('error', { message: e.message ?? 'worker error' }));
+    this.worker.addEventListener('error', (e) => this.#onError(e.message ?? 'worker error'));
+  }
+
+  /**
+   * The worker failed: every open request is rejected, since its answer may never come. A worker
+   * that never answered did not start; later requests to it fail at once.
+   * @param {string} message Error text.
+   * @returns {void}
+   */
+  #onError(message) {
+    if (!this.alive) this.failed = message;
+    const open = [...this.pending.values()];
+    this.pending.clear();
+    for (const { reject } of open) reject(Object.assign(new Error(message), { name: 'WorkerError' }));
+    this.#emit('error', { message });
   }
 
   /**
@@ -28,6 +46,7 @@ export class WorkerClient {
    * @returns {void}
    */
   #onMessage(message) {
+    this.alive = true;
     if (message.event) {
       this.#emit(message.event, message);
       return;
@@ -67,6 +86,10 @@ export class WorkerClient {
   request({ method, args = [], priority = 'normal' }) {
     const id = this.nextId++;
     const promise = new Promise((resolve, reject) => {
+      if (this.failed) {
+        reject(Object.assign(new Error(this.failed), { name: 'WorkerError' }));
+        return;
+      }
       this.pending.set(id, { resolve, reject });
       this.worker.postMessage({ id, method, args, priority });
     });

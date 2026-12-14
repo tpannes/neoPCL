@@ -13,7 +13,7 @@ import { pageSize, CUSTOM_PAGE_SIZES } from '../pcl/state.js';
 import { residentFont, parseFontHeader } from './fonts.js';
 import { substituteLabel } from '../fonts/substitutes.js';
 import { XlScanner, scanAll } from './scanner.js';
-import { multiply, apply } from './state.js';
+import { multiply, apply, colorSpaceOf } from './state.js';
 import { Passthrough } from './passthrough.js';
 import { imageFormat, newPixels, decodeBlock, blockProblems, coverageProblem } from './images.js';
 
@@ -420,7 +420,11 @@ function trackGeometry(name, a, g) {
   const upright = m && ((m[1] === 0 && m[2] === 0) || (m[0] === 0 && m[3] === 0));
   if (PATH_ADD.has(name)) g.pathRect = name === 'RectanglePath' && !g.hasPath && !!upright && !!add;
   else if (PATH_CLEAR.has(name)) g.pathRect = false;
-  if (PATH_ADD.has(name)) {
+  if (name === 'SetPathToClip') {
+    // the copy replaces the path (XL20 p. 118)
+    g.path = add ?? null;
+    g.pathKnown = !!add;
+  } else if (PATH_ADD.has(name)) {
     if (!add || !g.pathKnown) g.pathKnown = false;
     else g.path = g.hasPath && g.path ? combine(g.path, add, true) : add;
   } else if (PATH_CLEAR.has(name)) {
@@ -480,6 +484,27 @@ export function charKey(font, code) {
 }
 
 /**
+ * The operators of a stored stream. It may begin with a stream header of its own (XL21 §4).
+ * @param {{data: Uint8Array, littleEndian: boolean}} def Stream definition.
+ * @returns {import('./scanner.js').XlEvent[]} Rows with offsets inside the stream.
+ */
+export function streamEvents(def) {
+  const header = def.data[0] === 0x28 || def.data[0] === 0x29 || def.data[0] === 0x27;
+  return scanAll(def.data, 0, { littleEndian: def.littleEndian, header });
+}
+
+/**
+ * Key of the decoded JPEG image of a data block inside a stored stream (blocks of the page itself
+ * have their job offset as key).
+ * @param {{row: number}} def Stream definition.
+ * @param {{dataOffset?: number, offset: number}} e Data row of the stream.
+ * @returns {string} Key.
+ */
+export function streamJpegKey(def, e) {
+  return `${def.row}:${e.dataOffset ?? e.offset}`;
+}
+
+/**
  * Copies an array of byte chunks into one array.
  * @param {Uint8Array[]} parts Chunks.
  * @returns {Uint8Array} Bytes.
@@ -517,7 +542,8 @@ export class XlIndexer {
     /** @type {Passthrough|null} PCL 5 interpreter of the session's passthrough data (index mode). */
     this.pass = null;
     this.lastMedia = null;
-    this.lastOrientation = 0;
+    /** @type {number|null} Orientation of the session's last BeginPage (null: none yet). */
+    this.lastOrientation = null;
     this.lastSource = null; // MediaSource of the last BeginPage that had one (XL20 p. 48)
     this.lastDuplexMode = undefined; // DuplexPageMode in effect: undefined not set, null simplex, else the binding
     this.lastMediaType = null; // MediaType in effect ('' = plain paper)
@@ -582,7 +608,7 @@ export class XlIndexer {
         const v = e.binding ? e.protocolClass * 10 + e.revision : NaN;
         const row = c.append(KIND.xlheader, e.offset, e.length, XL_ID_BASE, v, pg, e.binding ? 0 : FLAG.malformed);
         this.#endStream(e.offset);
-        this.stream = { headerRow: row, binding: e.binding ?? null, protocolClass: e.protocolClass ?? 0, revision: e.revision ?? 0, start: e.offset, end: e.offset + e.length, sessions: 0, littleEndian: e.binding === 'binary-low' };
+        this.stream = { headerRow: row, binding: e.binding ?? null, protocolClass: e.protocolClass ?? 0, revision: e.revision ?? 0, start: e.offset, end: e.offset + e.length, sessions: 0, littleEndian: e.binding === 'binary-low', inner: [] };
         this.streams.push(this.stream);
         if (!e.binding) this.#report('malformedXlHeader', `IllegalStreamHeader: ${XL_ERRORS.IllegalStreamHeader.toLowerCase()}: "${e.text.slice(0, 40)}"`, e.offset, { key: 'header' });
         else if (e.binding === 'ascii') this.#report('unsupportedBinding', 'UnsupportedBinding: the PCL XL stream uses the ASCII binding, which neoPCL does not show', e.offset, { key: 'ascii' });
@@ -688,7 +714,10 @@ export class XlIndexer {
     // ExecStream marks the page when the stream's operators do, under the state at the call
     // (XL30 §2.2.1.2.1); the other operators by themselves
     let effect;
-    if (op.name === 'ExecStream') effect = { noCursor: false, strayScan: false, marks: this.#runStream(str(a.StreamName), at) };
+    if (op.name === 'ExecStream') {
+      this.streamPass = [];
+      effect = { noCursor: false, strayScan: false, marks: this.#runStream(str(a.StreamName), at) };
+    }
     else effect = this.#effect(op.name, a);
     const { noCursor, strayScan } = effect;
     if (noCursor) {
@@ -703,6 +732,14 @@ export class XlIndexer {
       this.page.marked = true;
       this.page.markAt = at;
     }
+    // PCL 5 data of the stream runs once it is known if the stream marks the page: the
+    // interpreter ends whole-job passthrough at ExecStream then
+    if (op.name === 'ExecStream') {
+      for (const data of this.streamPass) {
+        if (data) this.#passData(data, at);
+        else this.pass?.close();
+      }
+    }
     const lenAttr = DATA_LENGTH_ATTR[op.name];
     this.declared = lenAttr && typeof a[lenAttr] === 'number' ? { op: op.name, attr: lenAttr, n: a[lenAttr] } : null;
     switch (op.name) {
@@ -710,6 +747,8 @@ export class XlIndexer {
         if (this.stream) this.stream.sessions++;
         this.session = { start: at, measure: num(a.Measure, 0), units: Array.isArray(a.UnitsPerMeasure) ? [...a.UnitsPerMeasure] : [600, 600], dataOrg: null };
         // media type, source and duplex settings of BeginPage last until the session ends (XL20 p. 48)
+        this.lastMedia = null;
+        this.lastOrientation = null;
         this.lastMediaType = null;
         this.lastSource = null;
         this.lastDestination = null;
@@ -759,7 +798,7 @@ export class XlIndexer {
           const header = concat(this.font.parts);
           const problem = parseFontHeader(header).error;
           if (problem) this.#report('xlAttribute', `IllegalFontData: font ${this.font.name.trim()}: ${problem}`, at, { commandRow: row });
-          store.define('xlfont', this.font.name, { name: this.font.name, format: this.font.format, header, row: this.font.row }, at);
+          store.define('xlfont', this.font.name, { name: this.font.name, format: this.font.format, header, row: this.font.row, chars: [] }, at);
           this.font = null;
         }
         break;
@@ -780,7 +819,7 @@ export class XlIndexer {
         break;
       }
       case 'BeginStream':
-        this.streamDef = { name: str(a.StreamName), parts: [], at, row, reading: false, size: 0, blocks: [], rows: new Map(), fonts: new Set(), calls: new Set(), scanner: null, rest: null };
+        this.streamDef = { name: str(a.StreamName), parts: [], at, row, reading: false, size: 0, blocks: [], rows: new Map(), fonts: new Set(), calls: new Set(), scanner: null, rest: null, skip: 0 };
         this.streamDefs.set(row, this.streamDef.name);
         break;
       case 'ExecStream': {
@@ -812,6 +851,7 @@ export class XlIndexer {
           store.define('xlstream', sd.name, {
             name: sd.name, data: concat(sd.parts), row: sd.row, littleEndian: this.stream?.littleEndian ?? true, rows: sd.rows, fonts: [...sd.fonts], calls: [...sd.calls],
           }, at);
+          for (const x of this.stream?.inner ?? []) if (x.def === sd.row) x.end = at;
           this.streamDef = null;
         }
         break;
@@ -823,37 +863,10 @@ export class XlIndexer {
         if (!store.remove('xlstream', name, at)) this.#report('xlAttribute', `UndefinedStreamNotRemoved: ${XL_ERRORS.UndefinedStreamNotRemoved.toLowerCase()}: ${name}`, at, { severity: 'warning', commandRow: row });
         break;
       }
-      case 'PushGS':
-        this.gs.push({ ...this.gs.at(-1) });
-        break;
-      case 'SetDefaultGS':
-        // the default graphics state (XL20 §5.4): RGB color space, black pen and brush
-        Object.assign(this.gs.at(-1), { space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false, rop: 252 });
-        break;
-      case 'SetROP':
-        this.gs.at(-1).rop = num(a.ROP3, 252);
-        break;
-      case 'SetPenSource':
-        this.gs.at(-1).nullPen = a.NullPen !== undefined;
-        break;
-      case 'SetBrushSource':
-        this.gs.at(-1).nullBrush = a.NullBrush !== undefined;
-        break;
       case 'PopGS':
-        if (this.gs.length > 1) {
-          const depth = this.gs.length;
-          for (const t of this.tempPatterns.filter((x) => x.depth >= depth)) store.remove('xlpattern', t.key, at + 1);
-          this.tempPatterns = this.tempPatterns.filter((x) => x.depth < depth);
-          this.gs.pop();
-        } else this.#report('xlSequence', 'PopGS: the graphics state stack is empty (XL20 p. 79); the operator is ignored', at, { severity: 'warning', key: `popgs${at}`, commandRow: row });
+        if (this.gs.length === 1) this.#report('xlSequence', 'PopGS: the graphics state stack is empty (XL20 p. 79); the operator is ignored', at, { severity: 'warning', key: `popgs${at}`, commandRow: row });
+        this.#stateOp(op.name, a, at);
         break;
-      case 'SetColorSpace': {
-        const g = this.gs.at(-1);
-        if (a.ColorSpace !== undefined) g.space = num(a.ColorSpace, 1);
-        g.palette = a.PaletteData ? Uint8Array.from(a.PaletteData) : null;
-        g.depth = num(a.PaletteDepth, 2);
-        break;
-      }
       case 'BeginRastPattern':
         this.pattern = { id: num(a.PatternDefineID, 0), persistence: num(a.PatternPersistence, 0), begin: e.attrs, color: { ...this.gs.at(-1) }, blocks: [], row, at };
         break;
@@ -873,6 +886,7 @@ export class XlIndexer {
         }
         break;
       default:
+        this.#stateOp(op.name, a, at);
         break;
     }
     if (op.name !== 'ReadStream' && this.streamDef && op.name !== 'BeginStream') this.streamDef.reading = false;
@@ -885,26 +899,34 @@ export class XlIndexer {
    * effect then. Problems inside the stream are not reported again here.
    * @param {string} name Stream name.
    * @param {number} at Offset of ExecStream.
-   * @param {number} [depth] Nesting depth.
+   * @param {string[]} [active] Names of the streams being run: one that calls itself is not run
+   *   again, as when the page is drawn.
    * @returns {boolean} The stream marks the page.
    */
-  #runStream(name, at, depth = 0) {
+  #runStream(name, at, active = []) {
     const def = this.o.store.get('xlstream', name, at);
-    if (!def || depth > 32) return false;
-    const header = def.data[0] === 0x28 || def.data[0] === 0x29 || def.data[0] === 0x27;
+    if (!def || active.includes(name) || active.length >= 32) return false;
     let marks = false;
-    for (const ev of scanAll(def.data, 0, { littleEndian: def.littleEndian, header })) {
+    for (const ev of streamEvents(def)) {
+      if (ev.kind === 'xldata' && ev.tag === OP.get('PassThrough') && ev.data) this.streamPass.push(ev.data);
       if (ev.kind !== 'xlop') continue;
       const opName = OPERATORS.get(ev.tag)?.name;
       if (!opName) continue;
       const a = byName(ev.attrs, ev.tag);
       if (opName === 'ExecStream') {
-        if (this.#runStream(str(a.StreamName), at, depth + 1)) marks = true;
+        this.streamPass.push(null);
+        if (this.#runStream(str(a.StreamName), at, [...active, name])) marks = true;
         continue;
       }
+      // PCL 5 data and text in a PCL 5 font need the passthrough's fonts; any operator but
+      // PassThrough ends a run of PCL 5 data
+      if (opName === 'PassThrough' || (opName === 'SetFont' && a.PCLSelectFont)) {
+        if (this.page) this.page.passthrough = true;
+      }
+      if (opName !== 'PassThrough') this.streamPass.push(null);
       const effect = this.#effect(opName, a);
       if (effect.marks) marks = true;
-      this.#stateOp(opName, a);
+      this.#stateOp(opName, a, at);
     }
     return marks;
   }
@@ -942,35 +964,52 @@ export class XlIndexer {
   }
 
   /**
-   * Graphics state operators (XL20 §5.4, §5.6): the stack, the default state, the ROP and null
-   * pen and brush sources.
+   * Graphics state operators (XL20 §5.4, §5.6): the stack, the default state, the ROP, the color
+   * space and null pen and brush sources; other operators change nothing here.
    * @param {string} name Operator name.
    * @param {Record<string, *>} a Attributes.
-   * @returns {boolean} The operator was one of them.
+   * @param {number} at Offset of the operator (of ExecStream inside a stream).
+   * @returns {void}
    */
-  #stateOp(name, a) {
+  #stateOp(name, a, at) {
     switch (name) {
       case 'PushGS':
         this.gs.push({ ...this.gs.at(-1) });
-        return true;
+        break;
       case 'SetDefaultGS':
         // the default graphics state (XL20 §5.4): RGB color space, black pen and brush
         Object.assign(this.gs.at(-1), { space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false, rop: 252 });
-        return true;
+        break;
       case 'SetROP':
         this.gs.at(-1).rop = num(a.ROP3, 252);
-        return true;
+        break;
       case 'SetPenSource':
         this.gs.at(-1).nullPen = a.NullPen !== undefined;
-        return true;
+        break;
       case 'SetBrushSource':
         this.gs.at(-1).nullBrush = a.NullBrush !== undefined;
-        return true;
-      case 'PopGS':
-        if (this.gs.length > 1) this.gs.pop();
-        return true;
+        break;
+      case 'PopGS': {
+        // temporary patterns end with the graphics state that defined them
+        const depth = this.gs.length;
+        if (depth === 1) break;
+        for (const t of this.tempPatterns.filter((x) => x.depth >= depth)) this.o.store.remove('xlpattern', t.key, at + 1);
+        this.tempPatterns = this.tempPatterns.filter((x) => x.depth < depth);
+        this.gs.pop();
+        break;
+      }
+      case 'SetColorSpace': {
+        const g = this.gs.at(-1);
+        if (a.ColorSpace !== undefined) g.space = colorSpaceOf(num(a.ColorSpace, 1));
+        g.palette = a.PaletteData ? Uint8Array.from(a.PaletteData) : null;
+        g.depth = num(a.PaletteDepth, 2);
+        // pen and brush paint black in the new color space (XL20 p. 85)
+        g.nullPen = false;
+        g.nullBrush = false;
+        break;
+      }
       default:
-        return false;
+        break;
     }
   }
 
@@ -1018,8 +1057,11 @@ export class XlIndexer {
         const length = Math.max(0, fileAt(ev.offset + ev.length - 1) + 1 - at);
         const flags = FLAG.inStream | (ev.truncated ? FLAG.truncated : 0);
         let row;
-        if (ev.kind === 'xlheader') row = c.append(KIND.xlheader, at, length, XL_ID_BASE, ev.binding ? ev.protocolClass * 10 + ev.revision : NaN, pg, flags);
-        else if (ev.kind === 'xldata') row = c.append(KIND.xldata, at, length, XL_ID_BASE + ev.tag, ev.dataLength, pg, flags);
+        if (ev.kind === 'xlheader') {
+          // the rows that follow are in the stream's own byte order
+          if (ev.binding && this.stream) this.stream.inner.push({ start: at, littleEndian: ev.binding === 'binary-low', def: sd.row });
+          row = c.append(KIND.xlheader, at, length, XL_ID_BASE, ev.binding ? ev.protocolClass * 10 + ev.revision : NaN, pg, flags);
+        } else if (ev.kind === 'xldata') row = c.append(KIND.xldata, at, length, XL_ID_BASE + ev.tag, ev.dataLength, pg, flags);
         else if (ev.kind === 'xlunknown') row = c.append(KIND.unknown, at, length, 0xffff, ev.reason === 'space' ? NaN : (ev.tag ?? NaN), pg, ev.reason === 'space' ? flags : flags | FLAG.malformed);
         else {
           row = c.append(KIND.xlop, at, length, XL_ID_BASE + ev.tag, ev.tag, pg, flags);
@@ -1035,9 +1077,16 @@ export class XlIndexer {
       }, { header, littleEndian: this.stream?.littleEndian ?? true, keepData: true });
     }
     sd.final = final;
-    let i = 0;
+    // the rest of a data block too long to be kept
+    let i = Math.min(sd.skip, buf.length);
+    sd.skip -= i;
     while (i < buf.length) {
       const r = sd.scanner.scan(buf, start, i, final);
+      if (r.skip) {
+        sd.skip = r.skip;
+        i = buf.length;
+        break;
+      }
       if (r.exit || r.pos < 0 || r.pos <= i) break;
       i = r.pos;
     }
@@ -1108,26 +1157,18 @@ export class XlIndexer {
         break;
       case OP.get('ReadChar'):
         if (this.charFont !== null && this.charCode !== null) {
-          store.define('xlchar', charKey(this.charFont, this.charCode), { data: e.data.slice(), row: this.charRow }, e.offset);
+          const data = e.data.slice();
+          store.define('xlchar', charKey(this.charFont, this.charCode), { data, row: this.charRow }, e.offset);
+          // the font keeps all downloads in order: special glyphs share the code 0xFFFF
+          store.get('xlfont', this.charFont, e.offset)?.chars.push({ at: e.offset, data });
         }
         break;
       case OP.get('ReadStream'):
         this.streamDef?.parts.push(e.data.slice());
         break;
-      case OP.get('PassThrough'): {
-        // one PCL 5 interpreter per session keeps its settings from page to page (XL30 §2.2.2).
-        // Whole-job passthrough (XL30 §2.2.1.2.1): before any mark on the page, PCL 5 may eject
-        // pages and change the page settings; the index finds where. Later data is a snippet.
-        const p = this.page;
-        if (!p) break;
-        if (!this.pass) {
-          this.pass = new Passthrough({ store, diagnostics: this.o.diagnostics, page: p, deviceDpi: 600, index: true, onEject: (g) => this.page?.wholeJob?.ejects.push(g) });
-        }
-        if (!p.marked && !p.wholeJob) p.wholeJob = { ejects: [], copies: p.copies };
-        this.pass.wholeJob = !p.marked;
-        this.pass.run(e.data, e.dataOffset ?? e.offset, this.lastOpRow, null);
+      case OP.get('PassThrough'):
+        this.#passData(e.data, e.dataOffset ?? e.offset);
         break;
-      }
       case OP.get('ScanLineRel'): {
         if (this.scanCount === null || this.scanCount === undefined) break;
         const org = this.session?.dataOrg;
@@ -1147,6 +1188,26 @@ export class XlIndexer {
       default:
         break;
     }
+  }
+
+  /**
+   * Runs PCL 5 passthrough data in the index.
+   * @param {Uint8Array} data PCL 5 bytes.
+   * @param {number} at Job offset of the bytes (of ExecStream for data inside a stream).
+   * @returns {void}
+   */
+  #passData(data, at) {
+    // one PCL 5 interpreter per session keeps its settings from page to page (XL30 §2.2.2).
+    // Whole-job passthrough (XL30 §2.2.1.2.1): before any mark on the page, PCL 5 may eject
+    // pages and change the page settings; the index finds where. Later data is a snippet.
+    const p = this.page;
+    if (!p) return;
+    if (!this.pass) {
+      this.pass = new Passthrough({ store: this.o.store, diagnostics: this.o.diagnostics, page: p, deviceDpi: 600, index: true, onEject: (g) => this.page?.wholeJob?.ejects.push(g) });
+    }
+    if (!p.marked && !p.wholeJob) p.wholeJob = { ejects: [], copies: p.copies };
+    this.pass.wholeJob = !p.marked;
+    this.pass.run(data, at, this.lastOpRow, null);
   }
 
   /**
@@ -1180,7 +1241,7 @@ export class XlIndexer {
       media = { code: s.code, name: s.name, width: s.width, length: s.length };
     }
     this.lastMedia = media;
-    let orientation = a.Orientation !== undefined ? num(a.Orientation, 0) : this.lastOrientation;
+    let orientation = a.Orientation !== undefined ? num(a.Orientation, 0) : this.lastOrientation ?? d.orientation ?? 0;
     if (orientation > 3) orientation = d.orientation ?? 0;
     this.lastOrientation = orientation;
     // without MediaSource, DuplexPageMode or SimplexPageMode the page keeps the media source and
@@ -1197,7 +1258,10 @@ export class XlIndexer {
     let { duplex, side } = duplexOf({ duplexMode: duplexMode ?? undefined, duplexSide: a.DuplexPageSide, orientation });
     // before any BeginPage of the session set simplex or duplex, the device default applies: the
     // job's PJL DUPLEX and BINDING (physical edges) (XL20 pp. 48-49, PJL TRM 6-12, 6-14)
-    if (this.lastDuplexMode === undefined && d.duplex) duplex = d.duplex;
+    if (this.lastDuplexMode === undefined && d.duplex) {
+      duplex = d.duplex;
+      side = a.DuplexPageSide === undefined ? 0 : num(a.DuplexPageSide, 0) === 1 ? 2 : 1;
+    }
     // transparencies are never printed in duplex (XL20 pp. 52-53)
     if (mediaType?.trim().toLowerCase() === 'transparency') {
       duplex = 0;

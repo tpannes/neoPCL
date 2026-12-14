@@ -9,7 +9,7 @@
 import { buildIndex } from '../../lib/pcl/index-builder.js';
 import { detectLanguage } from '../../lib/detect.js';
 import { Job, pageInfo, parseUserFonts } from '../../lib/job.js';
-import { openJob, fromBlob, jobLanguage } from '../../lib/index.js';
+import { openJob, fromBlob, jobLanguage, leadingNulls } from '../../lib/index.js';
 
 /**
  * Decodes a JPEG block of a PCL XL image with the browser's decoder (research X7).
@@ -85,8 +85,7 @@ async function open(m) {
   const encodingOverrides = opts.encodingOverrides ?? {};
   const source = fromBlob(blob, name);
   const jobId = nextJobId++;
-  const head = await source.read(0, 4096);
-  const det = detectLanguage(head);
+  const det = detectLanguage(await source.read(await leadingNulls(source), 4096));
   if (det.language !== 'pcl5' && det.language !== 'pclxl' && !det.viaPjl) {
     const job = await openJob(source, { name, decodeJpeg, encodingOverrides });
     jobs.set(jobId, job);

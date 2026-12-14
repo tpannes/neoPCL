@@ -17,7 +17,8 @@ import { substituteFile } from '../fonts/substitutes.js';
  * @property {boolean} bitmap Bitmap font.
  * @property {number} chars Number of characters.
  * @property {Map<string, Uint8Array>} segments Segments by two-letter name (BR, GT, GC, VT, VR, VI).
- * @property {number} resolution Bitmap resolution (BR segment, dots per inch).
+ * @property {number} resolutionX Bitmap resolution across (BR segment, dots per inch).
+ * @property {number} resolution Bitmap resolution down.
  * @property {Map<string, Uint8Array>|null} tables TrueType tables of the GT segment.
  * @property {string|null} error Problem found, if any.
  */
@@ -53,7 +54,7 @@ const u32 = (d, p) => ((d[p] << 24) | (d[p + 1] << 16) | (d[p + 2] << 8) | d[p +
 export function parseFontHeader(d) {
   const h = {
     format: d[0] ?? 0, orientation: d[1] ?? 0, symbolSet: d.length >= 4 ? u16(d, 2) : 0, scaling: d[4] ?? 0,
-    bitmap: d[4] === 254, chars: d.length >= 8 ? u16(d, 6) : 0, segments: new Map(), resolution: 300, tables: null, error: null,
+    bitmap: d[4] === 254, chars: d.length >= 8 ? u16(d, 6) : 0, segments: new Map(), resolutionX: 300, resolution: 300, tables: null, error: null,
   };
   if (d.length < 8) {
     h.error = 'the font header is shorter than 8 bytes';
@@ -78,7 +79,10 @@ export function parseFontHeader(d) {
   }
   if (!ended && p < d.length && !h.error) h.error = 'a segment header is cut off at the end of the font header';
   const br = h.segments.get('BR');
-  if (br && br.length >= 4) h.resolution = u16(br, 2) || u16(br, 0) || 300;
+  if (br && br.length >= 4) {
+    h.resolutionX = u16(br, 0) || u16(br, 2) || 300;
+    h.resolution = u16(br, 2) || u16(br, 0) || 300;
+  }
   if (!h.bitmap) {
     const gt = h.segments.get('GT');
     if (!gt) h.error ??= 'the TrueType font header has no GT segment';
@@ -162,28 +166,45 @@ export function parseChar(d) {
 }
 
 /**
- * A downloaded TrueType font: the GT tables plus the glyphs of the downloaded characters.
+ * A downloaded TrueType font: the GT tables plus the glyphs of the characters downloaded before
+ * the place in the job that is drawn. Composite glyphs find their parts by glyph ID, also the
+ * special glyphs sent with the character code 0xFFFF (FDL §4.4.2).
  */
 export class XlTrueType {
   /**
    * @param {XlFontHeader} header Parsed header with tables.
+   * @param {{at: number, data: Uint8Array}[]} loads Characters downloaded to the font, in job
+   *   order (the index may still add some).
    */
-  constructor(header) {
+  constructor(header, loads) {
+    this.loads = loads;
+    /** Number of downloads taken over. */
+    this.count = 0;
     /** @type {Map<number, Uint8Array>} Glyph data by glyph ID. */
     this.glyphs = new Map();
     this.ttf = new TrueTypeFont(header.tables ?? new Map([['head', defaultHead()]]), { glyphData: (gid) => this.glyphs.get(gid) ?? null });
   }
 
   /**
-   * Adds the glyph of a character (once per glyph ID).
-   * @param {XlTrueTypeChar} c Character.
+   * Makes the glyphs those downloaded before an offset; a later download of a glyph ID replaces
+   * the earlier one.
+   * @param {number} at Job offset.
    * @returns {void}
    */
-  add(c) {
-    if (!this.glyphs.has(c.gid)) {
-      this.glyphs.set(c.gid, c.data);
-      this.ttf.outlines.delete(c.gid);
+  sync(at) {
+    const { loads } = this;
+    const before = this.count;
+    if (before && loads[before - 1].at > at) {
+      // an earlier place of the job: start again
+      this.count = 0;
+      this.glyphs.clear();
     }
+    while (this.count < loads.length && loads[this.count].at <= at) {
+      const c = parseChar(loads[this.count++].data);
+      if (c?.kind === 'truetype') this.glyphs.set(c.gid, c.data);
+    }
+    // outlines may be parts of others
+    if (this.count !== before) this.ttf.outlines.clear();
   }
 }
 

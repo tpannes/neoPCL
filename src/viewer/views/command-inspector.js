@@ -21,6 +21,8 @@ const GROUPS = ['pjl', 'job', 'page', 'cursor', 'text', 'font', 'softfont', 'sym
 const PREVIEW_MIN = 96;
 /** Pixels a preview is scaled to at most. */
 const PREVIEW_MAX = 360;
+/** Command views kept at most. */
+const CACHE_ROWS = 20000;
 
 /**
  * Parses an offset filter: "0x1A00", "6656", or a range "0x1A00-0x2000".
@@ -55,6 +57,10 @@ export class CommandInspector {
     this.segments = [];
     this.starts = [];
     this.total = 0;
+    /** Counts the lists shown: an answer asked for under an earlier number is out of date. */
+    this.listId = 0;
+    this.drawId = 0;
+    this.detailId = 0;
     this.filterText = el('input', { className: 'input', attrs: { type: 'search', 'data-i18n-attr': 'placeholder:inspector.filter,aria-label:inspector.filter' } });
     this.filterText.placeholder = t('inspector.filter');
     this.groupSelect = el('select', { className: 'select', title: 'inspector.group' });
@@ -98,16 +104,41 @@ export class CommandInspector {
     this.selected = -1;
     for (const f of [this.filterText, this.pageFilter, this.offsetFilter]) f.value = '';
     this.groupSelect.value = '';
+    const id = ++this.listId;
+    this.detailId++;
     const [count, sections] = await Promise.all([
       this.client.call('job.commandCount', jobId),
       this.client.call('job.outline', jobId),
     ]);
+    if (id !== this.listId) return;
     this.count = count;
     this.sections = sections;
     // blocks inside pages start collapsed: a page shows its own commands and one line per block
     this.collapsed = new Set(sections.flatMap((s, i) => (s.level === 1 ? [i] : [])));
     this.detail.replaceChildren(el('p', { className: 'muted', i18n: 'inspector.noSelection' }));
     this.#layout();
+  }
+
+  /**
+   * Loads the command list of the same job again (indexing has finished since it was shown);
+   * filter, selection and open groups stay.
+   * @returns {Promise<void>} Done.
+   */
+  async refresh() {
+    const id = ++this.listId;
+    const [count, sections] = await Promise.all([
+      this.client.call('job.commandCount', this.jobId),
+      this.client.call('job.outline', this.jobId),
+    ]);
+    if (id !== this.listId) return;
+    const key = (s) => `${s.level}:${s.first}`;
+    const open = new Map(this.sections.map((s, i) => [key(s), !this.collapsed.has(i)]));
+    this.collapsed = new Set(sections.flatMap((s, i) => ((open.get(key(s)) ?? s.level !== 1) ? [] : [i])));
+    this.count = count;
+    this.sections = sections;
+    this.cache.clear();
+    if (this.#filter()) await this.#applyFilter(true);
+    else this.#layout();
   }
 
   /**
@@ -176,12 +207,15 @@ export class CommandInspector {
   /**
    * Applies the filter: the matching rows are collected in the worker. A single offset jumps to
    * the command containing it instead.
+   * @param {boolean} [keep] Keep the scroll position and do not jump (the list is loaded again).
    * @returns {Promise<void>} Done.
    */
-  async #applyFilter() {
+  async #applyFilter(keep = false) {
     const f = this.#filter();
-    if (f && f.offsetFrom === f.offsetTo && Object.keys(f).length === 2) {
+    const id = ++this.listId;
+    if (!keep && f && f.offsetFrom === f.offsetTo && Object.keys(f).length === 2) {
       const row = await this.client.call('job.rowAt', this.jobId, f.offsetFrom);
+      if (id !== this.listId) return;
       if (row >= 0) {
         this.rows = null;
         this.#layout();
@@ -198,8 +232,10 @@ export class CommandInspector {
         f.offsetTo = v.offset;
       }
     }
-    this.rows = f ? (await this.client.call('job.findCommands', this.jobId, f)).rows : null;
-    this.list.scrollTop = 0;
+    const rows = f ? (await this.client.call('job.findCommands', this.jobId, f)).rows : null;
+    if (id !== this.listId) return;
+    this.rows = rows;
+    if (!keep) this.list.scrollTop = 0;
     this.#layout();
   }
 
@@ -317,15 +353,25 @@ export class CommandInspector {
     const items = [];
     for (let i = first; i < last; i++) items.push(this.#itemAt(i));
     // fetch the missing rows in runs of consecutive rows
+    if (this.cache.size > CACHE_ROWS) {
+      // forget the rows out of view
+      const keep = new Set(items.map((it) => it.row));
+      for (const row of this.cache.keys()) if (!keep.has(row)) this.cache.delete(row);
+    }
+    const id = ++this.drawId;
+    const { jobId, listId } = this;
     const need = items.filter((it) => it.row !== undefined && !this.cache.has(it.row)).map((it) => it.row);
     for (let k = 0; k < need.length;) {
       let e = k;
       while (e + 1 < need.length && need[e + 1] === need[e] + 1) e++;
       const views = await this.client.call('job.commands', this.jobId, need[k], need[e] - need[k] + 1);
+      // another job or list
+      if (jobId !== this.jobId || listId !== this.listId) return;
       for (const v of views) this.cache.set(v.row, v);
       k = e + 1;
     }
-    if (this.cache.size > 20000) this.cache.clear();
+    // scrolled on meanwhile: the later call draws
+    if (id !== this.drawId) return;
     const nodes = [];
     items.forEach((it, k) => {
       const top = `top:${(first + k) * ROW}px`;
@@ -384,8 +430,9 @@ export class CommandInspector {
    * @returns {Promise<void>} Done.
    */
   async #showDetail(row, callRow) {
+    const id = ++this.detailId;
     const d = await this.client.call('job.commandDetail', this.jobId, row);
-    if (row !== this.selected) return;
+    if (id !== this.detailId || row !== this.selected) return;
     const v = d.view;
     const facts = el('dl', {},
       el('dt', { i18n: 'inspector.row' }), el('dd', { text: String(v.row) }),

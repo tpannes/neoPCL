@@ -318,10 +318,11 @@ test('PCL 5 Color: direct-by-pixel CIE Lab raster data is scaled to L 0..100 and
   }
 });
 
+// without the wrap such a character is clipped
 test('PCL 5: end-of-line wrap moves a character that would pass the right margin to the next line (TRM 24-12)', async () => {
   for (const mode of [0, 1]) {
     await inspect(job(esc('&l2A'), esc('(0U'), esc('(s0p10h12v0s0b3T'), esc('&a2M'), esc(`&s${mode}C`), 'ABCDE\f'), async (j) => {
-      assert.equal((await j.pageText(1)).text, mode === 0 ? 'ABC\nDE' : 'ABCDE');
+      assert.equal((await j.pageText(1)).text, mode === 0 ? 'ABC\nDE' : 'ABC');
     });
   }
 });

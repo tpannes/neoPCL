@@ -21,7 +21,8 @@
  * @property {number} top Top offset in dots.
  * @property {number} deltaX Advance in quarter dots.
  * @property {number} orientation Character orientation.
- * @property {number} resolution Dots per inch of the image.
+ * @property {number} resolution Dots per inch of the image, across.
+ * @property {number} [resolutionY] Dots per inch down, if different.
  * @property {string|null} error Problem found while decoding, or null.
  */
 
@@ -32,13 +33,14 @@
  */
 export function bitmapAdvance(d) {
   if (d.length < 16 || d[0] !== 4) return null;
-  return (((d[14] << 8) | d[15]) << 16) >> 16;
+  // a negative escapement counts as 0 (IG 11-12)
+  return Math.max(0, (((d[14] << 8) | d[15]) << 16) >> 16);
 }
 
 /**
  * Decodes a character descriptor of a bitmap font.
  * @param {Uint8Array} d Descriptor bytes including continuation data.
- * @param {{xResolution: number, bitmap: boolean}} header Font header.
+ * @param {{xResolution: number, yResolution: number, bitmap: boolean}} header Font header.
  * @returns {BitmapGlyph|{error: string}} The glyph, or an error.
  */
 export function decodeCharDescriptor(d, header) {
@@ -59,9 +61,10 @@ export function decodeCharDescriptor(d, header) {
     bits: null,
     left: s16(6),
     top: s16(8),
-    deltaX: s16(14),
+    deltaX: Math.max(0, s16(14)),
     orientation: d[4],
     resolution: header.xResolution,
+    resolutionY: header.yResolution,
     error: null,
   };
   const start = Math.max(16, size + 2);

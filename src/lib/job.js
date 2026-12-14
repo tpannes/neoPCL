@@ -17,19 +17,19 @@ import { jobSummary, pageFacts, xlSoftFonts, versionPages } from './details.js';
 import { TrueTypeFont } from './fonts/truetype.js';
 import { loadSubstitutes, substituteFile, substituteLabel } from './fonts/substitutes.js';
 import { typefaceInfo } from './fonts/typefaces.js';
-import { symbolSetName } from './fonts/soft-font.js';
+import { isUnbound, symbolSetName } from './fonts/soft-font.js';
 import { unicodeTable } from './fonts/symbol-sets.js';
 import { detectCodePage, chooseEncodings, SAMPLE_BYTES } from './text/encoding.js';
 import { buildPageText } from './text/text-runs.js';
 import { queryWords, searchPage } from './text/search.js';
-import { KIND } from './pcl/command-index.js';
+import { KIND, FLAG } from './pcl/command-index.js';
 import { isXlRow, xlCommandView, xlCommandDetail, streamOrderAt, xlBeginRow, decodeXlRow } from './pclxl/command-detail.js';
 import { interpretXlPage, patternPixels } from './pclxl/interpreter.js';
 import { residentFont, xlUserFont } from './pclxl/fonts.js';
 import { scanAll } from './pclxl/scanner.js';
 import { byName, num, str } from './pclxl/attrs.js';
 import { OP, OPERATORS, XL_ID_BASE } from './pclxl/registry.js';
-import { MARKING, patternVersion } from './pclxl/xl-index.js';
+import { MARKING, patternVersion, streamEvents, streamJpegKey } from './pclxl/xl-index.js';
 
 /** Device resolution of the display list. */
 export const DEVICE_DPI = 600;
@@ -41,6 +41,8 @@ const XL_DRAWING = new Set(['PassThrough', 'BeginImage', 'EndImage', 'BeginScan'
 
 /** Pages marksOf() checks for marks once it has found some (see marksOf). */
 const MARKS_PAGES = 64;
+/** Bytes of a resource block decoded for the inspector, at most (PCL 5 blocks have up to 64 KB). */
+const DETAIL_BYTES = 1 << 20;
 
 /**
  * An opened job.
@@ -121,16 +123,19 @@ export class Job {
       // custom sizes share one code: they are compared by their dimensions (XL20 p. 54)
       const sameFormat = open && open.pageSize === p.pageSize
         && (!p.size || !open.size || (Math.abs(p.size.width - open.size.width) < 1 && Math.abs(p.size.length - open.size.length) < 1));
-      // a PCL XL back side with another media source or type starts a new sheet (XL20 pp. 53-54);
-      // the same goes for another output bin, and a sheet does not continue into the next session
-      const sameMedia = !open || !p.xl || !open.xl || (sourceOf(p) === sourceOf(open) && (p.xl.mediaType ?? '') === (open.xl.mediaType ?? '')
-        && (p.xl.mediaDestination ?? 0) === (open.xl.mediaDestination ?? 0) && p.xl.sessionStart === open.xl.sessionStart);
+      // a back side with another media source or type starts a new sheet (XL20 pp. 53-54, IG 7-8);
+      // the same goes for another output bin, and a sheet does not continue into the next
+      // session, after a printer reset (IG 6-2) or in the other language
+      const sameMedia = !open || (!p.newSheet && Boolean(p.xl) === Boolean(open.xl) && (p.xl
+        ? sourceOf(p) === sourceOf(open) && (p.xl.mediaType ?? '') === (open.xl.mediaType ?? '')
+          && (p.xl.mediaDestination ?? 0) === (open.xl.mediaDestination ?? 0) && p.xl.sessionStart === open.xl.sessionStart
+        : p.paperSource === open.paperSource));
       if (dup && open && open.back === null && open.duplex === dup && sameFormat && sameMedia && p.side !== 1) {
         open.back = p.number;
         open = null;
         continue;
       }
-      const sheet = { number: out.length + 1, front: null, back: null, duplex: dup, pageSize: p.pageSize, size: p.size, xl: p.xl, pclPaperSource: p.pclPaperSource };
+      const sheet = { number: out.length + 1, front: null, back: null, duplex: dup, pageSize: p.pageSize, size: p.size, xl: p.xl, pclPaperSource: p.pclPaperSource, paperSource: p.paperSource };
       if (dup && p.side === 2) {
         sheet.back = p.number;
         open = null;
@@ -140,7 +145,7 @@ export class Job {
       }
       out.push(sheet);
     }
-    return out.map(({ pageSize: _ps, size: _sz, xl: _xl, pclPaperSource: _src, ...s }) => s);
+    return out.map(({ pageSize: _ps, size: _sz, xl: _xl, pclPaperSource: _src, paperSource: _ps5, ...s }) => s);
   }
 
   /**
@@ -173,16 +178,6 @@ export class Job {
    */
   commandCount() {
     return this.ix.commands.length;
-  }
-
-  /**
-   * Reads raw bytes (hex view; at most 64 KB).
-   * @param {number} offset Start.
-   * @param {number} length Number of bytes.
-   * @returns {Promise<Uint8Array>} Bytes.
-   */
-  async readBytes(offset, length) {
-    return this.source.read(offset, Math.min(length, 65536));
   }
 
   /**
@@ -279,20 +274,29 @@ export class Job {
       return cached;
     }
     const readImage = OP.get('ReadImage');
-    const events = scanAll(bytes, page.start, { littleEndian: page.xl?.littleEndian ?? true });
     const out = new Map();
-    for (let i = 0; i + 1 < events.length; i++) {
-      const e = events[i];
-      if (e.kind !== 'xlop' || e.tag !== readImage || num(byName(e.attrs, e.tag).CompressMode, 0) !== 2) continue;
-      const d = events[i + 1];
-      if (d.kind !== 'xldata' || !d.data) continue;
-      let img = null;
-      try {
-        img = this.decodeJpeg ? await this.decodeJpeg(d.data) : null;
-      } catch {
-        img = null;
+    const decode = async (events, keyOf) => {
+      for (let i = 0; i + 1 < events.length; i++) {
+        const e = events[i];
+        if (e.kind !== 'xlop' || e.tag !== readImage || num(byName(e.attrs, e.tag).CompressMode, 0) !== 2) continue;
+        const d = events[i + 1];
+        if (d.kind !== 'xldata' || !d.data) continue;
+        let img = null;
+        try {
+          img = this.decodeJpeg ? await this.decodeJpeg(d.data) : null;
+        } catch {
+          img = null;
+        }
+        out.set(keyOf(d), img);
       }
-      out.set(d.dataOffset ?? d.offset, img);
+    };
+    await decode(scanAll(bytes, page.start, { littleEndian: page.xl?.littleEndian ?? true }), (d) => d.dataOffset ?? d.offset);
+    // the streams the page runs have images of their own
+    if (page.streams?.length) {
+      for (const { version } of this.ix.store.list('xlstream')) {
+        const def = version.value;
+        if (def && page.streams.includes(def.name)) await decode(streamEvents(def), (d) => streamJpegKey(def, d));
+      }
     }
     this.jpegCache.set(n, out);
     while (this.jpegCache.size > 2) this.jpegCache.delete(this.jpegCache.keys().next().value);
@@ -338,7 +342,11 @@ export class Job {
     if (c) return c;
     const interp = await this.#interpret(n, true);
     c = { chars: interp.chars, fonts: interp.textFonts };
-    for (const f of c.fonts) if (!this.textFonts.has(f.name)) this.textFonts.set(f.name, f);
+    // of several fonts with one name, one without a symbol set decides the encoding shown
+    for (const f of c.fonts) {
+      const known = this.textFonts.get(f.name);
+      if (!known || (known.unicode && !f.unicode)) this.textFonts.set(f.name, f);
+    }
     this.charCache.set(n, c);
     return c;
   }
@@ -354,8 +362,10 @@ export class Job {
       const h = version.value?.header;
       if (!h) continue;
       const name = h.name?.trim() || `Font ID ${id}`;
-      const unbound = !h.bitmap && (h.symbolSet === 56 || h.fontType >= 10);
-      if (!out.has(name)) out.set(name, { name, symbolSet: h.symbolSet, unicode: unbound ? unicodeTable(277) : unicodeTable(h.symbolSet) });
+      const unbound = isUnbound(h);
+      // of several fonts with one name, one with an unknown symbol set decides (see #pageChars)
+      const unicode = unbound ? unicodeTable(277) : unicodeTable(h.symbolSet);
+      if (!out.has(name) || (out.get(name).unicode && !unicode)) out.set(name, { name, symbolSet: h.symbolSet, unicode });
     }
     for (const r of this.ix.fontRequests?.values() ?? []) {
       const name = r.typefaceName ?? `Typeface ${r.typeface}`;
@@ -373,7 +383,7 @@ export class Job {
   async #detect() {
     if (this.detected !== undefined) return this.detected;
     if (this.state === 'rejected' || !this.#encodingFonts().some((f) => !f.unicode && !f.unmappable)) {
-      if (this.state !== 'indexing') this.detected = null;
+      // not remembered: fonts are still added while the page texts are read
       return null;
     }
     const sample = [];
@@ -438,8 +448,9 @@ export class Job {
     if (cached) return cached;
     const { chars, fonts } = await this.#pageChars(n);
     const detected = await this.#detect();
-    const byName = new Map(chooseEncodings(fonts, detected, this.encodingOverrides).map((c) => [c.font, c]));
-    const pt = buildPageText(chars, fonts, (f) => byName.get(f.name));
+    // per font, not per name: fonts of one name may use different symbol sets
+    const choices = chooseEncodings(fonts, detected, this.encodingOverrides);
+    const pt = buildPageText(chars, fonts, (f) => choices[fonts.indexOf(f)]);
     this.textCache.set(n, pt);
     return pt;
   }
@@ -639,7 +650,7 @@ export class Job {
       else bytes = await this.source.read(c.offset[r], len);
       // a longer attribute list (a long Comment) is read whole, up to 1 MB, to reach its operator
       if (c.kind[r] === KIND.xlop && c.size[r] > len && c.size[r] <= 1024 * 1024) bytes = await this.source.read(c.offset[r], c.size[r]);
-      out.push(isXlRow(c, r) ? xlCommandView(c, r, bytes, streamOrderAt(this.ix.xlStreams, c.offset[r])) : commandView(c, r, bytes));
+      out.push(isXlRow(c, r) ? xlCommandView(c, r, bytes, streamOrderAt(this.ix.xlStreams, c.offset[r], (c.flags[r] & FLAG.inStream) !== 0)) : commandView(c, r, bytes));
     }
     return out;
   }
@@ -659,7 +670,7 @@ export class Job {
    * @returns {Uint32Array} Rows.
    */
   #filtered(filter) {
-    const key = JSON.stringify(filter);
+    const key = JSON.stringify([filter, this.ix.commands.length]);
     if (this.lastFilter?.key !== key) {
       const pjlText = new Map(this.ix.pjl.commands.map((p) => [p.offset, p.text]));
       // a page that runs bytes of an earlier page again (see pagesOfRow) also lists their rows
@@ -676,8 +687,11 @@ export class Job {
    * @returns {import('./pcl/command-views.js').Section[]} Sections in row order.
    */
   outline() {
-    if (!this.outlineCache) this.outlineCache = buildOutline(this.ix.commands, this.ix.pages.length);
-    return this.outlineCache;
+    if (this.outlineCache) return this.outlineCache;
+    const outline = buildOutline(this.ix.commands, this.ix.pages.length);
+    // while indexing, commands are still coming
+    if (this.state !== 'indexing') this.outlineCache = outline;
+    return outline;
   }
 
   /**
@@ -810,10 +824,13 @@ export class Job {
     const c = this.ix.commands;
     if (row < 0 || row >= c.length) throw new RangeError(`row ${row} does not exist`);
     if (isXlRow(c, row)) return this.#xlCommandDetail(row);
-    const bytes = await this.source.read(c.offset[row], Math.min(c.size[row], 4096));
-    const view = commandView(c, row, bytes);
     const e = REGISTRY[c.registryId[row]];
-    const d = decodeCommand(c, row, bytes, this.ix.store);
+    // resource blocks (font headers, characters, patterns …) are decoded as a whole
+    const whole = e?.dataKind && e.dataKind !== 'raster';
+    const data = await this.source.read(c.offset[row], Math.min(c.size[row], whole ? DETAIL_BYTES : 4096));
+    const bytes = data.length > 4096 ? data.slice(0, 4096) : data;
+    const view = commandView(c, row, bytes);
+    const d = decodeCommand(c, row, data, this.ix.store);
     let preview = null;
     if (d.glyph) {
       const img = glyphImage(this.ix.store, d.glyph.fontId, d.glyph.code, c.offset[row] + c.size[row]);
@@ -822,8 +839,8 @@ export class Job {
       const img = await this.rasterImage(row);
       if (img) preview = { kind: 'raster', ...img };
     } else if (e?.dataKind === 'pattern' && d.dataBlock) {
-      const data = d.dataBlock.length <= 65536 ? await this.source.read(d.dataBlock.offset, d.dataBlock.length) : null;
-      const img = data && patternImage(data);
+      const block = d.dataBlock.length <= 65536 ? await this.source.read(d.dataBlock.offset, d.dataBlock.length) : null;
+      const img = block && patternImage(block);
       if (img) preview = { kind: 'pattern', ...img };
     }
     // only commands that leave marks can be shown on the page
@@ -844,7 +861,7 @@ export class Job {
    */
   async #xlCommandDetail(row) {
     const c = this.ix.commands;
-    const le = streamOrderAt(this.ix.xlStreams, c.offset[row]);
+    const le = streamOrderAt(this.ix.xlStreams, c.offset[row], (c.flags[row] & FLAG.inStream) !== 0);
     const bytes = await this.source.read(c.offset[row], Math.min(c.size[row], 65536));
     const view = xlCommandView(c, row, bytes, le);
     const next = row + 1 < c.length && c.kind[row + 1] === KIND.xldata ? await this.source.read(c.offset[row + 1], Math.min(c.size[row + 1], 16)) : undefined;
@@ -875,7 +892,7 @@ export class Job {
         if (img) preview = { kind: 'glyph', ...img };
       }
     }
-    return { view, spec: d.spec, fields: d.fields, dataBlock: d.dataBlock, links, preview, drawsOn, bytes: bytes.subarray(0, 4096) };
+    return { view, spec: d.spec, fields: d.fields, dataBlock: d.dataBlock, links, preview, drawsOn, bytes: bytes.slice(0, 4096) };
   }
 
   /**

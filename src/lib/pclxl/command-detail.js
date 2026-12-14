@@ -167,10 +167,11 @@ export function xlBeginRow(c, r) {
 export function dataRange(c, d, head) {
   let i = 0;
   while (i < head.length && head[i] !== 0xfa && head[i] !== 0xfb) i++;
-  const prefix = i < head.length ? i + (head[i] === 0xfa ? 5 : 2) : c.size[d] - c.value[d];
+  const prefix = i < head.length ? i + (head[i] === 0xfa ? 5 : 2) : c.size[d] - (c.size[d] > c.value[d] ? c.value[d] : 0);
   const declared = c.value[d];
   const rest = c.size[d] - prefix;
-  const length = rest <= 0 ? declared : Math.min(declared, rest);
+  const cut = (c.flags[d] & FLAG.truncated) !== 0;
+  const length = rest <= 0 && !cut ? declared : Math.max(0, Math.min(declared, rest));
   return { offset: c.offset[d] + prefix, length, declared, row: d };
 }
 
@@ -247,16 +248,20 @@ export function xlCommandDetail(c, r, bytes, littleEndian, dataHead = new Uint8A
 }
 
 /**
- * Finds the byte order of the PCL XL stream that contains an offset.
- * @param {{start: number, end: number, littleEndian: boolean}[]} streams Streams of the job.
+ * Finds the byte order of the PCL XL stream that contains an offset. A stored stream can have a
+ * header, and with it a byte order, of its own (XL21 §4).
+ * @param {{start: number, end: number, littleEndian: boolean, inner?: {start: number, end?: number,
+ *   littleEndian: boolean}[]}[]} streams Streams of the job.
  * @param {number} offset Byte offset.
+ * @param {boolean} [inStream] The row belongs to the data of a stored stream.
  * @returns {boolean} True if low byte first (also the default).
  */
-export function streamOrderAt(streams, offset) {
+export function streamOrderAt(streams, offset, inStream = false) {
   let le = true;
   for (const s of streams ?? []) {
     if (s.start > offset) break;
     le = s.littleEndian;
+    if (inStream) for (const x of s.inner ?? []) if (x.start <= offset && offset < (x.end ?? Infinity)) le = x.littleEndian;
   }
   return le;
 }

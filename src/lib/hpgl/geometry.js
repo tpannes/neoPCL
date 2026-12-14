@@ -105,6 +105,8 @@ export function bezierPoints(c, steps) {
 export function dashPolyline(pts, pattern, phase) {
   const total = pattern.reduce((a, b) => a + b, 0);
   if (!(total > 0)) return [pts];
+  // a line of length 0 is a dot with every line type (TRM 22-24)
+  if (pts.every((v, i) => v === pts[i & 1])) return [pts.slice(0, 4)];
   const out = [];
   let cur = null;
   // piece index and the distance left in it
@@ -287,15 +289,23 @@ function join(out, ax, ay, bx, by, cx, cy, hw, la) {
   // miter point: where the two outer edges meet
   const dot = (o1x * o2x + o1y * o2y) / (hw * hw);
   const k = 1 / (1 + dot);
+  if (!Number.isFinite(k)) {
+    out.push(bevel);
+    return;
+  }
   const mx = bx + (o1x + o2x) * k;
   const my = by + (o1y + o2y) * k;
   const ratio = Math.hypot(mx - bx, my - by) / hw;
+  // beyond the miter limit every pointed join is beveled (TRM 22-19)
+  if (ratio > Math.max(1, la.miter)) {
+    out.push(bevel);
+    return;
+  }
   if (la.join === 3) {
     // triangular: halfway to the miter point
     out.push([bx, by, bx + o1x, by + o1y, (bx + o1x + bx + o2x) / 2 + (mx - (bx + (o1x + o2x) / 2)) / 2,
       (by + o1y + by + o2y) / 2 + (my - (by + (o1y + o2y) / 2)) / 2, bx + o2x, by + o2y]);
     return;
   }
-  if (Number.isFinite(ratio) && ratio <= Math.max(1, la.miter)) out.push([bx, by, bx + o1x, by + o1y, mx, my, bx + o2x, by + o2y]);
-  else out.push(bevel);
+  out.push([bx, by, bx + o1x, by + o1y, mx, my, bx + o2x, by + o2y]);
 }

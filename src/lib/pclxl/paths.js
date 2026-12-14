@@ -17,20 +17,20 @@ import { bezierPoints, strokePolyline, dashPolyline } from '../hpgl/geometry.js'
  */
 
 /**
- * Starts a new subpath at a user point (the point becomes the cursor).
+ * Sets the cursor to a user point (SetCursor). The next line or curve starts a new subpath there
+ * (XL20 p. 82); the point alone is no part of the path.
  * @param {object} gs Graphics state.
  * @param {number} x User x.
  * @param {number} y User y.
  * @returns {void}
  */
 export function moveTo(gs, x, y) {
-  gs.cur = apply(gs.ctm, x, y);
-  gs.noCursor = false;
-  gs.path.push({ pts: [gs.cur[0], gs.cur[1]], closed: false });
+  const p = apply(gs.ctm, x, y);
+  moveToDevice(gs, p[0], p[1]);
 }
 
 /**
- * Moves the cursor to a device point without drawing (SetCursor).
+ * Moves the cursor to a device point without drawing (SetCursorRel, see moveTo).
  * @param {object} gs Graphics state.
  * @param {number} dx Device x.
  * @param {number} dy Device y.
@@ -39,20 +39,23 @@ export function moveTo(gs, x, y) {
 export function moveToDevice(gs, dx, dy) {
   gs.cur = [dx, dy];
   gs.noCursor = false;
-  gs.path.push({ pts: [dx, dy], closed: false });
+  gs.newSubpath = true;
 }
 
 /**
- * The open subpath to extend (a new one at the cursor if the last is closed or missing).
+ * The open subpath to extend (a new one at the cursor if the cursor was set since, or the last is
+ * closed or missing).
  * @param {object} gs Graphics state.
+ * @param {number[]} [start] Device point a new subpath starts at when there is no cursor.
  * @returns {Subpath} Subpath.
  */
-function open(gs) {
+function open(gs, start = apply(gs.ctm, 0, 0)) {
   let sp = gs.path[gs.path.length - 1];
-  if (!sp || sp.closed) {
-    const [x, y] = gs.cur ?? apply(gs.ctm, 0, 0);
+  if (!sp || sp.closed || gs.newSubpath) {
+    const [x, y] = gs.cur ?? start;
     sp = { pts: [x, y], closed: false };
     gs.path.push(sp);
+    gs.newSubpath = false;
   }
   return sp;
 }
@@ -109,6 +112,7 @@ export function curveTo(gs, c, relative) {
  * @returns {void}
  */
 export function closeSubpath(gs) {
+  if (gs.newSubpath && gs.cur) open(gs); // a subpath of its starting point alone
   const sp = gs.path[gs.path.length - 1];
   if (!sp || sp.closed) return;
   sp.closed = true;
@@ -250,9 +254,10 @@ export function arc(gs, box, start, end, kind, clockwise) {
   if (Math.abs(start[0] - end[0]) < 1e-9 && Math.abs(start[1] - end[1]) < 1e-9) sweep = clockwise ? 2 * Math.PI : -2 * Math.PI;
   const pts = arcPts(gs, cx, cy, rx, ry, t0, sweep);
   if (kind === 'arc') {
-    const sp = open(gs);
-    // the arc starts at the cursor's subpath: connect with a line
-    sp.pts.push(...pts);
+    // the arc starts at the cursor's subpath: connect with a line; without a cursor (after
+    // NewPath) it starts a subpath itself
+    open(gs, pts.slice(0, 2)).pts.push(...pts);
+    gs.noCursor = false;
     gs.cur = [pts[pts.length - 2], pts[pts.length - 1]];
     return;
   }

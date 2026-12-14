@@ -59,7 +59,7 @@ export async function openJob(source, options = {}) {
  * @param {import('./io/byte-source.js').ByteSource} source The job's bytes.
  * @returns {Promise<number>} Offset of the first byte that is not 0.
  */
-async function leadingNulls(source) {
+export async function leadingNulls(source) {
   const limit = Math.min(source.size, 1 << 20);
   let at = 0;
   while (at < limit) {

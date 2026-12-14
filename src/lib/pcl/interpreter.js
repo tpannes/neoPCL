@@ -22,14 +22,14 @@ import { HpglContext } from '../hpgl/hpgl.js';
 import { frameChanged } from '../hpgl/state.js';
 import { Tokenizer } from './tokenizer.js';
 import { parsePjlLine, environmentVariables, misqualifiedVariables } from '../pjl/pjl.js';
-import { decodeFontHeader, SoftFont, symbolSetName } from '../fonts/soft-font.js';
+import { decodeFontHeader, isUnbound, SoftFont, symbolSetName } from '../fonts/soft-font.js';
 import { BitmapTextFont, ScalableTextFont, trueTypeSoftFont } from '../fonts/text-font.js';
 import { chooseFont } from '../fonts/selection.js';
 import { typefaceInfo } from '../fonts/typefaces.js';
 import { unicodeTable } from '../fonts/symbol-sets.js';
 import { substituteFile, substituteFont, substituteLabel, isBold, isItalic } from '../fonts/substitutes.js';
 import { decodeCid, componentsToRGB, pixelToRGB, paletteColor } from '../color/color.js';
-import { shadingPercent, crossHatch, decodeUserPattern, density } from '../color/patterns.js';
+import { shadingPercent, crossHatch, decodeUserPattern, patternColors, density } from '../color/patterns.js';
 import { decodeRow, decodeAdaptive, adaptiveRows } from '../raster/decoders.js';
 import { decodeCrd, crdAtResolution, crdStripRows, crdPlaneBytes } from '../raster/crd.js';
 import { HPGL_LANGUAGES } from '../detect.js';
@@ -37,8 +37,8 @@ import { parsingMethod, decodeText } from './text-parsing.js';
 
 /** Deepest macro nesting the reference allows (IG 18.7 rule 2: two levels, three active macros). */
 const MAX_MACRO_DEPTH = 2;
-/** Commands allowed inside raster mode without ending it (IG 13-4). */
-const RASTER_MODE_KEYS = new Set(['*bM', '*bW', '*bV', '*bY', '*bS']);
+/** Commands allowed inside raster mode (IG 13-4), and those that end it by their own rule. */
+const RASTER_MODE_KEYS = new Set(['*bM', '*bW', '*bV', '*bY', '*bS', '*rB', '*rC']);
 /**
  * Commands locked out while raster mode is on: they are ignored and do not end it (IG 13-4).
  * The raster resolution is an exception with CRD data, where it ends raster mode (IG 15-2).
@@ -57,6 +57,8 @@ const WHITE_ROW = new Uint8Array(0);
 /** Commands that end the page first if it has marks (IG 8-3, "conditional page eject"). */
 const CONDITIONAL_EJECT = new Set(['&lA', '&lO', '&lP', '&lH', '&lS', '&aG']);
 const WHITE = [255, 255, 255];
+/** Value of `s.hmiFont` while the HMI is the one `Esc&k#H` set. */
+const HMI_SET = 'set';
 
 /**
  * @typedef {object} InterpreterOptions
@@ -67,7 +69,7 @@ const WHITE = [255, 255, 255];
  * @property {object} [defaults] Job defaults for resets (page size, orientation from PJL).
  * @property {number} [deviceDpi] Device resolution for marks (default 600).
  * @property {object} [hooks] Callbacks: onPageEnd({end, reason}), onPageStart({start}),
- *   onMacroStart(offset), onMacroEnd(offset) → {bytes, start, end}, onPjl(token).
+ *   onReset() after a printer reset or UEL, onMacroStart(offset), onMacroEnd(offset) → {bytes, start, end}, onPjl(token).
  * @property {boolean} [textOnly] Render mode for the page text (FR-070): collects the printed
  *   characters in `chars` and skips raster decoding and glyph images.
  * @property {boolean} [inlineMacroRows] Macro bodies have no command rows of their own: their
@@ -153,6 +155,8 @@ export class Interpreter {
     this.fontRequests = new Map();
     /** Resolved text fonts: selection object → {at-independent key, font}. */
     this.fontCache = new WeakMap();
+    /** True while a font is looked up for its HMI only: nothing is reported or requested. */
+    this.quiet = false;
     /** Changes whenever soft fonts are defined or removed (index mode). */
     this.fontGen = 0;
     /** HP-GL/2 interpreter (state in `s.gl`, picture frame in `s.pf`). */
@@ -172,7 +176,7 @@ export class Interpreter {
    * @returns {void}
    */
   report(code, message, offset, extra = {}) {
-    if (!this.diag || this.depth > 0 && !this.indexing) return;
+    if (!this.diag || this.quiet || (this.depth > 0 && !this.indexing)) return;
     this.diag.add(code, message, { offset, page: this.page || undefined, ...extra });
   }
 
@@ -217,6 +221,7 @@ export class Interpreter {
         this.#endRaster(t.offset);
         if (this.marked) this.#eject(t.offset, t.offset, 'uel');
         this.#reset(t.offset);
+        this.hooks.onReset?.();
         break;
       case 'pjl':
         this.#pjl(t);
@@ -303,10 +308,11 @@ export class Interpreter {
    * Ends the current page.
    * @param {number} end Offset where the page's bytes end.
    * @param {number} nextStart Offset where the next page starts.
-   * @param {string} reason Why the page ends (ff, reset, uel, format, pg, end).
+   * @param {string} reason Why the page ends (ff, lf, row, reset, uel, format, pg, end).
+   * @param {number|null} [y] Cursor on the next page in U (default: its first line).
    * @returns {void}
    */
-  #eject(end, nextStart, reason) {
+  #eject(end, nextStart, reason, y = null) {
     this.#endRaster(end);
     this.underlineLine = null;
     const s = this.s;
@@ -358,10 +364,10 @@ export class Interpreter {
     }
     // a form feed keeps the horizontal position (IG 5-5, 5-7); line termination modes 2 and 3
     // have already moved it to the left margin
-    if (reason !== 'ff' && reason !== 'lf') s.x = s.leftMargin;
+    if (reason !== 'ff' && reason !== 'lf' && reason !== 'row') s.x = s.leftMargin;
     // text that runs off the page with perforation skip off goes on at the top of the next
     // page: the top margin is ignored (IG 7-22)
-    s.y = (reason === 'lf' && !s.perforationSkip ? 0 : s.topMargin) + 0.75 * s.vmi;
+    s.y = y ?? (reason === 'lf' && !s.perforationSkip ? 0 : s.topMargin) + 0.75 * s.vmi;
     s.side = 0;
     if (!skipped) this.hooks.onPageStart?.({ start: nextStart, resume, reentry });
   }
@@ -458,7 +464,7 @@ export class Interpreter {
    * @returns {void}
    */
   advancePage(at) {
-    if (this.defaults.glPersonality && this.marked) this.#eject(at, at, 'pg');
+    if (this.defaults.glPersonality && this.marked && !this.inOverlay) this.#eject(at, at, 'pg');
   }
 
   /**
@@ -561,6 +567,7 @@ export class Interpreter {
         // of the last character
         const font = this.#currentFont(offset);
         const proportional = !!font && !font.fixed;
+        this.#syncHmi(offset);
         const back = proportional ? s.lastAdvance || s.hmi : s.hmi;
         // with a proportional font a single backspace centres the next character on the last
         // one and returns to where it was; a second one just moves back again
@@ -571,6 +578,7 @@ export class Interpreter {
       }
       case 0x09: { // HT (TRM 6-9): next tab stop every 8 columns from the left margin, at most
         // to the right margin; the move is underlined like other moves to the right
+        this.#syncHmi(offset);
         const tab = 8 * s.hmi;
         if (tab > 0) {
           const x0 = s.x;
@@ -581,8 +589,13 @@ export class Interpreter {
         }
         break;
       }
-      case 0x0e: s.activeFont = 1; break; // SO
-      case 0x0f: s.activeFont = 0; break; // SI
+      case 0x0e: // SO
+      case 0x0f: { // SI; switching fonts defaults the HMI (IG 7-14)
+        const which = b === 0x0e ? 1 : 0;
+        if (s.activeFont !== which) s.hmiFont = null;
+        s.activeFont = which;
+        break;
+      }
       default: break;
     }
   }
@@ -616,6 +629,7 @@ export class Interpreter {
         this.#endRaster(t.offset);
         if (this.marked) this.#eject(t.offset, t.offset, 'reset');
         this.#reset(t.offset);
+        this.hooks.onReset?.();
         if (this.defaults.glPersonality) {
           if (before) this.glEntry = { start: t.offset, state: before, reentry: t.reentry, ejects: 0 };
           this.hpgl.enter(0);
@@ -665,7 +679,7 @@ export class Interpreter {
     const v = t.value;
     const iv = Math.trunc(v);
     // only a value the command accepts ejects the page: ignored values change nothing (IG 7-4)
-    if (CONDITIONAL_EJECT.has(key) && this.marked && !(key === '&lH' && iv === 0) && this.depth === 0 && this.#formatAccepted(key, iv)) {
+    if (CONDITIONAL_EJECT.has(key) && this.marked && !(key === '&lH' && iv === 0) && !this.inOverlay && this.#formatAccepted(key, iv)) {
       this.#eject(t.offset, t.offset, 'format');
     }
     switch (key) {
@@ -750,37 +764,59 @@ export class Interpreter {
           else if (iv * s.vmi <= s.logH - s.topMargin + 1e-6) s.textLength = iv;
         }
         break;
-      case '&lL': s.perforationSkip = iv === 1; break;
+      // values outside the range of a command are ignored here and below (IG 7-22)
+      case '&lL': if (iv === 0 || iv === 1) s.perforationSkip = iv === 1; break;
       // a left margin right of the right margin, or a right margin left of the left margin, is
       // ignored; the cursor moves inside the new margins (IG 7-20)
       case '&aL': {
-        const m = Math.max(0, Math.min(s.logW, iv * s.hmi));
+        if (iv < 0) break;
+        this.#syncHmi(t.offset);
+        const m = Math.min(s.logW, iv * s.hmi);
         if (m > s.rightMargin) break;
         s.leftMargin = m;
         if (s.x < m) s.x = m;
         break;
       }
       case '&aM': {
-        const m = Math.max(0, Math.min(s.logW, (iv + 1) * s.hmi));
+        if (iv < 0) break;
+        this.#syncHmi(t.offset);
+        const m = Math.min(s.logW, (iv + 1) * s.hmi);
         if (m < s.leftMargin) break;
         s.rightMargin = m;
         if (s.x > m) s.x = m;
         break;
       }
-      case '&lC': s.vmi = Math.max(0, v) * (U / 48); break;
+      case '&lC': if (v >= 0) s.vmi = v * (U / 48); break;
       // 0 lines per inch selects the default of 6 (IG 7-15); 0 VMI is set with Esc&l0C
       case '&lD': if (v > 0) s.vmi = U / v; else if (v === 0) s.vmi = U / 6; break;
-      case '&kH': s.hmi = Math.max(0, v) * (U / 120); break;
-      case '&kG': s.lineTermination = iv; break;
+      // in force until another font is selected (IG 7-14)
+      case '&kH':
+        if (v >= 0) {
+          s.hmi = v * (U / 120);
+          s.hmiFont = HMI_SET;
+        }
+        break;
+      case '&kG': if (iv >= 0 && iv <= 3) s.lineTermination = iv; break;
       case '&tP': s.textParsing = parsingMethod(iv); break;
-      case '&sC': s.wrap = iv === 0; break;
+      case '&sC': if (iv === 0 || iv === 1) s.wrap = iv === 0; break;
       // ---- cursor (IG 8)
-      case '&aC': this.#moveX(t, v * s.hmi); break;
+      case '&aC':
+        this.#syncHmi(t.offset);
+        this.#moveX(t, v * s.hmi);
+        break;
       case '&aH': this.#moveX(t, v * 10); break;
       case '*pX': this.#moveX(t, v * s.unit); break;
       case '&aR':
-        if (t.signed) s.y += v * s.vmi;
-        else s.y = s.topMargin + 0.75 * s.vmi + v * s.vmi;
+        if (t.signed) {
+          // a move past the bottom of the logical page prints the page and goes on on the next
+          // one, down to its lower edge (IG 8-9)
+          const past = s.y + v * s.vmi - s.logH;
+          if (past > 1e-6 && !this.inOverlay) {
+            this.#eject(t.offset + t.length, t.offset + t.length, 'row', Math.min(past, s.logH));
+            break;
+          }
+          s.y += v * s.vmi;
+        } else s.y = s.topMargin + 0.75 * s.vmi + v * s.vmi;
         this.#clampY();
         break;
       case '&aV': this.#moveY(t, v * 10); break;
@@ -788,7 +824,12 @@ export class Interpreter {
       case '&fS':
         if (iv === 0) {
           if (s.posStack.length < 20) s.posStack.push([s.x, s.y]);
-        } else if (iv === 1 && s.posStack.length) [s.x, s.y] = s.posStack.pop();
+        } else if (iv === 1 && s.posStack.length) {
+          [s.x, s.y] = s.posStack.pop();
+          // a position outside the logical page moves to its edge (IG 8-11)
+          s.x = Math.max(0, Math.min(s.logW, s.x));
+          this.#clampY();
+        }
         break;
       // ---- underline
       // 0 fixed, 3 floating; other values are ignored (TRM 8-29)
@@ -814,7 +855,10 @@ export class Interpreter {
       case '(@':
       case ')@': {
         const i = key[0] === '(' ? 0 : 1;
-        if (iv === 3) s.fontSel[i] = { ...createState().fontSel[i] };
+        if (iv === 3) {
+          s.fontSel[i] = { ...createState().fontSel[i] };
+          if (i === s.activeFont) s.hmiFont = null;
+        }
         break;
       }
       // ---- soft fonts (IG 10, 11)
@@ -827,7 +871,7 @@ export class Interpreter {
       case '&nW': this.#alphanumericId(t); break;
       case '&aW': this.#defineLogicalPage(t); break;
       case '(fW':
-        if (this.indexing && t.data) {
+        if (this.#defines() && t.data) {
           const err = symbolSetError(t.data, s.symbolSetId);
           if (err) this.report('invalidData', `Symbol set ${symbolSetName(s.symbolSetId)} cannot be used: ${err}`, t.offset, { key: `ssdef${s.symbolSetId}` });
           else this.store.define('symbolSet', s.symbolSetId, { bytes: t.data.slice() }, t.offset);
@@ -871,10 +915,10 @@ export class Interpreter {
       case '*rF': s.rasterPresentation = iv === 3 ? 3 : 0; break;
       case '*tH': s.rasterDestW = Math.max(0, v) * 10; break;
       case '*tV': s.rasterDestH = Math.max(0, v) * 10; break;
-      case '*rA': this.#startRaster(iv, t.offset); break;
+      case '*rA': if (iv >= 0 && iv <= 3) this.#startRaster(iv, t.offset); break;
       case '*rB':
       case '*rC':
-        this.#endRaster(t.offset);
+        this.#endRaster(t.offset, true);
         // Esc*rC also defaults the compression method and the left raster margin; Esc*rB and an
         // implicit end keep both (Color TRM 6-39, IG 13-4)
         if (key === '*rC') {
@@ -883,6 +927,7 @@ export class Interpreter {
         }
         break;
       case '*bM': s.rasterCompression = iv; if (this.raster) this.raster.method = iv; break;
+      case '*bS': if (this.raster && iv >= 0 && iv <= this.raster.planes) this.raster.seedSource = iv; break;
       case '*bY': this.#rasterYOffset(iv, t.offset); break;
       case '*bV': this.#rasterData(t, false); break;
       case '*bW': this.#rasterData(t, true); break;
@@ -894,13 +939,20 @@ export class Interpreter {
       case '*cG': s.areaPattern = iv; break;
       case '*cP': this.#fillRect(iv, t.offset); break;
       case '*vT':
+        if (iv < 0 || iv > 4) break;
         s.patternType = iv;
         s.patternId = s.areaPattern;
         break;
-      case '*vN': s.sourceTransparent = iv === 0; break;
-      case '*vO': s.patternTransparent = iv === 0; break;
+      case '*vN': if (iv === 0 || iv === 1) s.sourceTransparent = iv === 0; break;
+      case '*vO': if (iv === 0 || iv === 1) s.patternTransparent = iv === 0; break;
       case '*lO': if (iv >= 0 && iv <= 255) s.rop = iv; break;
-      case '*pR': s.patternRef = { x: s.x, y: s.y, rotate: iv === 0 ? 1 : 0 }; break;
+      case '*pR':
+        // kept at print direction 0: the point stays in place when the direction changes
+        if (iv === 0 || iv === 1) {
+          const [x, y] = this.cursorAtDirectionZero();
+          s.patternRef = { x, y, rotate: iv === 0 ? 1 : 0 };
+        }
+        break;
       case '*cW': this.#downloadPattern(t); break;
       case '*cQ': this.#patternControl(iv, t.offset); break;
       // ---- color (IG 14)
@@ -1049,6 +1101,15 @@ export class Interpreter {
   // ---------------------------------------------------------------- fonts
 
   /**
+   * True while resource definitions and deletions take effect: when indexing, except in the
+   * overlay macro, which runs once per page and only draws.
+   * @returns {boolean} Result.
+   */
+  #defines() {
+    return this.indexing && !this.inOverlay;
+  }
+
+  /**
    * Selects a soft font by ID (IG 9-20). The font's pitch becomes the HMI.
    * @param {number} which 0 primary, 1 secondary.
    * @param {number} id Font ID.
@@ -1062,6 +1123,7 @@ export class Interpreter {
       // the printer keeps its characteristics and chooses a font by them (FR-044)
       this.report('missingFontId', `Font ID ${id} is selected but was never downloaded`, at, { key: `id${id}`, params: { id } });
       s.fontSel[which] = { ...s.fontSel[which], id: null };
+      if (which === s.activeFont) s.hmiFont = null;
       return;
     }
     const h = font.header;
@@ -1073,10 +1135,7 @@ export class Interpreter {
       height: h.scalable ? prev.height : (h.height / 4) * (72 / h.yResolution),
       style: h.style, weight: h.strokeWeight, typeface: h.typeface,
     };
-    if (!h.scalable && (which === s.activeFont || which === 0) && h.pitch > 0) {
-      s.hmi = (h.pitch / 4) * (U / h.xResolution);
-      s.hmiFont = `soft:${id}`;
-    }
+    if (which === s.activeFont) s.hmiFont = null;
   }
 
   /**
@@ -1090,6 +1149,8 @@ export class Interpreter {
   #selectCharacteristic(which, field, value) {
     const sel = { ...this.s.fontSel[which], [field]: value, id: null };
     this.s.fontSel[which] = sel;
+    // a change of any characteristic defaults the HMI (IG 7-14)
+    if (which === this.s.activeFont) this.s.hmiFont = null;
   }
 
   /**
@@ -1115,7 +1176,7 @@ export class Interpreter {
     const cached = this.fontCache.get(sel);
     let soft = null;
     if (sel.id !== null) soft = this.#font(sel.id, at);
-    if (cached && cached.gen === this.fontGen && (sel.id === null || cached.soft === soft)) return cached.font;
+    if (cached && cached.gen === this.fontGen && (this.quiet || !cached.quiet) && (sel.id === null || cached.soft === soft)) return cached.font;
     let font = null;
     if (soft) font = this.#softTextFont(soft, sel, at);
     else {
@@ -1126,7 +1187,7 @@ export class Interpreter {
         const h = f.header;
         if (!h.bitmap && !(h.format === 15 || h.format === 16)) continue;
         candidates.push({
-          kind: 'soft', id, soft: f, symbolSet: h.scalable && h.symbolSet === 56 ? null : h.symbolSet, spacing: h.spacing,
+          kind: 'soft', id, soft: f, symbolSet: isUnbound(h) ? null : h.symbolSet, spacing: h.spacing,
           scalable: h.scalable, pitch: h.pitch ? (h.xResolution * 4) / h.pitch : 0,
           height: (h.height / 4) * (72 / h.yResolution), style: h.style, weight: h.strokeWeight, typeface: h.typeface,
         });
@@ -1137,11 +1198,11 @@ export class Interpreter {
         kind: 'resident', id: Infinity, symbolSet: null, spacing: info.name ? (info.cls === 'mono' ? 0 : 1) : sel.spacing,
         scalable: true, pitch: sel.pitch, height: sel.height, style: sel.style, weight: sel.weight, typeface,
       });
-      const c = chooseFont(sel, candidates);
+      const c = chooseFont(sel, candidates, !!this.#symbolTable(sel.symbolSet, at));
       if (c?.kind === 'soft') font = this.#softTextFont(c.soft, sel, at);
       else if (c) font = this.#residentFont(sel, c, at);
     }
-    this.fontCache.set(sel, { gen: this.fontGen, soft, font });
+    this.fontCache.set(sel, { gen: this.fontGen, soft, font, quiet: this.quiet });
     return font;
   }
 
@@ -1164,14 +1225,14 @@ export class Interpreter {
     // unbound fonts (symbol set 1X = 56, IG 10-11; type 11 = characters downloaded by Unicode
     // number): text codes go through the selected symbol set to the downloaded characters
     const unicode = this.#symbolTable(sel.symbolSet, at);
-    const unbound = h.symbolSet === 56 || h.fontType >= 10;
+    const unbound = isUnbound(h);
     if (unbound && !unicode) this.#unknownSymbolSet(sel.symbolSet, 'character codes are used as Unicode', at);
     const codeToGid = unbound && unicode
       ? (code, a) => (unicode[code] === 0xffff ? null : tt.codeToGid(unicode[code], a))
       : tt.codeToGid;
     return new ScalableTextFont({
       ttf: tt.ttf, source: 'soft', id: soft.id, fixed: h.spacing === 0, height: sel.height, pitch: sel.pitch,
-      unicode, codeToGid, printType: unbound ? this.#symbolSetType(sel.symbolSet, at) : undefined, dpi: this.dpi, U, name: h.name?.trim() || `Font ID ${soft.id}`, symbolSet: h.symbolSet,
+      unicode, codeToGid, bound: !unbound, underline: h.masterUnderline, ttfAt: (a) => trueTypeSoftFont(soft, a).ttf, printType: unbound ? this.#symbolSetType(sel.symbolSet, at) : undefined, dpi: this.dpi, U, name: h.name?.trim() || `Font ID ${soft.id}`, symbolSet: h.symbolSet,
     });
   }
 
@@ -1211,7 +1272,7 @@ export class Interpreter {
    */
   #symbolSetControl(v, at) {
     this.fontGen++;
-    if (!this.indexing) return;
+    if (!this.#defines()) return;
     const st = this.store;
     const id = this.s.symbolSetId;
     switch (v) {
@@ -1257,7 +1318,7 @@ export class Interpreter {
       ?? this.fontEnv.user.find((u) => u.typeface === c.typeface);
     const file = substituteFile(info.cls, bold, italic);
     const key = `${c.typeface}:${bold ? 'b' : ''}${italic ? 'i' : ''}`;
-    if (this.indexing) {
+    if (this.indexing && !this.quiet) {
       let r = this.fontRequests.get(key);
       if (!r) {
         r = {
@@ -1290,7 +1351,7 @@ export class Interpreter {
    * @returns {void}
    */
   #fontControl(v, at) {
-    if (!this.indexing) return;
+    if (!this.#defines()) return;
     const s = this.s;
     const st = this.store;
     this.fontGen++;
@@ -1317,7 +1378,7 @@ export class Interpreter {
    * @returns {void}
    */
   #fontHeader(t) {
-    if (!this.indexing) return;
+    if (!this.#defines()) return;
     if (!t.data || t.truncated) {
       this.report('truncated', 'Font header is cut off', t.offset);
       return;
@@ -1343,7 +1404,7 @@ export class Interpreter {
    * @returns {void}
    */
   #charDescriptor(t) {
-    if (!this.indexing) return;
+    if (!this.#defines()) return;
     if (!t.data || t.truncated) {
       this.report('truncated', 'Character data is cut off', t.offset);
       return;
@@ -1426,8 +1487,19 @@ export class Interpreter {
         adv = advances ? advances[i] : font.fixed ? s.hmi : font.advanceU(0x20, at) ?? s.hmi;
       } else {
         adv = advances ? advances[i] : font.fixed ? s.hmi : dx;
-        if (c !== 0x20) this.marked = true;
       }
+      // without end-of-line wrap (or on a line too short for it) a character that would pass the
+      // right margin is not printed and the cursor stays at the margin; right of the margin the
+      // edge of the logical page counts (IG 5-13)
+      if (!advances) {
+        const right = s.x > s.rightMargin + 1e-6 ? s.logW : s.rightMargin;
+        if (s.x + adv > right + 1e-6) {
+          s.x = right;
+          s.overstrike = null;
+          continue;
+        }
+      }
+      if (dx !== null && c !== 0x20) this.marked = true;
       // the character after a single proportional backspace is centred on the last one, and the
       // cursor returns to where it was before the backspace (TRM 6-9)
       let back = null;
@@ -1445,7 +1517,9 @@ export class Interpreter {
         if (g && g.width > 0 && g.height > 0) {
           const [ax, ay] = this.toDevice(s.x, s.y);
           this.marks.push({
-            t: 'glyph', x: ax, y: ay, g, f: this.dpi / g.resolution, q, paint,
+            t: 'glyph', x: ax, y: ay, g, f: this.dpi / g.resolution, fy: this.dpi / (g.resolutionY ?? g.resolution),
+            // the image of a bitmap character is already turned like its font (IG 11-11, 11-12)
+            q: (q - (g.orientation ?? 0)) & 3, paint,
             row: this.row, callRow: this.callRow, fontId: font.id ?? -1, code: c,
           });
           this.marked = true;
@@ -1566,6 +1640,23 @@ export class Interpreter {
   }
 
   /**
+   * Index of a font in the list of the page text's fonts. Fonts of one name that decode their
+   * codes differently (another symbol set, or a symbol set downloaded anew) are separate fonts.
+   * @param {{name: string, symbolSet: number|null, unicode: Uint16Array|null}} info `textInfo`.
+   * @returns {number} Index into `textFonts`.
+   */
+  #textFont(info) {
+    let same = this.textFontIndex.get(info.name);
+    if (!same) this.textFontIndex.set(info.name, (same = []));
+    for (const i of same) {
+      const x = this.textFonts[i];
+      if (x.unicode === info.unicode && x.symbolSet === info.symbolSet) return i;
+    }
+    same.push(this.textFonts.length);
+    return this.textFonts.push(info) - 1;
+  }
+
+  /**
    * Records a character of an HP-GL/2 label for the page text (text-only mode, FR-070, FR-090).
    * @param {object} font Label font (a text font with `textInfo`).
    * @param {number} code Character code.
@@ -1579,12 +1670,7 @@ export class Interpreter {
   noteLabelChar(font, code, box, x, y, adv, h) {
     const info = font?.textInfo;
     if (!this.textOnly || !info) return;
-    let f = this.textFontIndex.get(info.name);
-    if (f === undefined) {
-      f = this.textFonts.length;
-      this.textFonts.push(info);
-      this.textFontIndex.set(info.name, f);
-    }
+    const f = this.#textFont(info);
     // positions in internal units like the characters of PCL text
     this.chars.push({ f, code, lx: x / this.k, ly: y / this.k, adv: adv / this.k, h: Math.max(1, h / this.k), box });
   }
@@ -1599,12 +1685,7 @@ export class Interpreter {
   #collectChar(font, code, adv) {
     const s = this.s;
     const info = font.textInfo;
-    let f = this.textFontIndex.get(info.name);
-    if (f === undefined) {
-      f = this.textFonts.length;
-      this.textFonts.push(info);
-      this.textFontIndex.set(info.name, f);
-    }
+    const f = this.#textFont(info);
     const [ax, ay] = this.toDevice(s.x, s.y - info.ascent);
     const [bx, by] = this.toDevice(s.x + adv, s.y + info.descent);
     this.chars.push({
@@ -1625,8 +1706,9 @@ export class Interpreter {
     const s = this.s;
     const sel = s.fontSel[s.activeFont];
     const key = font.soft ? `soft:${font.id}` : `${font.source}:${font.id}:${sel.typeface}:${sel.spacing}:${sel.pitch}:${sel.height}:${sel.style}:${sel.weight}`;
-    if (s.hmiFont === key) return;
-    s.hmiFont = key;
+    if (s.hmiFont === key || s.hmiFont === HMI_SET) return;
+    // while indexing the width of a substitute may not be known yet: drawing asks again
+    s.hmiFont = font.fixed || font.loaded ? key : null;
     if (font.soft) {
       const h = font.soft.header;
       if (h.pitch > 0) s.hmi = (h.pitch / 4) * (U / h.xResolution);
@@ -1635,6 +1717,21 @@ export class Interpreter {
       const w = font.advanceU(0x20, at);
       if (w) s.hmi = w;
     }
+  }
+
+  /**
+   * Brings the HMI up to date with the selected font before a command uses it (IG 7-14: it
+   * defaults as soon as a font is selected, not when the font first prints).
+   * @param {number} at Offset.
+   * @returns {void}
+   */
+  #syncHmi(at) {
+    if (this.s.hmiFont === HMI_SET) return;
+    const before = this.quiet;
+    this.quiet = true;
+    const font = this.#currentFont(at);
+    this.quiet = before;
+    if (font) this.#fontHmi(font, this.depth > 0 ? this.callOffset : at);
   }
 
   // ---------------------------------------------------------------- rectangles and patterns
@@ -1648,7 +1745,13 @@ export class Interpreter {
    */
   #fillRect(v, offset) {
     const s = this.s;
-    if (s.rectW <= 0 || s.rectH <= 0) return;
+    if (s.rectW <= 0 || s.rectH <= 0 || v < 0 || v > 5) return;
+    // a fill with a pattern that does not exist is ignored (IG 16-16, 16-20)
+    if (v === 3 && !crossHatch(s.areaPattern)) return;
+    if (v === 4 && !this.store.get('pattern', s.areaPattern, this.depth > 0 ? this.callOffset : offset)) {
+      this.report('invalidData', `User pattern ${s.areaPattern} is not defined`, offset, { key: `pat${s.areaPattern}` });
+      return;
+    }
     this.marked = true;
     if (this.indexing) return;
     let paint;
@@ -1698,6 +1801,8 @@ export class Interpreter {
     let color = s.fgRGB;
     let dens = 1;
     let image = null;
+    /** Pixels of a pattern with colors of its own (format 1). */
+    let texels = null;
     if (type === 1) color = WHITE;
     else if (type === 2) dens = shadingPercent(id) / 100;
     else if (type === 3) {
@@ -1707,7 +1812,9 @@ export class Interpreter {
       const pat = this.store.get('pattern', id, this.depth > 0 ? this.callOffset : at);
       if (pat) {
         image = pat;
-        dens = density(pat);
+        if (pat.colored) texels = patternColors(pat, s.palette);
+        else dens = density(pat);
+        if (texels) color = texels.average;
       } else this.report('invalidData', `User pattern ${id} is not defined`, at, { key: `pat${id}` });
     }
     p = {
@@ -1716,8 +1823,9 @@ export class Interpreter {
     };
     // pattern dots are tiled from the pattern reference point (IG 16-20, `Esc*p#R`)
     if (image) {
-      const [rx, ry] = this.toDevice(s.patternRef.x, s.patternRef.y);
+      const [rx, ry] = this.orientedToDevice(s.patternRef.x, s.patternRef.y);
       p.ref = [rx, ry];
+      if (texels) p.texels = texels;
       p.dots = this.dpi / (image.resolution || 300);
       // the pattern turns with the orientation, and with the print direction when `Esc*p0R`
       // asked for it (IG 16-21): device dots per pattern dot along its rows and columns
@@ -1738,7 +1846,7 @@ export class Interpreter {
    * @returns {void}
    */
   #downloadPattern(t) {
-    if (!this.indexing) return;
+    if (!this.#defines()) return;
     if (!t.data || t.truncated) {
       this.report('truncated', 'Pattern data is cut off', t.offset);
       return;
@@ -1755,7 +1863,7 @@ export class Interpreter {
    * @returns {void}
    */
   #patternControl(v, at) {
-    if (!this.indexing) return;
+    if (!this.#defines()) return;
     const st = this.store;
     const id = this.s.areaPattern;
     if (v === 0) st.removeAll('pattern', at, false);
@@ -1882,7 +1990,7 @@ export class Interpreter {
         kind = bits === 1 ? 'bits' : 'index';
       } else if (p.encoding === 2) {
         planes = 3;
-        bits = p.bitsPerPrimary[0] || 1;
+        bits = Math.max(1, ...p.bitsPerPrimary);
         kind = 'rgb';
       } else {
         bits = (p.bitsPerPrimary[0] || 8) + (p.bitsPerPrimary[1] || 8) + (p.bitsPerPrimary[2] || 8);
@@ -1966,14 +2074,18 @@ export class Interpreter {
    * End Raster Graphics (IG 13-7): the image becomes a mark; the cursor moves below
    * the raster area, in every mode by the same rule.
    * @param {number} at Offset.
+   * @param {boolean} [command] Ended by `Esc*rB` or `Esc*rC`.
    * @returns {void}
    */
-  #endRaster(at) {
+  #endRaster(at, command = false) {
     const r = this.raster;
     if (!r) return;
     // a CRD strip sent in part is completed with zeros (IG 15-2: also when the raster
     // resolution changes, which ends raster mode here)
     if (r.crd && r.plane > 0) this.#crdEndStrip(r);
+    // a row whose last plane is missing is not drawn but moves the cursor (IG 13-11); with a
+    // raster height the cursor goes below the image anyway
+    else if (command && r.plane > 0 && !Number.isFinite(r.maxRows)) r.beyond++;
     this.raster = null;
     const s = this.s;
     // an image with a raster height set is that high: rows not sent are blank and the cursor
@@ -1986,17 +2098,29 @@ export class Interpreter {
     s.y = r.y + (height + r.beyond) * py;
     // a row transfer leaves the cursor at the left raster margin (IG 13-11)
     if (r.moved) s.x = r.x;
-    if (this.indexing || this.textOnly || r.rows === 0 || r.width === 0) return;
+    if (height <= 0 || r.width <= 0) return;
+    // rows that were not sent are filled too: an image without any transfer prints if the color
+    // of its zeros shows (IG 13-10)
+    const blank = this.#blankColor(r);
+    if (!r.sent) {
+      const shows = blank.some((c) => c !== 255);
+      if (shows) this.marked = true;
+      else if (s.sourceTransparent) return;
+    }
+    if (this.indexing || this.textOnly) return;
     const stride = r.kind === 'bits' ? Math.ceil(r.width / 8) : r.kind === 'index' ? r.width : r.width * 3;
     // blank rows at the end, as far as memory allows (the height may be any 32-bit number)
     const room = Math.max(0, Math.floor(MAX_PADDED_BYTES / stride) - r.rows);
     r.rows += Math.min(height - r.rows, MAX_BLANK_ROWS, room);
+    if (r.rows <= 0) return;
     const data = new Uint8Array(stride * r.rows);
-    const white = this.#whiteBlankRows(r);
+    // palette images are filled with index 0, direct colors with the color of zero components
+    const zeros = new Uint8Array(stride);
+    if (r.kind === 'rgb') for (let i = 0; i < stride; i++) zeros[i] = blank[i % 3];
     for (let i = 0, o = 0; i < r.rows; i++, o += stride) {
-      const row = r.data[i] ?? (white ? WHITE_ROW : null);
+      const row = r.data[i] ?? zeros;
       if (row === WHITE_ROW) data.fill(255, o, o + stride);
-      else if (row) data.set(row, o);
+      else data.set(row, o);
     }
     const [ax, ay] = this.toDevice(r.x, r.y);
     const fx = px * this.k;
@@ -2041,7 +2165,18 @@ export class Interpreter {
   }
 
   /**
-   * Raster Y Offset (IG 13-12): skips rows (white) and clears the seed rows.
+   * Color of the rows of an image that were not sent (IG 13-10: zeros in the color
+   * configuration in force).
+   * @param {object} r Raster image.
+   * @returns {number[]} [r, g, b].
+   */
+  #blankColor(r) {
+    if (this.#whiteBlankRows(r)) return WHITE;
+    return r.kind === 'rgb' ? pixelToRGB(r.pal, [0, 0, 0]) : r.palette[0] ?? WHITE;
+  }
+
+  /**
+   * Raster Y Offset (IG 13-12): skips rows, which are zero-filled, and clears the seed rows.
    * @param {number} n Number of rows.
    * @param {number} at Offset.
    * @returns {void}
@@ -2074,6 +2209,12 @@ export class Interpreter {
   #rasterData(t, lastPlane) {
     if (!this.raster) this.#openRaster(false, t.offset);
     const r = this.raster;
+    // run-length data comes in pairs: an odd number of bytes is ignored (IG 13-13)
+    if (r.method === 1 && (t.dataLength & 1) === 1) {
+      this.report('invalidData', `Run-length raster data of ${t.dataLength} bytes is ignored: the number must be even`, t.offset, { key: 'rleodd' });
+      return;
+    }
+    r.sent = true;
     if (lastPlane) r.moved = true;
     if (t.truncated) this.report('truncated', 'Raster data is cut off', t.offset);
     const method = r.method;
@@ -2090,7 +2231,11 @@ export class Interpreter {
         // every row of the block moves the cursor, also repeated and empty ones (IG 13-19)
         const n = t.data ? adaptiveRows(t.data) : 1;
         r.rows = Math.min(r.maxRows, r.rows + n);
-      } else if (lastPlane && r.rows < r.maxRows) r.rows++;
+      } else if (!lastPlane) r.plane++;
+      else {
+        r.plane = 0;
+        if (r.rows < r.maxRows) r.rows++;
+      }
       return;
     }
     const data = t.data ?? new Uint8Array(0);
@@ -2099,7 +2244,15 @@ export class Interpreter {
       return;
     }
     // planes beyond the pixel encoding's number are dropped (IG 13-10)
-    if (r.plane < r.planes) decodeRow(method, data, r.seeds[r.plane]);
+    if (r.plane < r.planes) {
+      // another plane may be the seed row: the one sent `seedSource` planes before this one,
+      // in this row or the last (IG 13-21)
+      if (r.seedSource && (method === 3 || method === 9)) {
+        const from = r.seeds[(r.plane - r.seedSource + r.planes) % r.planes];
+        if (from !== r.seeds[r.plane]) r.seeds[r.plane].set(from);
+      }
+      decodeRow(method, data, r.seeds[r.plane]);
+    }
     if (!lastPlane) {
       r.plane++;
       return;
@@ -2170,21 +2323,20 @@ export class Interpreter {
         const b = r.bits;
         const sd = seeds[0];
         for (let x = 0; x < w; x++) {
-          const bit = x * b;
-          let v = 0;
-          for (let k = 0; k < b; k++) {
-            const bb = bit + k;
-            v = (v << 1) | ((sd[bb >> 3] >> (7 - (bb & 7))) & 1);
-          }
-          out[x] = v;
+          out[x] = bitsAt(sd, x * b, b);
         }
       }
     } else {
       out = new Uint8Array(w * 3);
       if (r.encoding === 3) {
         const sd = seeds[0];
+        // 8 bits per component as the reference defines it, other depths packed without gaps
+        const depth = r.pal.bitsPerPrimary.map((b) => b || 8);
+        const bytes = depth.every((b) => b === 8);
         for (let x = 0; x < w; x++) {
-          const v = [sd[x * 3], sd[x * 3 + 1], sd[x * 3 + 2]];
+          const at = x * r.bits;
+          const v = bytes ? [sd[x * 3], sd[x * 3 + 1], sd[x * 3 + 2]]
+            : [bitsAt(sd, at, depth[0]), bitsAt(sd, at + depth[0], depth[1]), bitsAt(sd, at + depth[0] + depth[1], depth[2])];
           const c = pixelToRGB(r.pal, v);
           out[x * 3] = c[0];
           out[x * 3 + 1] = c[1];
@@ -2195,7 +2347,8 @@ export class Interpreter {
           const v = [0, 0, 0];
           for (let p = 0; p < 3; p++) {
             const sd = seeds[p] ?? seeds[0];
-            v[p] = r.bits === 8 ? sd[x] : (sd[x >> 3] & (0x80 >> (x & 7)) ? (1 << r.bits) - 1 : 0);
+            const depth = r.pal.bitsPerPrimary[p] || 1;
+            v[p] = depth === 8 ? sd[x] : bitsAt(sd, x * depth, depth);
           }
           const c = pixelToRGB(r.pal, v);
           out.set(c, x * 3);
@@ -2287,6 +2440,8 @@ export class Interpreter {
     // a macro is run under its associated ID too, but managed under its own (Comparison Guide 2-79)
     const id = v >= 2 && v <= 4 ? s.macroAlias?.get(s.macroId) ?? s.macroId : s.macroId;
     if (this.indexing && typeof id === 'string') st.macroNames.set(t.offset, id);
+    // inside a macro only execute and call are allowed (IG 18.7 rule 3)
+    if (this.depth > 0 && v !== 0 && v !== 2 && v !== 3) return;
     switch (v) {
       case 0:
         if (this.depth > 0) {
@@ -2299,7 +2454,8 @@ export class Interpreter {
         break;
       case 2: this.#runMacro(id, t.offset, this.row, 'execute', t.length); break;
       case 3: this.#runMacro(id, t.offset, this.row, 'call', t.length); break;
-      case 4: s.overlay = id; break;
+      // a macro that does not exist disables the overlay (IG 18-8)
+      case 4: s.overlay = st.get('macro', id, t.offset) ? id : null; break;
       case 5: s.overlay = null; break;
       case 6: if (this.indexing) st.removeAll('macro', t.offset, false); break;
       case 7: if (this.indexing) st.removeAll('macro', t.offset, true); break;
@@ -2313,6 +2469,8 @@ export class Interpreter {
       }
       default: break;
     }
+    // deleting the overlay macro disables the overlay (IG 18-9)
+    if (v >= 6 && v <= 8 && s.overlay !== null && !st.get('macro', s.overlay, t.offset)) s.overlay = null;
   }
 
   /**
@@ -2351,11 +2509,7 @@ export class Interpreter {
     }
     this.pageMacros.add(id);
     this.pageMacroDefs.add(m.start);
-    // the overlay draws only; while indexing it just marks the page
-    if (this.indexing && how === 'overlay') {
-      this.marked = true;
-      return;
-    }
+    if (how === 'overlay') this.marked = true;
     const saved = how === 'execute' ? null : structuredClone(this.s);
     const prev = [this.callOffset, this.callRow, this.row, this.callEnd, this.macroEntry, this.macroEjects];
     if (this.depth === 0) {
@@ -2377,20 +2531,41 @@ export class Interpreter {
     tk.feed(m.bytes, m.start, true);
     tk.finish(m.end);
     this.#endRaster(m.end);
+    // a call that leaves another page size or orientation closes the page and goes on at (0, 0)
+    // of the original format (IG 18.7 rule 6)
+    const reformatted = how === 'call' && ['pageSize', 'orientation', 'physW', 'physH', 'logW', 'logH', 'logX', 'logY']
+      .some((key) => (key === 'logW' ? this.s.oriW !== saved.oriW : key === 'logH' ? this.s.oriH !== saved.oriH : this.s[key] !== saved[key]));
+    if (reformatted && this.marked) this.#eject(m.end, m.end, 'format');
     this.depth--;
     if (how === 'overlay') this.inOverlay = false;
     else this.activeMacros.pop();
     [this.callOffset, this.callRow, this.row, this.callEnd, this.macroEntry, this.macroEjects] = prev;
     if (saved) {
-      const { x, y } = this.s;
+      const { x, y, posStack, overlay } = this.s;
       for (const key of Object.keys(this.s)) delete this.s[key];
       Object.assign(this.s, saved);
       if (how === 'call') {
-        this.s.x = x;
-        this.s.y = y;
+        // the cursor, its stack and the overlay are not part of the saved environment (IG 18-4)
+        this.s.x = reformatted ? 0 : x;
+        this.s.y = reformatted ? this.s.topMargin : y;
+        this.s.posStack = posStack;
+        this.s.overlay = overlay;
       }
     }
   }
+}
+
+/**
+ * Reads a number from packed bits, most significant bit first.
+ * @param {Uint8Array} d Bytes.
+ * @param {number} bit Position of the first bit.
+ * @param {number} n Number of bits.
+ * @returns {number} Value (bits beyond the data are 0).
+ */
+function bitsAt(d, bit, n) {
+  let v = 0;
+  for (let b = bit; b < bit + n; b++) v = (v << 1) | (((d[b >> 3] ?? 0) >> (7 - (b & 7))) & 1);
+  return v;
 }
 
 /** Job defaults that PJL environment variables set. */

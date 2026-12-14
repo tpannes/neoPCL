@@ -1,6 +1,6 @@
 /**
  * PCL XL color and raster operations (XL20 §6.4, §6.6, §6.13, App. M): gray and RGB colors as
- * bytes and as reals, a palette, null brush, ROP3 codes 90, 102, 204 and 240, transparency modes,
+ * bytes and as reals, a direct color with a palette set (XL20 p. 89), null brush, ROP3 codes 90, 102, 204 and 240, transparency modes,
  * and the operators that are recorded without effect on the view (XL21, XL30).
  */
 import { xlSession } from '../../helpers/pxl-builder.js';
@@ -11,7 +11,7 @@ export const bytes = xlSession((w) => {
   w.colorSpace('eGray').source('pen', null).source('brush', 128).rect([100, 100, 300, 300]);
   w.colorSpace('eRGB').source('pen', null).source('brush', [0, 0, 255]).rect([400, 100, 600, 300]);
   w.attr('RGBColor', 'real32_array', [1, 0, 0]).op('SetBrushSource').rect([700, 100, 900, 300]);
-  w.colorSpace('eRGB', { palette: [255, 255, 0, 0, 255, 0] }).source('pen', null).source('brush', 1).rect([1000, 100, 1200, 300]);
+  w.colorSpace('eRGB', { palette: [255, 255, 0, 255, 0, 0] }).source('pen', null).source('brush', [0, 255, 0]).rect([1000, 100, 1200, 300]);
   // null brush, black pen
   w.colorSpace('eRGB').source('brush', null).source('pen', 0).attr('PenWidth', 'uint16', 10).op('SetPenWidth').rect([1300, 100, 1500, 300]);
   // ROP3

@@ -147,8 +147,10 @@ export class HpglParser {
       }
       let j = i + 1;
       let mode = 1;
+      if (j >= n && !final) return -1; // the mode may follow
       if (b[j] === 0x2c) {
         j++;
+        while (b[j] === 0x20) j++;
         if (j >= n && !final) return -1;
         if (b[j] === 0x30 || b[j] === 0x31) mode = b[j++] - 0x30;
       }
@@ -316,7 +318,7 @@ export function decodePE(d) {
       i++;
       const f = number();
       if (f === null) break;
-      frac = Math.max(0, Math.min(26, f));
+      frac = Math.max(-26, Math.min(26, f)); // negative: the numbers are multiplied (TRM 20-35)
     } else if (c === 0x3d) { // '=' absolute
       i++;
       abs = true;

@@ -18,7 +18,7 @@ import { OPERATORS, DATA_TYPES, XL_ERRORS } from './registry.js';
 import { byName, str, num } from './attrs.js';
 import { measureUnit } from './media.js';
 import { scanAll } from './scanner.js';
-import { multiply, apply, applyVector, invert, defaultCtm, defaultState, pushState, meanScale } from './state.js';
+import { multiply, apply, applyVector, invert, defaultCtm, defaultState, pushState, meanScale, colorSpaceOf } from './state.js';
 import {
   moveTo, moveToDevice, lineTo, curveTo, closeSubpath, rectangle, ellipse, roundRectangle, arc,
   fillPolygons, strokePolygons,
@@ -28,7 +28,7 @@ import { ClipRegion } from '../render/clip-region.js';
 import { usesTexture, markBounds } from '../render/rasterizer.js';
 import { U } from '../pcl/state.js';
 import { parseFontHeader, parseChar, XlTrueType, residentFont, xlUserFont } from './fonts.js';
-import { charKey, marksPage, patternVersion, decodeScanLines } from './xl-index.js';
+import { charKey, marksPage, patternVersion, decodeScanLines, streamEvents, streamJpegKey } from './xl-index.js';
 import { substituteFont } from '../fonts/substitutes.js';
 import { substituteLabel } from '../fonts/substitutes.js';
 import { outlinePolygons } from '../fonts/truetype.js';
@@ -221,7 +221,7 @@ export class XlInterpreter {
       case 'ReadImage': this.#readImage(p.a, data, e); break;
       case 'ScanLineRel': this.#scanLines(p.a, data); break;
       case 'PassThrough': this.#passThrough(data, e?.dataOffset ?? p.at); break;
-      default: this.#pointData(p.op, p.a, data); break;
+      default: this.#pointData(p.op, p.a, data, p.at); break;
     }
     this.row = keep;
   }
@@ -249,9 +249,13 @@ export class XlInterpreter {
         // the default graphics state has no current path (XL30 "Default Graphics State", p. 5)
         // and the page's default CTM, as at BeginPage (XL21 pp. 21, 24-25)
         const fresh = defaultState(gs.defaultCtm, gs.pageClip);
-        this.gs = { ...fresh, cur: gs.cur };
+        this.gs = { ...fresh, cur: gs.cur, noCursor: gs.noCursor };
         break;
       }
+      case 'OpenDataSource':
+        // the byte order of the data that follows
+        this.dataLe = num(a.DataOrg, 0) !== 0;
+        break;
       case 'SetPageDefaultCTM':
         gs.ctm = gs.defaultCtm;
         break;
@@ -279,7 +283,7 @@ export class XlInterpreter {
         break;
       }
       case 'SetColorSpace':
-        if (a.ColorSpace !== undefined) gs.colorSpace = num(a.ColorSpace, 2);
+        if (a.ColorSpace !== undefined) gs.colorSpace = colorSpaceOf(num(a.ColorSpace, 2));
         gs.palette = a.PaletteData ? Uint8Array.from(a.PaletteData) : null;
         gs.paletteDepth = num(a.PaletteDepth, 2);
         // pen and brush paint black in the new color space (XL20 §6.6)
@@ -391,23 +395,11 @@ export class XlInterpreter {
         // the path takes the area of the clip (XL20 p. 118): the interior path clips cut to the
         // rectangle (or the rectangle itself), with the exterior clips as holes turning the other
         // way, so the path has the clip's area with either fill rule
-        const r = gs.clip.rect;
-        const parts = gs.clip.parts ?? [];
-        const cut = (p) => (p.polys ?? []).map((poly) => clipToRect(poly, r)).filter((pts) => pts.length >= 6);
-        const interiors = parts.filter((p) => !p.exterior).map(cut);
-        // several interior clips intersect: convex single polygons are cut to one another, so the
-        // path is the overlap and not the union of the clips
-        let inner = interiors.flat();
-        if (interiors.length > 1 && interiors.every((polys) => polys.length === 1 && convex(polys[0]))) {
-          let common = interiors[0][0];
-          for (const [poly] of interiors.slice(1)) common = common.length ? clipToConvex(common, poly) : common;
-          inner = common.length >= 6 ? [common] : [];
-          if (!inner.length) inner = [[r[0], r[1], r[0], r[1], r[0], r[1]]];
-        }
-        const outer = inner.length ? inner : [[r[0], r[1], r[2], r[1], r[2], r[3], r[0], r[3]]];
-        const sign = Math.sign(signedArea(outer[0])) || 1;
-        const holes = parts.filter((p) => p.exterior).flatMap(cut).map((pts) => (Math.sign(signedArea(pts)) === sign ? reversed(pts) : pts));
-        gs.path = [...outer, ...holes].map((pts) => ({ pts, closed: true }));
+        const { outer, holes } = clipOutlines(gs.clip);
+        const sign = outer.length ? Math.sign(signedArea(outer[0])) || 1 : 1;
+        const turned = [...outer.map((p) => [p, sign]), ...holes.map((p) => [p, -sign])]
+          .map(([p, want]) => (Math.sign(signedArea(p)) === -want ? reversed(p) : p));
+        gs.path = turned.map((pts) => ({ pts, closed: true }));
         gs.cur = null;
         gs.pathClip = { clip: gs.clip, path: gs.path, sig: pathSignature(gs.path) };
         break;
@@ -514,8 +506,8 @@ export class XlInterpreter {
   }
 
   /**
-   * Builds a pen or brush source (XL20 §6.4): a color in the current color space (an index if it
-   * has a palette), a raster pattern, or null.
+   * Builds a pen or brush source (XL20 §6.4): a color in the current color space (its palette is
+   * for the pixels of images and patterns, XL20 p. 85), a raster pattern, or null.
    * @param {Record<string, *>} a Attributes.
    * @param {{offset: number, attrs: object[]}} e Operator row.
    * @param {string} nullName NullPen or NullBrush.
@@ -539,10 +531,6 @@ export class XlInterpreter {
     }
     const raw = (name) => e.attrs.find((x) => byName([x], 0)[name] !== undefined);
     const scale = (v, name) => (isReal(raw(name)) ? Math.round(v * 255) : v);
-    if (gs.palette) {
-      const index = num(a.GrayLevel ?? a.RGBColor ?? a.PrimaryArray, 0);
-      return { kind: 'color', color: paletteEntry(gs, index) };
-    }
     if (a.RGBColor !== undefined) {
       const c = Array.from(a.RGBColor);
       return { kind: 'color', color: [0, 1, 2].map((i) => clamp(scale(c[i] ?? 0, 'RGBColor'))) };
@@ -550,7 +538,9 @@ export class XlInterpreter {
     if (a.PrimaryArray !== undefined) {
       const c = Array.from(a.PrimaryArray);
       const depth = num(a.PrimaryDepth, 2);
-      const max = depth === 0 ? 1 : depth === 1 ? 15 : 255;
+      // real values from 0 to 1 are intensities, as in RGBColor (App. F)
+      const unit = isReal(raw('PrimaryArray')) && c.every((x) => x <= 1);
+      const max = unit || depth === 0 ? 1 : depth === 1 ? 15 : 255;
       const v = c.map((x) => clamp(Math.round((x / max) * 255)));
       return { kind: 'color', color: v.length >= 3 ? v.slice(0, 3) : [v[0], v[0], v[0]] };
     }
@@ -721,9 +711,11 @@ export class XlInterpreter {
    * @param {string} name Operator.
    * @param {Record<string, *>} a Attributes.
    * @param {Uint8Array} data Data block.
+   * @param {number} at Offset of the operator.
    * @returns {void}
    */
-  #pointData(name, a, data) {
+  #pointData(name, a, data, at) {
+    if (this.gs.noCursor && !this.gs.cur) return; // CurrentCursorUndefined (App. K)
     const n = num(a.NumberOfPoints, 0);
     const type = num(a.PointType, 3);
     const size = type <= 1 ? 1 : 2;
@@ -742,7 +734,7 @@ export class XlInterpreter {
       const x = read(i * 2 * size);
       const y = read(i * 2 * size + size);
       if (x === null || y === null) {
-        this.report('truncated', `MissingData: ${name} has fewer points than NumberOfPoints`, 0);
+        this.report('truncated', `MissingData: ${name} has fewer points than NumberOfPoints`, at);
         break;
       }
       pts.push(x, y);
@@ -794,7 +786,7 @@ export class XlInterpreter {
     if (!im || this.o.textOnly) return;
     let jpeg = null;
     if (num(a.CompressMode, 0) === 2) {
-      jpeg = e ? this.o.jpeg?.get(e.dataOffset ?? e.offset) ?? null : null;
+      jpeg = e ? this.o.jpeg?.get(e.jpegKey ?? e.dataOffset ?? e.offset) ?? null : null;
       if (!jpeg) this.report('jpegDecode', 'A JPEG image block could not be decoded', e?.offset ?? im.at);
     }
     const r = decodeBlock(im.f, a, data, im.px, im.st, jpeg);
@@ -908,7 +900,7 @@ export class XlInterpreter {
       let f = FONTS.get(v);
       if (!f) {
         const header = parseFontHeader(v.header);
-        f = header.bitmap ? { kind: 'bitmap', header, name } : { kind: 'truetype', header, tt: new XlTrueType(header), name };
+        f = header.bitmap ? { kind: 'bitmap', header, name } : { kind: 'truetype', header, tt: new XlTrueType(header, v.chars ?? []), name };
         FONTS.set(v, f);
       }
       return f;
@@ -1011,8 +1003,9 @@ export class XlInterpreter {
         if (!c || c.kind !== 'bitmap') this.report('xlAttribute', `UndefinedCharacter: code ${code} is not in font ${font.name.trim()}`, at);
         else {
           // one glyph dot = 1/resolution inch, oriented with the character matrix
-          const g = (this.dpi / font.header.resolution) / Math.max(1e-9, Math.sqrt(Math.abs(lin[0] * lin[3] - lin[1] * lin[2])));
-          const gm = multiply([g, 0, 0, g, c.left * g, -c.top * g], charDev);
+          const gx = this.dpi / font.header.resolutionX / Math.max(1e-9, Math.hypot(lin[0], lin[1]));
+          const gy = this.dpi / font.header.resolution / Math.max(1e-9, Math.hypot(lin[2], lin[3]));
+          const gm = multiply([gx, 0, 0, gy, c.left * gx, -c.top * gy], charDev);
           if (paint && !toPath && c.width && c.height) {
             this.#placePixels([gm[0], gm[1], gm[2], gm[3], gm[4] + p[0], gm[5] + p[1]],
               { width: c.width, height: c.height, kind: 'bits', stride: c.stride, data: c.bits, palette: GLYPH_PALETTE }, paint, this.row);
@@ -1021,38 +1014,41 @@ export class XlInterpreter {
           this.#noteChar(font, code, p, advance, gm, c.width, c.height, null);
         }
       } else {
-        let ttf;
+        let ttf = null;
         let gid;
         let adv = null;
         if (font.kind === 'truetype') {
           const c = this.#char(font.name, code, at);
           if (!c || c.kind !== 'truetype') {
             this.report('xlAttribute', `UndefinedCharacter: code ${code} is not in font ${font.name.trim()}`, at);
-            continue;
+          } else {
+            font.tt.sync(at);
+            ttf = font.tt.ttf;
+            gid = c.gid;
+            adv = c.advance;
           }
-          font.tt.add(c);
-          ttf = font.tt.ttf;
-          gid = c.gid;
-          adv = c.advance;
         } else {
           ttf = font.ttf;
           const cp = table ? table[code] ?? code : code;
           gid = ttf.glyphIndex(cp);
         }
-        const k = (gs.font.size || 0) / (ttf.unitsPerEm || 2048);
-        const fm = multiply([k, 0, 0, -k, 0, 0], charDev); // font units (y up) → device
-        if (!this.o.textOnly) {
-          for (const poly of outlinePolygons(ttf.outline(gid), 1, 1)) {
-            const out = new Array(poly.length);
-            for (let j = 0; j < poly.length; j += 2) {
-              out[j] = fm[0] * poly[j] + fm[2] * poly[j + 1] + p[0];
-              out[j + 1] = fm[1] * poly[j] + fm[3] * poly[j + 1] + p[1];
+        // a character that is missing still moves the cursor by its spacing values
+        if (ttf) {
+          const k = (gs.font.size || 0) / (ttf.unitsPerEm || 2048);
+          const fm = multiply([k, 0, 0, -k, 0, 0], charDev); // font units (y up) → device
+          if (!this.o.textOnly) {
+            for (const poly of outlinePolygons(ttf.outline(gid), 1, 1)) {
+              const out = new Array(poly.length);
+              for (let j = 0; j < poly.length; j += 2) {
+                out[j] = fm[0] * poly[j] + fm[2] * poly[j + 1] + p[0];
+                out[j + 1] = fm[1] * poly[j] + fm[3] * poly[j + 1] + p[1];
+              }
+              polys.push(out);
             }
-            polys.push(out);
           }
+          advance = applyVector(fm, adv ?? ttf.advance(gid), 0);
+          this.#noteChar(font, code, p, advance, fm, adv ?? ttf.advance(gid), ttf.ascender, ttf, gid);
         }
-        advance = applyVector(fm, adv ?? ttf.advance(gid), 0);
-        this.#noteChar(font, code, p, advance, fm, adv ?? ttf.advance(gid), ttf.ascender, ttf, gid);
       }
       const v = applyVector(gs.ctm, xs?.[i] ?? 0, ys?.[i] ?? 0);
       p = [p[0] + v[0], p[1] + v[1]];
@@ -1072,7 +1068,11 @@ export class XlInterpreter {
     if (gs.charBold > 0 && gs.font.size > 0 && !toPath) {
       const path = polys.map((pts) => ({ pts, closed: true }));
       const stroke = strokePolygons({ ...gs, ctm: [1, 0, 0, 1, 0, 0], path, penWidth: gs.charBold * gs.font.size * meanScale(gs.ctm), cap: 1, join: 1, dash: null });
-      polys.push(...stroke.polys);
+      // the strokes turn the way of the outlines (a mirroring matrix changes it): opposite ones
+      // would cancel out in the fill
+      const area = polys.reduce((sum, pts) => sum + signedArea(pts), 0);
+      const turn = stroke.polys.reduce((sum, pts) => sum + signedArea(pts), 0);
+      polys.push(...(area * turn < 0 ? stroke.polys.map((pts) => reversed(pts)) : stroke.polys));
     }
     if (toPath) {
       for (const poly of polys) gs.path.push({ pts: poly, closed: true });
@@ -1143,13 +1143,8 @@ export class XlInterpreter {
     for (let i = this.passCharCount; i < chars.length; i++) {
       const c = chars[i];
       const info = fonts[c.f];
-      const key = `pcl\u0000${info.name}`;
-      let f = this.textFontIndex.get(key);
-      if (f === undefined) {
-        f = this.textFonts.length;
-        this.textFonts.push(info);
-        this.textFontIndex.set(key, f);
-      }
+      let f = this.textFonts.indexOf(info);
+      if (f < 0) f = this.textFonts.push(info) - 1;
       const [x0, y0, x1, y1] = c.box;
       this.chars.push({ f, code: c.code, lx: x0, ly: y1, adv: x1 - x0, h: Math.max(1, y1 - y0), box: c.box, row: this.row });
     }
@@ -1320,8 +1315,7 @@ export class XlInterpreter {
       this.report('streamRecursion', `ExecStream nests deeper than ${MAX_STREAM_DEPTH} streams (${name})`, at);
       return;
     }
-    // the stored stream begins with its own header (XL21 §4): skip it if present
-    const events = scanAll(s.data, 0, { littleEndian: s.littleEndian, header: s.data[0] === 0x28 || s.data[0] === 0x29 || s.data[0] === 0x27 });
+    const events = streamEvents(s);
     const keep = [this.callRow, this.row];
     if (!this.depth) this.callRow = this.row;
     this.depth++;
@@ -1331,7 +1325,8 @@ export class XlInterpreter {
       // marks point to the operator inside the stream (its row from the index) and to the call;
       // resources are looked up as they are when the stream is executed
       this.row = s.rows?.get(e.offset) ?? this.callRow;
-      this.event({ ...e, offset: at });
+      const data = e.dataOffset === undefined ? null : { dataOffset: at, jpegKey: streamJpegKey(s, e) };
+      this.event({ ...e, offset: at, ...data });
     }
     this.flush();
     this.streams.pop();
@@ -1415,19 +1410,37 @@ export function patternColor(pat) {
 }
 
 /**
- * Palette entry as RGB.
- * @param {{colorSpace: number, palette: Uint8Array}} gs Graphics state.
- * @param {number} i Index.
- * @returns {number[]} RGB.
+ * Outlines of the area of a clip (SetPathToClip, XL20 p. 118): the interior path clips cut to the
+ * clip rectangle, or the rectangle itself, and the exterior clips as holes. The outside of a
+ * copied clip that has holes itself gives islands inside its hole.
+ * @param {{rect: number[], parts: object[]|null}} clip Clip.
+ * @returns {{outer: number[][], holes: number[][]}} Polygons; none for an empty clip.
  */
-function paletteEntry(gs, i) {
-  const p = gs.palette;
-  if (gs.colorSpace === 2) {
-    const o = i * 3;
-    return o + 2 < p.length ? [p[o], p[o + 1], p[o + 2]] : [0, 0, 0];
+function clipOutlines(clip) {
+  const r = clip.rect;
+  if (!(r[2] > r[0] && r[3] > r[1])) return { outer: [], holes: [] };
+  const parts = clip.parts ?? [];
+  const cut = (polys) => polys.map((poly) => clipToRect(poly, r)).filter((pts) => pts.length >= 6);
+  const interiors = parts.filter((p) => !p.exterior).map((p) => cut(p.polys ?? []));
+  // several interior clips intersect: convex single polygons are cut to one another, so the
+  // path is the overlap and not the union of the clips
+  let outer = interiors.flat();
+  if (!interiors.length) outer = [[r[0], r[1], r[2], r[1], r[2], r[3], r[0], r[3]]];
+  else if (interiors.some((polys) => !polys.length)) outer = [];
+  else if (interiors.length > 1 && interiors.every((polys) => polys.length === 1 && convex(polys[0]))) {
+    let common = interiors[0][0];
+    for (const [poly] of interiors.slice(1)) common = common.length ? clipToConvex(common, poly) : common;
+    outer = common.length >= 6 ? [common] : [];
   }
-  const v = p[i] ?? 0;
-  return [v, v, v];
+  if (!outer.length) return { outer, holes: [] };
+  const holes = [];
+  for (const p of parts) {
+    if (!p.exterior) continue;
+    const copy = p.clip ? clipOutlines(p.clip) : { outer: p.polys ?? [], holes: [] };
+    holes.push(...cut(copy.outer));
+    outer.push(...cut(copy.holes));
+  }
+  return { outer, holes };
 }
 
 /**
