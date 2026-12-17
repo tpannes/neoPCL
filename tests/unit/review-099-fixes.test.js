@@ -263,7 +263,7 @@ test('XL: a user font given for a font name draws it, on open and after setUserF
   await inspect(data, async (j) => {
     const before = await shape(j);
     assert.notDeepEqual(before, opened);
-    assert.deepEqual(j.setUserFonts([user]).pagesInvalidated, [1]);
+    assert.deepEqual((await j.setUserFonts([user])).pagesInvalidated, [1]);
     assert.deepEqual(await shape(j), opened);
     assert.deepEqual(j.fonts().requested[0].substitute, { source: 'user', name: 'Liberation Sans Bold', fileName: 'MyCourier.ttf', target: { typeface: 'Courier', bold: false, italic: false } });
   });

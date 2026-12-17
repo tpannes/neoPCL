@@ -22,6 +22,7 @@ import {
 import { arcPoints, bezierPoints, dashPolyline, strokePolyline } from './geometry.js';
 import { U } from '../pcl/state.js';
 import { crossHatch, density } from '../color/patterns.js';
+import { componentsToRGB, defaultCidPalette } from '../color/color.js';
 import { outlinePolygons } from '../fonts/truetype.js';
 
 /** Instructions that are accepted without effect on a page image. */
@@ -356,7 +357,11 @@ export class HpglContext {
       return;
     }
     if (this.#locked('CR')) return;
-    this.gl.cr = a.length ? a.slice(0, 6) : [0, 255, 0, 255, 0, 255];
+    // the references are those of the palette, which PCL (CID, Esc*v#I) uses too (IG 14-31)
+    const p = this.#programmable();
+    const r = a.length ? a : [0, 255, 0, 255, 0, 255];
+    p.black = [r[0], r[2], r[4]];
+    p.white = [r[1], r[3], r[5]];
   }
 
   /**
@@ -667,7 +672,8 @@ export class HpglContext {
    */
   #lineWidth() {
     const gl = this.gl;
-    const w = gl.pw.pens[gl.sp] ?? gl.pw.all;
+    // a pen beyond the palette is the pen SP's modulo function gives (Color TRM 7-17)
+    const w = gl.pw.pens[gl.sp === null ? null : wrapPen(gl.sp, this.s.palette.colors.length)] ?? gl.pw.all;
     let dots;
     if (gl.wu === 1) {
       const diag = Math.hypot(gl.p2[0] - gl.p1[0], gl.p2[1] - gl.p1[1]);
@@ -1541,9 +1547,11 @@ export class HpglContext {
     let size = 2;
     while (size < n && size < 256) size *= 2;
     const old = p.colors;
-    const next = hpglPalette(size);
-    for (let i = 0; i < Math.min(old.length, size); i++) next.colors[i] = old[i].slice();
-    this.#setPalette(next);
+    // the palette keeps its color space, encoding and references (a CID palette too); new pens
+    // of a CID palette are black (IG 17-16), those of an HP-GL/2 palette get its default colors
+    const colors = p.spaceCode === undefined ? hpglPalette(size).colors : Array.from({ length: size }, () => [0, 0, 0]);
+    for (let i = 0; i < Math.min(old.length, size); i++) colors[i] = old[i].slice();
+    this.#setPalette({ ...p, colors, bitsPerIndex: Math.max(1, Math.round(Math.log2(size))) });
     // pens that are gone lose their width, and a selected one becomes a pen of the new palette
     // as SP does (Color TRM 7-17)
     const { gl } = this;
@@ -1558,21 +1566,22 @@ export class HpglContext {
    */
   #programPen(a) {
     if (this.#locked('PC')) return;
+    const p = this.#programmable();
+    // the default colors of the palette: those of its CID or of HP-GL/2
+    const defaults = (n) => (p.spaceCode === undefined ? hpglPalette(Math.max(8, n)).colors : defaultCidPalette(p.spaceCode, Math.max(p.bitsPerIndex ?? 1, Math.ceil(Math.log2(n)))));
     if (!a.length) {
-      const n = this.#programmable().colors.length;
-      this.#setPalette(hpglPalette(n));
+      const d = defaults(p.colors.length);
+      p.colors = p.colors.map((_, i) => (d[i] ?? [0, 0, 0]).slice());
       return;
     }
-    const p = this.#programmable();
     const pen = Math.trunc(a[0]);
     if (pen < 0 || pen >= p.colors.length) return;
     if (a.length < 4) {
-      p.colors[pen] = hpglPalette(Math.max(8, pen + 1)).colors[pen].slice();
+      p.colors[pen] = (defaults(pen + 1)[pen] ?? [0, 0, 0]).slice();
       return;
     }
-    const cr = this.gl.cr;
-    const comp = (v, lo, hi) => Math.max(0, Math.min(255, Math.round(((v - lo) / ((hi - lo) || 1)) * 255)));
-    p.colors[pen] = [comp(a[1], cr[0], cr[1]), comp(a[2], cr[2], cr[3]), comp(a[3], cr[4], cr[5])];
+    // in the color range of the palette (CR or the references of its CID)
+    p.colors[pen] = componentsToRGB(p, [a[1], a[2], a[3]]).map((v) => Math.round(v));
   }
 
   // ---------------------------------------------------------------- labels

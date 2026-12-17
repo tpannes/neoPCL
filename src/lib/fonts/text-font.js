@@ -166,8 +166,9 @@ export class ScalableTextFont {
    * @returns {boolean} Printable.
    */
   printable(code) {
-    // a downloaded symbol set or bound font says by its type which codes print (IG 10-11, 12-7)
-    if (this.printType !== undefined && (code < 256 || this.printType === 3)) return isPrintable(this.printType, code);
+    // a downloaded symbol set or bound font says by its type which codes print (IG 10-11, 12-7);
+    // types 0 to 2 have no codes above 255
+    if (this.printType !== undefined) return isPrintable(this.printType, code);
     const control = code < 0x20 || code === 0x7f || (code >= 0x80 && code < 0xa0 && !!this.unicode && !this.bound);
     if (!control) return true;
     return !!this.unicode && this.unicode[code] !== 0xffff;

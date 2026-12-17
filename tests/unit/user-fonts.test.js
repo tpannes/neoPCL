@@ -14,19 +14,21 @@ test('setUserFonts replaces the substitute and names the pages to redraw', async
   const before = j.fonts().requested.find((r) => r.typeface === 4101);
   assert.equal(before.substitute.source, 'substitute');
   const marks1 = (await j.displayList(1)).marks.length;
-  const res = j.setUserFonts([{ typeface: 4101, bytes: assetFont('LiberationSans-Bold.ttf'), fileName: 'MyTimes.ttf' }]);
-  assert.deepEqual(res.pagesInvalidated, [1]);
+  const res = await j.setUserFonts([{ typeface: 4101, bytes: assetFont('LiberationSans-Bold.ttf'), fileName: 'MyTimes.ttf' }]);
+  // page 2 starts where the wider text of page 1 left the cursor
+  assert.deepEqual(res.pagesInvalidated, [1, 2]);
+  assert.equal(res.pagesChanged, false);
   assert.deepEqual(res.errors, []);
   const after = j.fonts().requested.find((r) => r.typeface === 4101);
   assert.deepEqual(after.substitute, { source: 'user', name: 'Liberation Sans Bold', fileName: 'MyTimes.ttf', target: { typeface: 4101, bold: false, italic: false } });
   assert.equal((await j.displayList(1)).marks.length, marks1);
-  // removing it again redraws the same page
-  assert.deepEqual(j.setUserFonts([]).pagesInvalidated, [1]);
+  // removing it again redraws the same pages
+  assert.deepEqual((await j.setUserFonts([])).pagesInvalidated, [1, 2]);
 });
 
 test('broken font files are reported', async () => {
   const j = await openJob(fromBytes(data));
-  const res = j.setUserFonts([{ typeface: 4101, bytes: new Uint8Array(10), fileName: 'broken.ttf' }]);
+  const res = await j.setUserFonts([{ typeface: 4101, bytes: new Uint8Array(10), fileName: 'broken.ttf' }]);
   assert.equal(res.errors.length, 1);
   assert.equal(res.errors[0].fileName, 'broken.ttf');
   assert.deepEqual(res.pagesInvalidated, []);

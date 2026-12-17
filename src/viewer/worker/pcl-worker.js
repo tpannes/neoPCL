@@ -129,8 +129,12 @@ async function open(m) {
   }
   // page texts decoded while indexing used a provisional code page choice
   job.textCache.clear();
+  // user fonts that changed while indexing may move page breaks
+  const relaid = job.layoutStale ? await job.relayout() : null;
   flushDiagnostics();
+  if (relaid?.pagesChanged) post({ event: 'pagesChanged', jobId, pages: job.pages() });
   post({ event: 'ready', jobId, summary: job.summary() });
+  if (relaid?.pagesInvalidated.length && !relaid.pagesChanged) post({ event: 'pagesInvalidated', jobId, pages: relaid.pagesInvalidated });
 }
 
 /**
@@ -171,6 +175,11 @@ async function handle(m) {
   }
   if (typeof job[name] !== 'function' || name.startsWith('#')) throw new TypeError(`unknown job method ${name}`);
   const result = await job[name](...args);
+  // pages that begin or end elsewhere (user fonts with other widths)
+  if (name === 'setUserFonts' && result.pagesChanged) {
+    post({ event: 'pagesChanged', jobId, pages: job.pages(), summary: job.summary() });
+    return result;
+  }
   // pages to draw again (user fonts) or whose text is decoded again (code pages)
   if ((name === 'setUserFonts' || name === 'setEncoding' || name === 'setEncodings') && result.pagesInvalidated.length) {
     post({ event: 'pagesInvalidated', jobId, pages: result.pagesInvalidated, textOnly: result.text === true });

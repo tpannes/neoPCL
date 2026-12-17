@@ -19,7 +19,7 @@
 
 import { createState, applyFormat, homeCursor, resetPalette, U, PJL_PAPER, pageSize, CUSTOM_PAGE_SIZES, fromDirection, toDirection, setPrintDirection, macroName } from './state.js';
 import { HpglContext } from '../hpgl/hpgl.js';
-import { frameChanged } from '../hpgl/state.js';
+import { frameChanged, hpglPalette } from '../hpgl/state.js';
 import { Tokenizer } from './tokenizer.js';
 import { parsePjlLine, environmentVariables, misqualifiedVariables } from '../pjl/pjl.js';
 import { decodeFontHeader, isUnbound, SoftFont, symbolSetName } from '../fonts/soft-font.js';
@@ -34,6 +34,7 @@ import { shadingPercent, crossHatch, decodeUserPattern, patternColors, density }
 import { decodeRow, decodeAdaptive, adaptiveRows } from '../raster/decoders.js';
 import { decodeCrd, crdAtResolution, crdStripRows, crdPlaneBytes } from '../raster/crd.js';
 import { HPGL_LANGUAGES } from '../detect.js';
+import { rop3 } from '../render/rasterizer.js';
 import { parsingMethod, decodeText } from './text-parsing.js';
 
 /** Deepest macro nesting the reference allows (IG 18.7 rule 2: two levels, three active macros). */
@@ -405,6 +406,7 @@ export class Interpreter {
   #reset(at, resources = true) {
     if (this.indexing && resources) {
       this.store.removeAll('font', at, true);
+      this.store.removeAll('fontRef', at, true);
       this.store.removeAll('macro', at, true);
       this.store.removeAll('pattern', at, true);
       this.store.removeAll('symbolSet', at, true);
@@ -994,6 +996,9 @@ export class Interpreter {
       case '*vB': s.colorComponents[1] = v; break;
       case '*vC': s.colorComponents[2] = v; break;
       case '*vI':
+        // IN or BP made the palette of a reset modifiable: it becomes the 8-pen palette of
+        // HP-GL/2 (IG 14-5, 14-31)
+        if (s.palette.simple && s.palette.unlocked) s.palette = hpglPalette(8);
         if (!s.palette.simple && iv >= 0 && iv < s.palette.colors.length) {
           s.palette.colors[iv] = componentsToRGB(s.palette, s.colorComponents);
         }
@@ -1145,6 +1150,15 @@ export class Interpreter {
   #selectById(which, id, at) {
     const s = this.s;
     const font = this.#font(id, at);
+    const ref = font ? null : this.store.get('fontRef', id, this.depth > 0 ? this.callOffset : at);
+    if (ref) {
+      // a printer font assigned to the ID (Esc*c6F): its characteristics, with the height and
+      // pitch selected before, since it is scalable (IG 9-20)
+      const prev = s.fontSel[which];
+      s.fontSel[which] = { ...ref.sel, pitch: prev.pitch, height: prev.height, id: null };
+      if (which === s.activeFont) s.hmiFont = null;
+      return;
+    }
     if (!font) {
       // the printer keeps its characteristics and chooses a font by them (FR-044)
       this.report('missingFontId', `Font ID ${id} is selected but was never downloaded`, at, { key: `id${id}`, params: { id } });
@@ -1390,19 +1404,31 @@ export class Interpreter {
     const s = this.s;
     const st = this.store;
     switch (v) {
-      case 0: st.removeAll('font', at, false); break;
-      case 1: st.removeAll('font', at, true); break;
-      case 2: st.remove('font', s.fontId, at); break;
+      // an ID assigned to a printer font goes with the downloaded fonts (IG 10-39)
+      case 0: st.removeAll('font', at, false); st.removeAll('fontRef', at, false); break;
+      case 1: st.removeAll('font', at, true); st.removeAll('fontRef', at, true); break;
+      case 2: st.remove('font', s.fontId, at); st.remove('fontRef', s.fontId, at); break;
       case 3: st.get('font', s.fontId, at)?.deleteChar(s.charCode, at); break;
-      case 4: { const ver = st.version('font', s.fontId, at); if (ver) ver.permanent = false; break; }
-      case 5: { const ver = st.version('font', s.fontId, at); if (ver) ver.permanent = true; break; }
+      case 4: { const ver = st.version('font', s.fontId, at) ?? st.version('fontRef', s.fontId, at); if (ver) ver.permanent = false; break; }
+      case 5: { const ver = st.version('font', s.fontId, at) ?? st.version('fontRef', s.fontId, at); if (ver) ver.permanent = true; break; }
       case 6: {
-        // the current font, also one chosen by characteristics; nothing happens if it has this
-        // ID already (IG 10-39)
+        // the current font, also one chosen by characteristics, is copied to the ID, made
+        // temporary, and a font that had the ID is deleted; nothing happens if the current font
+        // has this ID already (IG 10-39)
         const current = this.#currentFont(at);
-        if (current?.source !== 'soft' || current.id === s.fontId) break;
-        const f = st.get('font', current.id, at);
-        if (f) st.define('font', s.fontId, f.copy(s.fontId, at), at);
+        if (!current || (current.source === 'soft' && current.id === s.fontId)) break;
+        if (current.source === 'soft') {
+          const f = st.get('font', current.id, at);
+          if (!f) break;
+          st.remove('fontRef', s.fontId, at);
+          st.define('font', s.fontId, f.copy(s.fontId, at), at);
+        } else {
+          // a printer font gets the ID without a copy (a scalable TrueType font in ROM): selecting
+          // the ID selects it again
+          const sel = s.fontSel[s.activeFont];
+          st.remove('font', s.fontId, at);
+          st.define('fontRef', s.fontId, { sel: { ...sel, id: null } }, at);
+        }
         this.fontGen++;
         break;
       }
@@ -1433,6 +1459,7 @@ export class Interpreter {
     const font = new SoftFont(this.s.fontId, header, t.offset);
     font.headerBytes = t.data.slice();
     font.headerOffset = t.offset;
+    this.store.remove('fontRef', this.s.fontId, t.offset);
     this.store.define('font', this.s.fontId, font, t.offset);
   }
 
@@ -1627,8 +1654,9 @@ export class Interpreter {
     const pos = font?.underlinePosition ?? 5 * (U / 300);
     const thick = font?.underlineThickness ?? 3 * (U / 300);
     let line = this.underlineLine;
-    if (!line || line.y !== s.y || line.marks !== this.marks) {
-      line = this.underlineLine = { y: s.y, pos, thick, marks: this.marks, spans: [] };
+    // a line in another print direction is another line (its underlines are placed already)
+    if (!line || line.y !== s.y || line.marks !== this.marks || line.dir !== s.printDirection) {
+      line = this.underlineLine = { y: s.y, dir: s.printDirection, pos, thick, marks: this.marks, spans: [] };
     }
     if (pos > line.pos) {
       line.pos = pos;
@@ -1746,7 +1774,9 @@ export class Interpreter {
   #fontHmi(font, at) {
     const s = this.s;
     const sel = s.fontSel[s.activeFont];
-    const key = font.soft ? `soft:${font.id}` : `${font.source}:${font.id}:${sel.typeface}:${sel.spacing}:${sel.pitch}:${sel.height}:${sel.style}:${sel.weight}`;
+    // a font downloaded again with the same ID is another font (IG 7-14: the HMI follows the
+    // characteristics of the font)
+    const key = font.soft ? `soft:${font.id}:${font.soft.definedAt}` : `${font.source}:${font.id}:${sel.typeface}:${sel.spacing}:${sel.pitch}:${sel.height}:${sel.style}:${sel.weight}`;
     if (s.hmiFont === key || s.hmiFont === HMI_SET) return;
     // while indexing the width of a substitute may not be known yet: drawing asks again
     s.hmiFont = font.fixed || font.loaded ? key : null;
@@ -2132,6 +2162,10 @@ export class Interpreter {
     // raster height the cursor goes below the image anyway
     else if (command && r.plane > 0 && !Number.isFinite(r.maxRows)) r.beyond++;
     this.raster = null;
+    if (r.block) {
+      r.block.end = at;
+      r.block.endCommand = command;
+    }
     const s = this.s;
     // an image with a raster height set is that high: rows not sent are blank and the cursor
     // moves below them (IG 13-6 to 13-8; drivers leave out blank rows at the end)
@@ -2148,9 +2182,13 @@ export class Interpreter {
     // of its zeros shows (IG 13-10)
     const blank = this.#blankColor(r);
     if (!r.sent) {
-      const shows = blank.some((c) => c !== 255);
+      // a transparent white source leaves the page alone; otherwise the raster operation decides,
+      // on a white page, with the color of the pattern (IG 13-10, Color TRM 5-5): ROP 0 turns
+      // the white zeros black
+      const white = blank.every((c) => c === 255);
+      if (white && s.sourceTransparent) return;
+      const shows = blank.some((c, i) => rop3(s.rop, c, s.fgRGB?.[i] ?? 0, 255) !== 255);
       if (shows) this.marked = true;
-      else if (s.sourceTransparent) return;
     }
     if (this.indexing || this.textOnly) return;
     const stride = r.kind === 'bits' ? Math.ceil(r.width / 8) : r.kind === 'index' ? r.width : r.width * 3;
@@ -2254,6 +2292,40 @@ export class Interpreter {
   #rasterData(t, lastPlane) {
     if (!this.raster) this.#openRaster(false, t.offset);
     const r = this.raster;
+    const mark = this.#noteTransfer(r, t.offset);
+    this.#rasterTransfer(r, t, lastPlane);
+    if (mark) mark.n = r.rows - mark.row;
+  }
+
+  /**
+   * Notes a transfer of the open raster image while indexing, for the command inspector: a new
+   * mark when the method or the row is not the one the transfers before give.
+   * @param {object} r Raster image.
+   * @param {number} at Offset of the transfer.
+   * @returns {object|null} The current mark, or null when not indexing.
+   */
+  #noteTransfer(r, at) {
+    if (!this.indexing) return null;
+    if (!r.block) {
+      r.block = { start: r.start, end: Infinity, endCommand: false, marks: [] };
+      this.store.rasterBlocks.push(r.block);
+    }
+    let mark = r.block.marks[r.block.marks.length - 1];
+    if (!mark || mark.method !== r.method || mark.row + mark.n !== r.rows) {
+      mark = { at, method: r.method, row: r.rows, n: 0 };
+      r.block.marks.push(mark);
+    }
+    return mark;
+  }
+
+  /**
+   * Takes the data of a raster transfer (see #rasterData).
+   * @param {object} r Raster image.
+   * @param {import('./tokenizer.js').Token} t Token.
+   * @param {boolean} lastPlane True for `W` (completes the row).
+   * @returns {void}
+   */
+  #rasterTransfer(r, t, lastPlane) {
     // run-length data comes in pairs: an odd number of bytes is ignored (IG 13-13)
     if (r.method === 1 && (t.dataLength & 1) === 1) {
       this.report('invalidData', `Run-length raster data of ${t.dataLength} bytes is ignored: the number must be even`, t.offset, { key: 'rleodd' });

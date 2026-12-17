@@ -4,7 +4,7 @@
  * of its characters, so the viewer can highlight it and step from occurrence to occurrence.
  */
 
-import { tokenize, locateParts, isCjk } from './normalize.js';
+import { tokenize, locateParts, isCjk, normalizeWord } from './normalize.js';
 
 /**
  * @typedef {object} SearchHit
@@ -17,12 +17,41 @@ import { tokenize, locateParts, isCjk } from './normalize.js';
  */
 
 /**
- * The normalized words of a query.
+ * The normalized words of a query. CJK text, which the page text splits into overlapping
+ * bigrams, stays one word of its full length: `日日日` is not `日日` twice.
  * @param {string} query Query.
  * @returns {string[]} Words (without duplicates).
  */
 export function queryWords(query) {
-  return [...new Set(tokenize(query).map((t) => t.word))];
+  const words = [];
+  let run = null;
+  for (const t of tokenize(query)) {
+    // the bigrams of one CJK run overlap
+    if (run && isCjk(t.word) && t.start < run.end) run.end = t.end;
+    else {
+      if (run) words.push(normalizeWord(query.slice(run.start, run.end)));
+      run = isCjk(t.word) ? { start: t.start, end: t.end } : null;
+      if (!run) words.push(t.word);
+    }
+  }
+  if (run) words.push(normalizeWord(query.slice(run.start, run.end)));
+  return [...new Set(words)];
+}
+
+/**
+ * The CJK runs of a page text: its overlapping bigram tokens joined.
+ * @param {{word: string, start: number, end: number}[]} tokens Tokens of the page text.
+ * @returns {{start: number, end: number}[]} Runs.
+ */
+function cjkRuns(tokens) {
+  const runs = [];
+  for (const t of tokens) {
+    if (!isCjk(t.word)) continue;
+    const last = runs[runs.length - 1];
+    if (last && t.start < last.end) last.end = t.end;
+    else runs.push({ start: t.start, end: t.end });
+  }
+  return runs;
 }
 
 /**
@@ -35,25 +64,28 @@ export function queryWords(query) {
 export function searchPage(page, pt, words) {
   if (!words.length || !pt.text) return [];
   const ranges = [];
-  for (const tok of tokenize(pt.text)) {
+  const tokens = tokenize(pt.text);
+  // CJK words longer than a bigram are found in the CJK runs of the page as a whole
+  const long = words.map((w) => isCjk(w) && Array.from(w).length > 2);
+  for (const tok of tokens) {
     words.forEach((w, wi) => {
-      if (!tok.word.includes(w)) return;
+      if (long[wi] || !tok.word.includes(w)) return;
       for (const r of locateParts(pt.text.slice(tok.start, tok.end), w)) ranges.push([tok.start + r.start, tok.start + r.end, wi]);
     });
   }
+  if (long.some(Boolean)) {
+    for (const run of cjkRuns(tokens)) {
+      words.forEach((w, wi) => {
+        if (!long[wi]) return;
+        for (const r of locateParts(pt.text.slice(run.start, run.end), w)) ranges.push([run.start + r.start, run.start + r.end, wi]);
+      });
+    }
+  }
   ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
-  // a longer CJK query is several bigrams: their overlapping occurrences are one hit
-  const cjk = words.map(isCjk);
-  const phrase = cjk.filter(Boolean).length > 1;
   const found = [];
   let last = null;
   for (const [start, end, wi] of ranges) {
     if (last && start === last[0] && end === last[1]) continue;
-    if (last && start < last[1] && phrase && cjk[wi] && cjk[last[2]]) {
-      last[1] = Math.max(end, last[1]);
-      last[2] = wi;
-      continue;
-    }
     // an occurrence overlapping one of another query word is left out; overlapping occurrences of
     // the same word (a CJK bigram) are each a hit
     if (last && start < last[1] && wi !== last[2]) continue;

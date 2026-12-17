@@ -5,6 +5,7 @@
 
 import { Tokenizer } from './pcl/tokenizer.js';
 import { Interpreter } from './pcl/interpreter.js';
+import { buildIndex } from './pcl/index-builder.js';
 import { REGISTRY } from './pcl/registry/index.js';
 import { pageSize, U } from './pcl/state.js';
 import { renderMarks } from './render/rasterizer.js';
@@ -15,7 +16,7 @@ import { glyphImage, rasterImage, patternImage } from './render/previews.js';
 import { writePdf } from './export/pdf-writer.js';
 import { jobSummary, pageFacts, xlSoftFonts, versionPages } from './details.js';
 import { TrueTypeFont } from './fonts/truetype.js';
-import { loadSubstitutes, substituteFile, substituteLabel } from './fonts/substitutes.js';
+import { allSubstituteFiles, loadSubstitutes, substituteFile, substituteLabel } from './fonts/substitutes.js';
 import { typefaceInfo } from './fonts/typefaces.js';
 import { isUnbound, symbolSetName } from './fonts/soft-font.js';
 import { unicodeTable } from './fonts/symbol-sets.js';
@@ -231,7 +232,7 @@ export class Job {
       const resident = page.fonts.filter((name) => !ix.store.get('xlfont', name, page.end));
       if (resident.length) await loadSubstitutes(resident.map((name) => residentFont(name).file));
       // PCL 5 text in passthrough data may use any of the substitutes
-      if (page.passthrough) await loadSubstitutes(['sans', 'serif', 'mono'].flatMap((c) => [false, true].flatMap((b) => [false, true].map((i) => substituteFile(c, b, i)))));
+      if (page.passthrough) await loadSubstitutes(allSubstituteFiles());
       const it = interpretXlPage(bytes, page, { store: ix.store, deviceDpi: DEVICE_DPI, firstRow: Math.max(0, ix.commands.rowAt(page.start)), rowAt: (at) => ix.commands.rowAt(at), textOnly, jpeg, userFonts: this.userFonts });
       // problems only drawing finds (undefined streams and characters…) go to the log once per page
       if (!this.xlDrawn.has(n)) {
@@ -240,8 +241,9 @@ export class Job {
       }
       return it;
     }
-    // substitutes are loaded before drawing; the interpreter itself is synchronous
-    if (ix.fontRequests?.size) await loadSubstitutes([...ix.fontRequests.values()].map((r) => r.file));
+    // substitutes are loaded before drawing (also those only a cursor move measured, which made
+    // no font request); the interpreter itself is synchronous
+    await loadSubstitutes(allSubstituteFiles());
     const interp = new Interpreter({
       mode: 'render', store: ix.store, state: structuredClone(page.snapshot), textOnly, skipEjects: page.skipEjects ?? 0,
       defaults: structuredClone(page.defaults), deviceDpi: DEVICE_DPI, fonts: { user: this.userFonts },
@@ -250,8 +252,15 @@ export class Job {
     // registration offsets turn round on the back of a duplex sheet (TRM 4-7, 4-8)
     interp.backSide = this.#backSides().has(n);
     let row = Math.max(0, ix.commands.rowAt(page.start));
-    // HP-GL/2 data has no row of its own: it belongs to the block command that follows it
-    const tk = new Tokenizer((t) => interp.token(t, t.kind === 'hpgldata' ? row : row++), { keepData: true, glPersonality: page.defaults?.glPersonality === true, reentry: page.reentry, ...interp.textOptions() });
+    // HP-GL/2 data has no row of its own: it belongs to the block command that follows it; other
+    // tokens take the row of their offset, since the index may split text that is read here in
+    // one piece (a character cut by a read boundary while indexing)
+    const onToken = (t) => {
+      if (t.kind === 'hpgldata') return interp.token(t, row);
+      row = Math.max(row, ix.commands.rowAt(t.offset));
+      return interp.token(t, row++);
+    };
+    const tk = new Tokenizer(onToken, { keepData: true, glPersonality: page.defaults?.glPersonality === true, reentry: page.reentry, ...interp.textOptions() });
     tk.feed(bytes, page.start, true);
     tk.finish(page.end);
     interp.finish(page.end);
@@ -554,32 +563,85 @@ export class Job {
   /**
    * Sets the fonts the user added for printer fonts (FR-042): for a PCL 5 typeface number, or
    * for a PCL XL font name (a string typeface, FR-032 of feature 002). Pages that use an
-   * affected printer font are drawn again.
+   * affected printer font are drawn again. Since the widths of a PCL 5 printer font move the
+   * cursor, wrap lines and so may end pages, a fully indexed job is indexed again when one of
+   * them changes; `pagesChanged` then says whether pages begin or end elsewhere.
    * @param {{typeface: number|string, bold?: boolean, italic?: boolean, bytes: Uint8Array, fileName?: string,
    *   source?: string}[]} list User fonts.
-   * @returns {{pagesInvalidated: number[], errors: {fileName: string, message: string}[]}} Pages to
-   *   redraw and fonts that could not be read.
+   * @returns {Promise<{pagesInvalidated: number[], pagesChanged: boolean, errors: {fileName: string, message: string}[]}>}
+   *   Pages to redraw, whether the pages changed, and fonts that could not be read.
    */
-  setUserFonts(list) {
+  async setUserFonts(list) {
     const { fonts, errors } = parseUserFonts(list);
     const before = new Map(this.ix.fontRequests ? [...this.ix.fontRequests.values()].map((r) => [r.key, this.#userFontFor(r)]) : []);
     const xlRequests = [...(this.ix.xlFontRequests?.values() ?? [])];
     const xlBefore = xlRequests.map((r) => xlUserFont(this.userFonts, r.name));
     this.userFonts = fonts;
     const pages = new Set();
+    let pcl = false;
     for (const r of this.ix.fontRequests?.values() ?? []) {
-      if (before.get(r.key) !== this.#userFontFor(r)) for (const p of r.pages) pages.add(p);
+      if (before.get(r.key) === this.#userFontFor(r)) continue;
+      pcl = true;
+      for (const p of r.pages) pages.add(p);
     }
     // PCL XL fonts requested by name
     xlRequests.forEach((r, i) => {
       if (xlBefore[i] !== xlUserFont(fonts, r.name)) for (const p of r.pages) pages.add(p);
     });
+    // a job still being indexed keeps the fonts it was started with until relayout()
+    let pagesChanged = false;
+    if (pcl && this.state === 'indexing') this.layoutStale = true;
+    else if (pcl && this.state !== 'rejected') {
+      const r = await this.relayout();
+      pagesChanged = r.pagesChanged;
+      for (const p of r.pagesInvalidated) pages.add(p);
+    }
+    if (pagesChanged) return { pagesInvalidated: this.ix.pages.map((p) => p.number), pagesChanged, errors };
     for (const p of pages) {
       this.markCache.delete(p);
       this.charCache.delete(p);
       this.textCache.delete(p);
     }
-    return { pagesInvalidated: [...pages].sort((a, b) => a - b), errors };
+    return { pagesInvalidated: [...pages].sort((a, b) => a - b), pagesChanged, errors };
+  }
+
+  /**
+   * Indexes the job again with the user fonts in effect (after they changed while the job was
+   * being indexed, `layoutStale`).
+   * @returns {Promise<{pagesInvalidated: number[], pagesChanged: boolean}>} Pages to redraw, and
+   *   whether pages begin or end elsewhere (then every page is to be redrawn).
+   */
+  async relayout() {
+    this.layoutStale = false;
+    const moved = await this.#reindex();
+    if (moved === null) return { pagesInvalidated: this.ix.pages.map((p) => p.number), pagesChanged: true };
+    return { pagesInvalidated: moved, pagesChanged: false };
+  }
+
+  /**
+   * Indexes the job again with the user fonts in effect. The diagnostics of the first index stay
+   * (the log shows them already); everything derived from the pages is dropped.
+   * @returns {Promise<number[]|null>} The pages whose printer state at the start changed, or null
+   *   if pages begin or end elsewhere than before, or their number changed.
+   */
+  async #reindex() {
+    const ix = await buildIndex(this.source, { fonts: { user: this.userFonts } });
+    const old = this.ix.pages;
+    const changed = ix.pages.length !== old.length || ix.pages.some((p, i) => p.start !== old[i].start || p.end !== old[i].end);
+    const moved = changed ? null : ix.pages.filter((p, i) => JSON.stringify(p.snapshot) !== JSON.stringify(old[i].snapshot)).map((p) => p.number);
+    ix.diagnostics = this.ix.diagnostics;
+    this.ix = ix;
+    if (changed) {
+      for (const cache of [this.markCache, this.charCache, this.textCache, this.jpegCache]) cache.clear();
+      this.outlineCache = null;
+    } else {
+      for (const p of moved) {
+        this.markCache.delete(p);
+        this.charCache.delete(p);
+        this.textCache.delete(p);
+      }
+    }
+    return moved;
   }
 
   /**
@@ -746,7 +808,7 @@ export class Job {
    */
   async rasterImage(row) {
     if (isXlRow(this.ix.commands, row)) return this.#xlImage(row);
-    const range = rasterRange(this.ix.commands, row);
+    const range = rasterRange(this.ix.commands, row, this.ix.store);
     if (!range) return null;
     const page = pageOfRow(this.ix, range.start);
     if (!page) return null;
@@ -924,7 +986,7 @@ export class Job {
   async marksOf(row, near, first = false) {
     const c = this.ix.commands;
     if (row < 0 || row >= c.length) throw new RangeError(`row ${row} does not exist`);
-    let target = rasterRange(c, row)?.start ?? row;
+    let target = rasterRange(c, row, this.ix.store)?.start ?? row;
     if (isXlRow(c, row)) {
       // the rows of an image draw through their BeginImage
       const b = xlBeginRow(c, row);
@@ -932,7 +994,7 @@ export class Job {
     }
     const pages = pagesOfRow(this.ix, target);
     if (!pages.length) return null;
-    const range = rasterRange(c, row);
+    const range = rasterRange(c, row, this.ix.store);
     const boundsOn = async (n) => {
       const { marks } = await this.displayList(n);
       let bounds = marksOfRow(marks, target);

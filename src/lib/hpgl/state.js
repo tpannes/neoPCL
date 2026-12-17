@@ -72,7 +72,6 @@ export function createGlState(pf) {
     savedPm: null,
     pm: null,
     entered: false,
-    cr: [0, 255, 0, 255, 0, 255], // color range (CR)
     rf: {}, // raster fill patterns by index: density
   };
   defaultValues(gl);

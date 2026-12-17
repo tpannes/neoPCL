@@ -50,6 +50,14 @@ export function substituteFile(cls, bold, italic) {
 }
 
 /**
+ * File names of all substitutes: every class in every weight and posture.
+ * @returns {string[]} File names.
+ */
+export function allSubstituteFiles() {
+  return Object.keys(FAMILY).flatMap((c) => [false, true].flatMap((b) => [false, true].map((i) => substituteFile(c, b, i))));
+}
+
+/**
  * Readable name of a substitute file.
  * @param {string} file File name.
  * @returns {string} E.g. "Liberation Sans Bold Italic".

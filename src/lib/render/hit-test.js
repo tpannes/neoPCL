@@ -82,17 +82,78 @@ function segmentDistance(px, py, ax, ay, bx, by) {
 }
 
 /**
- * False where a raster, image or bitmap glyph mark with source transparency has a white pixel:
- * it leaves the page unchanged there (TRM 13-4), so the mark below is the one that shows (the
- * hole of an "O", say).
+ * False where a mark leaves the page unchanged, so that the mark below is the one that shows: a
+ * white pixel of a raster, image or bitmap glyph with source transparency (TRM 13-4; the hole of
+ * an "O", say), and a white pattern pixel under a source that is not white with pattern
+ * transparency (IG 16-5, XL20 pp. 126-128), as the rasterizer draws them.
  * @param {object} m Mark.
  * @param {number} x Device x.
  * @param {number} y Device y.
  * @returns {boolean} Result.
  */
 function opaqueAt(m, x, y) {
-  if (m.t === 'glyph') return glyphOpaqueAt(m, x, y);
-  if ((m.t !== 'raster' && m.t !== 'image') || !m.paint?.st || !m.data) return true;
+  if (m.t === 'glyph') {
+    if (!glyphOpaqueAt(m, x, y)) return false;
+    // a set bit is the black source; a clear one in an opaque cell is white
+    return !(glyphBit(m, x, y) === 1 && patternClear(m.paint, x, y));
+  }
+  // rectangles and paths are filled with a black source
+  if (m.t === 'rect' || m.t === 'path') return !patternClear(m.paint, x, y);
+  if ((m.t !== 'raster' && m.t !== 'image') || !m.data) return true;
+  const src = sourcePixel(m, x, y);
+  if (!src) return true;
+  if (isWhite(src)) return !m.paint?.st;
+  return !patternClear(m.paint, x, y);
+}
+
+/**
+ * True where a paint with pattern transparency has a white pattern pixel: under a source that
+ * is not white it leaves the page as it is (IG 16-5; XL20 pp. 126-128).
+ * @param {object} p Paint.
+ * @param {number} x Device x.
+ * @param {number} y Device y.
+ * @returns {boolean} Result.
+ */
+function patternClear(p, x, y) {
+  if (!p?.pt) return false;
+  const px = x + 0.5;
+  const py = y + 0.5;
+  // pattern dot of a device position: the inverse of the pattern's axes (see the rasterizer)
+  const dot = (width, height, axes) => {
+    const [ax, ay, bx, by] = axes;
+    const det = ax * by - ay * bx;
+    if (!(Math.abs(det) > 1e-12)) return null;
+    const dx = px - p.ref[0];
+    const dy = py - p.ref[1];
+    const u = ((Math.floor((by * dx - bx * dy) / det) % width) + width) % width;
+    const v = ((Math.floor((ax * dy - ay * dx) / det) % height) + height) % height;
+    return [u, v];
+  };
+  if (p.texels && p.ref && p.axes) {
+    const { rgb, width, height } = p.texels;
+    const at = dot(width, height, p.axes);
+    if (!at) return false;
+    const o = (at[1] * width + at[0]) * 3;
+    return rgb[o] === 255 && rgb[o + 1] === 255 && rgb[o + 2] === 255;
+  }
+  const img = p.image;
+  if (img && !img.colored && p.ref && p.dots > 0) {
+    const at = dot(img.width, img.height, p.axes ?? [p.dots, 0, 0, p.dots]);
+    if (!at) return false;
+    return ((img.bits[at[1] * img.stride + (at[0] >> 3)] >> (7 - (at[0] & 7))) & 1) === 0;
+  }
+  // a paint without dots to look at: white throughout, or not
+  return !p.texels && typeof p.density === 'number' && p.density <= 0;
+}
+
+/**
+ * The source pixel of a raster or image mark at a device point.
+ * @param {object} m Raster or image mark.
+ * @param {number} x Device x.
+ * @param {number} y Device y.
+ * @returns {number[]|null} Color, or null outside the image.
+ */
+function sourcePixel(m, x, y) {
   const px = x + 0.5;
   const py = y + 0.5;
   let col;
@@ -109,8 +170,8 @@ function opaqueAt(m, x, y) {
     col = Math.floor(u / m.fx);
     row = Math.floor(v / m.fy);
   }
-  if (col < 0 || row < 0 || col >= m.width || row >= m.height) return true;
-  return !isWhite(pixelOf(m, col, row));
+  if (col < 0 || row < 0 || col >= m.width || row >= m.height) return null;
+  return pixelOf(m, col, row);
 }
 
 /**
@@ -136,13 +197,25 @@ function localOf(m, px, py) {
  * @returns {boolean} Result.
  */
 function glyphOpaqueAt(m, x, y) {
+  if (!m.paint?.st || !m.g?.bits) return true;
+  return glyphBit(m, x, y) === 1;
+}
+
+/**
+ * The bit of a bitmap glyph at a device point.
+ * @param {object} m Glyph mark.
+ * @param {number} x Device x.
+ * @param {number} y Device y.
+ * @returns {number} 1 set, 0 clear, −1 outside the glyph's cell (or no bitmap).
+ */
+function glyphBit(m, x, y) {
   const g = m.g;
-  if (!m.paint?.st || !g?.bits) return true;
+  if (!g?.bits) return -1;
   const [u, v] = localOf(m, x + 0.5, y + 0.5);
   const col = Math.floor(u / m.f - g.left);
   const row = Math.floor(v / (m.fy ?? m.f) + g.top);
-  if (col < 0 || row < 0 || col >= g.width || row >= g.height) return false;
-  return ((g.bits[row * g.stride + (col >> 3)] >> (7 - (col & 7))) & 1) === 1;
+  if (col < 0 || row < 0 || col >= g.width || row >= g.height) return -1;
+  return (g.bits[row * g.stride + (col >> 3)] >> (7 - (col & 7))) & 1;
 }
 
 /**
@@ -224,11 +297,13 @@ function streamPages(ix, row) {
  */
 function macroPages(ix, row) {
   const c = ix.commands;
-  const id = macroIdAt(c, row);
-  if (id === null) return [];
   const at = c.offset[row];
-  const def = ix.store?.list('macro').find(({ id: k, version }) => k === id && version.value?.start <= at && at < version.value?.end);
+  // the definition around the row, whatever ID it was made with (a number, a string ID, the
+  // default ID 0, or an ID selected long before)
+  const def = ix.store?.list('macro').findLast(({ version }) => version.value?.start <= at && at < version.value?.end);
   const start = def?.version.value.start;
+  const id = def ? def.id : macroIdAt(c, row);
+  if (id === null) return [];
   return ix.pages.filter((p) => (start !== undefined && p.macroDefs
     ? p.macroDefs.includes(start)
     : p.end > at && [...p.macros].includes(id))).map((p) => p.number);

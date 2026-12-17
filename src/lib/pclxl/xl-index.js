@@ -90,6 +90,8 @@ const CURSOR_OPS = new Set(['SetCursorRel', 'LinePath', 'LineRelPath', 'BezierPa
 /** Operators that add to the current path. */
 const PATH_ADD = new Set(['LinePath', 'LineRelPath', 'BezierPath', 'BezierRelPath', 'ArcPath', 'ChordPath', 'PiePath', 'EllipsePath',
   'RectanglePath', 'RoundRectanglePath', 'SetPathToClip', 'TextPath']);
+/** Operators that paint a closed figure: the cursor is at the top left of its bounding box after them (XL20 §5.2). */
+const CLOSED_FIGURES = new Set(['Rectangle', 'RoundRectangle', 'Ellipse', 'Chord', 'Pie']);
 /** Operators that leave the current path empty. */
 const PATH_CLEAR = new Set(['NewPath', 'SetClipToPage', 'SetClipRectangle', 'SetClipReplace', 'SetClipIntersect', 'EndScan',
   'Rectangle', 'RoundRectangle', 'Ellipse', 'Chord', 'Pie', 'SetDefaultGS']);
@@ -722,6 +724,7 @@ export class XlIndexer {
     const a = byName(e.attrs, e.tag);
     const at = e.offset;
     const store = this.o.store;
+    this.#verticalText(op.name, a, at, row);
     this.#sequence(op.name, at, row);
     // consecutive PassThrough blocks are one PCL 5 stream (XL30 §2.2); any other operator ends it
     if (op.name !== 'PassThrough') this.pass?.close();
@@ -961,8 +964,29 @@ export class XlIndexer {
       if (opName === 'SetFont' && a.FontName && !a.PCLSelectFont) this.#useFont(str(a.FontName), here, row);
       this.#resourceOp(opName, a, ev.attrs, here, def.rows?.get(ev.offset) ?? row);
       this.#stateOp(opName, a, here);
+      // a stream may open the data source: its byte order applies to data read later (XL20 §5.5)
+      if (opName === 'OpenDataSource' && this.session) this.session.dataOrg = num(a.DataOrg, 0);
     }
     return marks;
+  }
+
+  /**
+   * Reports vertical text, which is recorded but drawn horizontally: the vertical writing mode
+   * (SetCharAttributes, XL20 §5.10) and the substitution of vertical glyphs (SetCharSubMode,
+   * XL20 §6.5).
+   * @param {string} name Operator name.
+   * @param {Record<string, *>} a Attributes.
+   * @param {number} at Offset.
+   * @param {number} row Command row.
+   * @returns {void}
+   */
+  #verticalText(name, a, at, row) {
+    let what = null;
+    if (name === 'SetCharAttributes' && num(a.WritingMode, 0) === 1) what = 'WritingMode eVertical';
+    else if (name === 'SetCharSubMode' && num(a.CharSubModeArray, 0) === 1) what = 'CharSubModeArray eVerticalSubstitution';
+    if (!what || this.reported.has(what)) return;
+    this.reported.add(what);
+    this.#report('xlFeatureIgnored', `${name} ${what} is recorded, but text is drawn horizontally with the horizontal glyphs`, at, { key: what, commandRow: row });
   }
 
   /**
@@ -984,7 +1008,7 @@ export class XlIndexer {
     else if (name === 'EndScan') this.inScan = false;
     const strayScan = name === 'ScanLineRel' && !this.inScan;
     if (name === 'NewPath') g.noCursor = true;
-    else if (name === 'SetCursor' || (PATH_ADD.has(name) && !noCursor)) g.noCursor = false;
+    else if (name === 'SetCursor' || CLOSED_FIGURES.has(name) || (PATH_ADD.has(name) && !noCursor)) g.noCursor = false;
     // a null brush leaves out what a ROP using the paint would draw: images, text and fills have
     // no effect then (XL20 p. 125); with a ROP of the source alone they still print (XL20 p. 123);
     // ROP 170 (D) leaves the destination as it is (XL20 App. M)

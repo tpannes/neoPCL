@@ -126,7 +126,7 @@ export function decodeCommand(c, row, bytes, store) {
     case '*rB':
     case '*bM':
     case '*rS':
-      out.raster = rasterRange(c, row) !== null;
+      out.raster = rasterRange(c, row, store) !== null;
       break;
     case '*cG':
       out.patternId = value;
@@ -229,13 +229,17 @@ function decodeData(kind, data, c, row, store, out, f, link, length = data.lengt
     f('Format', `${data[0]}${data[0] === 0 ? ' (CAP relative escapements)' : ' (not supported: ignored)'}`);
     f('Characters', Math.floor((length - 1) / 3));
   } else if (kind === 'raster') {
-    const range = rasterRange(c, row);
+    const range = rasterRange(c, row, store);
     out.raster = range !== null;
-    const method = compressionAt(c, row, store);
+    // the method and row the interpreter used at a transfer (a macro call restores the method
+    // of its caller; a Y offset skips rows), else the last method sent
+    const taken = transferAt(c, row, store);
+    const method = taken ? taken.method : compressionAt(c, row, store);
     f('Compression method', `${method} (${REGISTRY[ID['*bM']].values[method] ?? 'unknown'})`);
     if (range) {
       let n = 0;
-      for (let r = range.first; r <= row; r++) if (c.registryId[r] === ID['*bW']) n++;
+      if (taken) n = taken.row;
+      else for (let r = range.first; r <= row; r++) if (c.registryId[r] === ID['*bW']) n++;
       f('Row in image', c.registryId[row] === ID['*bW'] ? n : '—');
       link('Start of raster graphics', range.start);
     }
@@ -325,6 +329,39 @@ function compressionAt(c, row, store) {
 }
 
 /**
+ * The raster image the interpreter took a row in while indexing.
+ * @param {import('./command-index.js').CommandIndex} c Command index.
+ * @param {number} row Row.
+ * @param {import('./resource-store.js').ResourceStore} [store] Resources (raster blocks).
+ * @returns {object|null} Raster block (see ResourceStore.rasterBlocks).
+ */
+function rasterBlockAt(c, row, store) {
+  const at = c.offset[row];
+  return store?.rasterBlocks?.find((b) => b.start <= at && (at < b.end || (at === b.end && b.endCommand))) ?? null;
+}
+
+/**
+ * The compression method and the row in the image (from 1) of a raster transfer, as the
+ * interpreter took them while indexing.
+ * @param {import('./command-index.js').CommandIndex} c Command index.
+ * @param {number} row Row of `Esc*b#W` or `Esc*b#V`.
+ * @param {import('./resource-store.js').ResourceStore} [store] Resources (raster blocks).
+ * @returns {{method: number, row: number}|null} Method and row, or null if not known.
+ */
+function transferAt(c, row, store) {
+  const id = c.registryId[row];
+  if (id !== ID['*bW'] && id !== ID['*bV']) return null;
+  const block = rasterBlockAt(c, row, store);
+  const at = c.offset[row];
+  const mark = block?.marks.findLast((m) => m.at <= at);
+  if (!mark) return null;
+  // the transfers after the mark go on one row each
+  let k = 0;
+  for (let r = c.rowAt(mark.at); r >= 0 && r < row; r++) if (c.registryId[r] === ID['*bW']) k++;
+  return { method: mark.method, row: mark.row + k + 1 };
+}
+
+/**
  * Finds the next row with a registry entry and value.
  * @param {import('./command-index.js').CommandIndex} c Command index.
  * @param {number} row Row to start after.
@@ -351,15 +388,30 @@ export function macroIdAt(c, row) {
 
 /**
  * The rows of the raster image a row belongs to: from Start Raster Graphics (or the first
- * transfer if the start was implicit) to End Raster Graphics.
+ * transfer if the start was implicit) to End Raster Graphics. The image the interpreter took
+ * while indexing decides where it starts and ends: commands it ignores in raster mode (a
+ * second start, a color) do not end it.
  * @param {import('./command-index.js').CommandIndex} c Command index.
  * @param {number} row Row.
+ * @param {import('./resource-store.js').ResourceStore} [store] Resources (raster blocks).
  * @returns {{start: number, first: number, last: number}|null} Start row, first and last row of
  *   the raster block, or null if the row is not part of one.
  */
-export function rasterRange(c, row) {
+export function rasterRange(c, row, store) {
   const isRaster = (r) => REGISTRY[c.registryId[r]]?.group === 'raster';
   if (!isRaster(row)) return null;
+  const block = rasterBlockAt(c, row, store);
+  if (block) {
+    const start = c.rowAt(block.start);
+    const end = Number.isFinite(block.end) ? c.rowAt(block.end) : -1;
+    const last = end < 0 ? c.length - 1 : block.endCommand ? end : end - 1;
+    if (start >= 0 && start <= row && row <= last) {
+      // the raster settings sent just before the start belong to the image too
+      let first = start;
+      while (first > 0 && isRaster(first - 1) && c.registryId[first - 1] !== ID['*rC'] && c.registryId[first - 1] !== ID['*rB']) first--;
+      return { start, first, last };
+    }
+  }
   let first = row;
   const isEnd = (r) => c.registryId[r] === ID['*rC'] || c.registryId[r] === ID['*rB'];
   if (isEnd(row)) first = row; // an end belongs to the block before it

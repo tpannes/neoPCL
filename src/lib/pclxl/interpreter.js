@@ -1131,8 +1131,8 @@ export class XlInterpreter {
 
   /**
    * Takes the characters the passthrough interpreter printed since the last call into the page
-   * text (text-only mode), in drawing order. Their layout values become device dots like those
-   * of PCL XL characters.
+   * text (text-only mode), in drawing order. Their layout values, along and across the PCL
+   * baseline, become device dots like those of PCL XL characters.
    * @returns {void}
    */
   #passChars() {
@@ -1148,13 +1148,14 @@ export class XlInterpreter {
     if (!pt || !this.o.textOnly) return;
     const chars = pt.chars;
     const fonts = pt.interp.textFonts;
+    // the logical page positions keep the order of rotated text; the device boxes highlight it
+    const k = pt.interp.k;
     for (let i = this.passCharCount; i < chars.length; i++) {
       const c = chars[i];
       const info = fonts[c.f];
       let f = this.textFonts.indexOf(info);
       if (f < 0) f = this.textFonts.push(info) - 1;
-      const [x0, y0, x1, y1] = c.box;
-      this.chars.push({ f, code: c.code, lx: x0, ly: y1, adv: x1 - x0, h: Math.max(1, y1 - y0), box: c.box, row: this.row });
+      this.chars.push({ f, code: c.code, lx: c.lx * k, ly: c.ly * k, adv: c.adv * k, h: Math.max(1, c.h * k), box: c.box, row: this.row });
     }
     this.passCharCount = chars.length;
   }
@@ -1181,10 +1182,16 @@ export class XlInterpreter {
     const f = this.#textFont(font);
     const info = this.textFonts[f];
     if (info.cmap && ttf && code < info.unicode.length && info.unicode[code] === 0xffff) info.unicode[code] = ttf.unicodeOfGlyph(gid) ?? 0xffff;
-    // layout along the baseline in device dots: the text-run builder only compares positions
+    // layout along and across the baseline in device dots (the text-run builder compares
+    // positions as on a horizontal line): the baseline runs along the advance, or along the
+    // glyph's x axis for a character without one
     const adv = Math.hypot(advance[0], advance[1]);
+    const ux = adv ? advance[0] / adv : m[0] / (Math.hypot(m[0], m[1]) || 1);
+    const uy = adv ? advance[1] / adv : m[1] / (Math.hypot(m[0], m[1]) || 1);
     const em = Math.hypot(m[2], m[3]) * h;
-    this.chars.push({ f, code, lx: p[0], ly: p[1], adv, h: Math.max(1, em), box, font: font.name, kind: font.kind, row: this.row });
+    const lx = p[0] * ux + p[1] * uy;
+    const ly = p[1] * ux - p[0] * uy;
+    this.chars.push({ f, code, lx, ly, adv, h: Math.max(1, em), box, font: font.name, kind: font.kind, row: this.row });
   }
 
   /**

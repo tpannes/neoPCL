@@ -419,8 +419,8 @@ test('a font decoded by its character map says so', () => {
 
 test('fonts name the printer font whose user font draws a row', async () => {
   const data = bytes(esc('E'), esc('(s1p12v0s3b16602T'), 'A\f');
-  await inspect(data, (j) => {
-    j.setUserFonts([{ typeface: 16602, bold: false, italic: false, bytes: LIBERATION, fileName: 'Regular.ttf' }]);
+  await inspect(data, async (j) => {
+    await j.setUserFonts([{ typeface: 16602, bold: false, italic: false, bytes: LIBERATION, fileName: 'Regular.ttf' }]);
     const [r] = j.fonts().requested;
     assert.equal(r.bold, true);
     assert.deepEqual(r.substitute.target, { typeface: 16602, bold: false, italic: false });

@@ -61,6 +61,7 @@ export class AppShell extends HTMLElement {
         this.thumbs.invalidate();
       }
     });
+    client.on('pagesChanged', (e) => this.#onPagesChanged(e));
     client.on('error', ({ message }) => this.#status(() => t('error.workerFailed', { message })));
     onLanguageChange(() => {
       this.details.refresh();
@@ -468,6 +469,33 @@ export class AppShell extends HTMLElement {
       this.thumbs.setActive(1);
       this.details.setPage(1);
     }
+  }
+
+  /**
+   * The pages of a job begin or end elsewhere (user fonts with other widths): the views take
+   * the new pages, and the page on screen stays if it still exists.
+   * @param {{jobId: number, pages: object[], summary?: object}} e Event.
+   * @returns {void}
+   */
+  #onPagesChanged(e) {
+    const job = this.jobs.get(e.jobId);
+    if (!job) return;
+    job.pages = e.pages;
+    job.sheets = null;
+    if (e.summary) job.summary = e.summary;
+    if (e.jobId !== this.jobId) return;
+    const keep = Math.min(this.pageView.current, job.pages.length);
+    this.thumbs.setJob(e.jobId, job.pages);
+    this.pageView.setJob(e.jobId, job.pages);
+    if (job.summary) {
+      this.details.setJob(e.jobId, job.summary);
+      this.#loadSheets(job);
+    } else this.details.setPageCount(job.pages.length);
+    this.pageOf.textContent = t('toolbar.pageOf', { count: job.pages.length });
+    if (keep > 1) this.pageView.goTo(keep, false);
+    this.#onPageChange(Math.max(1, keep));
+    this.#updateStatus();
+    this.search.refresh();
   }
 
   /**

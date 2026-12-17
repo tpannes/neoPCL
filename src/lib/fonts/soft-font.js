@@ -153,7 +153,7 @@ export function isUnbound(h) {
 export function isPrintable(fontType, code) {
   if (fontType === 0) return code >= 32 && code <= 127;
   if (fontType === 1) return (code >= 32 && code <= 127) || (code >= 160 && code <= 255);
-  if (fontType === 2) return !(code === 0 || (code >= 7 && code <= 15) || code === 27);
+  if (fontType === 2) return code <= 255 && !(code === 0 || (code >= 7 && code <= 15) || code === 27);
   if (fontType === 3) return !(code === 0 || (code >= 7 && code <= 15) || code === 27 || code === 65279 || code === 65534 || code === 65535);
   return true;
 }
@@ -227,6 +227,15 @@ export class SoftFont {
     f.headerBytes = this.headerBytes;
     f.headerOffset = this.headerOffset;
     for (const [code, list] of this.chars) {
+      // a TrueType font keeps every glyph sent under a code: the components of a composite
+      // character may be sent under the code of the composite (IG 11-15, 11-17)
+      if (!this.header.bitmap) {
+        const sent = list.filter((c) => c.at < at);
+        if (!sent.some((c) => c.raw)) continue;
+        f.chars.set(code, sent.map((c) => ({ ...c })));
+        for (const c of sent) f.charBytes += c.raw?.length ?? 0;
+        continue;
+      }
       const e = list.findLast((c) => c.at < at);
       if (!e?.raw) continue;
       f.chars.set(code, [{ ...e }]);

@@ -18,7 +18,7 @@
 /** Resource kinds. */
 // PCL XL session resources (data-model.md of feature 002): xlfont and xlstream keyed by name,
 // xlchar by font name + character code, xlpattern by pattern ID
-export const RESOURCE_KINDS = Object.freeze(['font', 'macro', 'pattern', 'symbolSet', 'xlfont', 'xlchar', 'xlpattern', 'xlstream']);
+export const RESOURCE_KINDS = Object.freeze(['font', 'fontRef', 'macro', 'pattern', 'symbolSet', 'xlfont', 'xlchar', 'xlpattern', 'xlstream']);
 
 /**
  * Offset-versioned resources by kind and ID.
@@ -32,6 +32,13 @@ export class ResourceStore {
     this.macroNames = new Map();
     /** @type {Map<number, number>} Compression methods set by Configure Raster Data, by offset. */
     this.crdMethods = new Map();
+    /**
+     * Raster images as the interpreter took them while indexing: the offsets of their start and
+     * end, and the transfers at which the compression method or the row count is not the one
+     * the transfers before give (a macro's state restored, a Y offset).
+     * @type {{start: number, end: number, endCommand: boolean, marks: {at: number, method: number, row: number, n: number}[]}[]}
+     */
+    this.rasterBlocks = [];
   }
 
   /**

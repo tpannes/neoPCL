@@ -15,6 +15,7 @@ import { snapshot, CUSTOM_PAGE_SIZES } from './state.js';
 import { PjlState } from '../pjl/pjl.js';
 import { DiagnosticList } from '../diagnostics.js';
 import { XlIndexer, xlNeedData } from '../pclxl/xl-index.js';
+import { allSubstituteFiles, loadSubstitutes } from '../fonts/substitutes.js';
 
 /** Default slice size in bytes. */
 export const SLICE_SIZE = 4 * 1024 * 1024;
@@ -62,6 +63,9 @@ export async function buildIndex(source, o = {}) {
   const pages = [];
   const sliceSize = o.sliceSize ?? SLICE_SIZE;
   const result = { commands, store, pjl, pages, diagnostics, size: source.size, complete: false };
+  // the widths of printer fonts move the cursor, wrap lines and so end pages: the substitutes are
+  // loaded first, so that the index places page breaks where drawing the pages finds them
+  await loadSubstitutes(allSubstituteFiles());
 
   let buf = new Uint8Array(0);
   let base = 0;

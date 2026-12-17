@@ -391,7 +391,28 @@ export class Passthrough {
    */
   select(select, offset, row) {
     this.close();
-    this.#feed(select, offset, row, true);
+    this.#feedSelect(select, offset, row);
+  }
+
+  /**
+   * Feeds a font selection string as PCL commands: 2-byte text parsing and display functions,
+   * which earlier PassThrough data may have turned on, would take its escape characters as text
+   * (IG 5-17, 18-3); they are back as they were after it, unless the string itself sets them.
+   * @param {Uint8Array} select PCL font selection commands.
+   * @param {number} offset Offset for diagnostics.
+   * @param {number} row Command row.
+   * @returns {object[]} Marks.
+   */
+  #feedSelect(select, offset, row) {
+    const { s } = this.interp;
+    const method = s.textParsing;
+    const display = s.display;
+    s.textParsing = 0;
+    s.display = false;
+    const marks = this.#feed(select, offset, row, true);
+    if (s.textParsing === 0) s.textParsing = method;
+    if (!s.display) s.display = display;
+    return marks;
   }
 
   /**
@@ -408,7 +429,7 @@ export class Passthrough {
    */
   text(select, codes, cur, next, offset, row) {
     const marks = this.close();
-    marks.push(...this.#feed(select, offset, row, true));
+    marks.push(...this.#feedSelect(select, offset, row));
     let p = cur ?? this.cursor();
     for (let i = 0; i < codes.length; i++) {
       this.#enter(p);
