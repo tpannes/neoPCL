@@ -1,6 +1,7 @@
 /**
- * Export dialog: saves the current page, a range or all pages as PNG images at a chosen
- * resolution, drawn by the worker (FR-032). PDF export is added with the PDF writer.
+ * Export dialog: saves the current page, a selection or all pages as PNG images or one PDF
+ * document at a chosen resolution, drawn by the worker (FR-032). Blank pages, such as the empty
+ * back sides of duplex jobs, can be left out.
  */
 
 import { el } from '../dom.js';
@@ -27,6 +28,7 @@ export class ExportDialog {
       el('option', { attrs: { value: 'pdf' }, i18n: 'export.pdf' }));
     this.dpi = el('select', { className: 'select' }, ...[96, 150, 200, 300, 600].map((d) => el('option', { attrs: { value: String(d) }, text: String(d) })));
     this.dpi.value = '150';
+    this.skipBlank = el('input', { attrs: { type: 'checkbox' } });
     this.progress = el('p', { className: 'muted' });
     this.startBtn = el('button', { className: 'btn primary', i18n: 'export.start', attrs: { type: 'button' }, on: { click: () => this.#run() } });
     const cancel = el('button', { className: 'btn', i18n: 'export.cancel', attrs: { type: 'button' }, on: { click: () => this.element.close() } });
@@ -35,6 +37,7 @@ export class ExportDialog {
       el('div', { className: 'row' }, this.which, this.range),
       el('div', { className: 'row' }, el('label', { i18n: 'export.format' }), this.format),
       el('div', { className: 'row' }, el('label', { i18n: 'export.dpi' }), this.dpi),
+      el('div', { className: 'row' }, el('label', {}, this.skipBlank, ' ', el('span', { i18n: 'export.skipBlank' }))),
       this.progress,
       el('div', { className: 'actions' }, cancel, this.startBtn));
     // closing the dialog (Cancel, Escape or a finished export) ends the running export
@@ -84,7 +87,7 @@ export class ExportDialog {
    * @returns {Promise<void>} Done.
    */
   async #run() {
-    const pages = this.#pages();
+    let pages = this.#pages();
     if (!pages.length) {
       this.progress.textContent = t('export.noPages');
       return;
@@ -96,6 +99,16 @@ export class ExportDialog {
     const dpi = Number(this.dpi.value);
     const base = this.job.name.replace(/\.[^.]+$/, '');
     try {
+      if (this.skipBlank.checked) {
+        this.progress.textContent = t('export.checking');
+        const blank = new Set(await this.client.request({ method: 'job.blankPages', args: [this.jobId, pages], priority: 'normal' }));
+        if (!live()) return;
+        pages = pages.filter((n) => !blank.has(n));
+        if (!pages.length) {
+          this.progress.textContent = t('export.allBlank');
+          return;
+        }
+      }
       if (this.format.value === 'pdf') {
         this.progress.textContent = t('export.progress', { page: 1, count: pages.length });
         const bytes = await this.client.request({ method: 'job.exportPdf', args: [this.jobId, pages, { dpi }], priority: 'normal' });

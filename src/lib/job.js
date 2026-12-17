@@ -40,6 +40,14 @@ const MARK_CACHE = 4;
 /** PCL XL operators besides the marking ones whose rows trace to marks (images, PCL data). */
 const XL_DRAWING = new Set(['PassThrough', 'BeginImage', 'EndImage', 'BeginScan', 'EndScan']);
 
+/**
+ * Resolution at which blankPages() looks for dots: a dot of 1/600 inch still darkens the pixel it
+ * falls in by about 7 levels.
+ */
+const BLANK_CHECK_DPI = 100;
+/** Lowest channel value blankPages() takes as white: the edges of white fills round to 254. */
+const BLANK_WHITE = 252;
+
 /** Pages marksOf() checks for marks once it has found some (see marksOf). */
 const MARKS_PAGES = 64;
 /** Bytes of a resource block decoded for the inspector, at most (PCL 5 blocks have up to 64 KB). */
@@ -512,6 +520,29 @@ export class Job {
     const scale = o.dpi ? o.dpi / DEVICE_DPI : o.scale ?? 96 / DEVICE_DPI;
     const img = renderMarks(dl.marks, { width: dl.width, height: dl.height }, { scale, region: o.region });
     return { ...img, pageWidth: dl.width, pageHeight: dl.height, deviceDpi: DEVICE_DPI };
+  }
+
+  /**
+   * The pages among the given ones that print nothing: pages without marks, and pages whose
+   * marks leave the paper white (a white fill, text outside the page). Drivers add such pages
+   * as the back sides of duplex sheets. Pages with marks are drawn at a low resolution: any dot
+   * that is darker than almost white makes the page not blank.
+   * @param {number[]} pages Page numbers.
+   * @returns {Promise<number[]>} The blank ones, in the given order.
+   */
+  async blankPages(pages) {
+    const out = [];
+    for (const n of pages) {
+      const { marks } = await this.displayList(n);
+      if (marks.length) {
+        const { pixels } = await this.renderPage(n, { dpi: BLANK_CHECK_DPI });
+        let white = true;
+        for (let i = 0; i < pixels.length && white; i += 4) white = pixels[i] >= BLANK_WHITE && pixels[i + 1] >= BLANK_WHITE && pixels[i + 2] >= BLANK_WHITE;
+        if (!white) continue;
+      }
+      out.push(n);
+    }
+    return out;
   }
 
   /**

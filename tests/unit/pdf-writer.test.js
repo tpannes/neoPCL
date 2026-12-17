@@ -41,3 +41,17 @@ test('Job.exportPdf', async () => {
   assert.match(text, /\/MediaBox \[0 0 595\.2 841\.68\]/);
   assert.match(text, /\/BitsPerComponent 1/);
 });
+
+test('Job.blankPages names the pages that print nothing (back sides of duplex sheets)', async () => {
+  // page 2 is empty, page 3 has only a white fill, page 4 a single dot
+  const data = job('A', '\f', '\f', cmd('*c', 300, 'a', 300, 'b', 1, 'P'), '\f', cmd('*c', 1, 'a', 1, 'b', 0, 'P'), '\f', 'B');
+  const j = await openJob(fromBytes(data));
+  try {
+    const pages = j.pages().map((p) => p.number);
+    assert.equal(pages.length, 5);
+    assert.deepEqual(await j.blankPages(pages), [2, 3]);
+    assert.deepEqual(await j.blankPages([5, 3]), [3]);
+  } finally {
+    await j.close();
+  }
+});
