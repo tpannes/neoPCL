@@ -14,6 +14,10 @@
  * 5. Four shapes T, E, S, T of similar height, side by side on one line and in this order form
  *    the word. The letters always run in the reading direction of the page (left to right,
  *    upright), so only this direction is checked.
+ * 6. The word may be cut off at the edge of the printable area: the first T may lack the left
+ *    part of its bar (and the edge that closes its outline there), the last T the right part.
+ *    Such a T is drawn again with the cut side closed; its stem may then be off center (bar,
+ *    left part or bar, right part). A cut T counts only as the first or last letter.
  *
  * Only the complete word counts; single letters or other words are left alone.
  */
@@ -22,6 +26,8 @@ const MAX_STROKES = 20000;
 const MAX_LETTER_STROKES = 200;
 const LETTERS = { T: 'FC', E: 'FLFLF', S: 'FLFRF' };
 const WORD = ['T', 'E', 'S', 'T'];
+/** Rows of a T cut off far on one side: the stem is no longer in the middle of the bar. */
+const CUT_T = { left: 'FL', right: 'FR' };
 
 /**
  * Collects the straight strokes of the marks.
@@ -182,9 +188,11 @@ function bounds(shape) {
  * Identifies a shape as one of the letters T, E or S (upright, reading left to right).
  * @param {object[]} shape Strokes.
  * @param {{minX: number, minY: number, maxX: number, maxY: number}} b Bounding box.
- * @returns {string|null} 'T', 'E', 'S' or null.
+ * @param {'left'|'right'|null} [cut] Side where the shape is cut off: that side counts as closed
+ *   when enclosed areas are filled, and only a T cut there is recognised.
+ * @returns {string|null} 'T', 'E', 'S', 'T<' (T cut on the left), 'T>' (cut on the right) or null.
  */
-function letter(shape, b) {
+function letter(shape, b, cut = null) {
   const w = b.maxX - b.minX;
   const h = b.maxY - b.minY;
   if (!(w > 0 && h > 0) || w > 2 * h || h > 5 * w) return null;
@@ -211,7 +219,10 @@ function letter(shape, b) {
   const outside = new Uint8Array(cols * rows);
   const stack = [];
   for (let c = 0; c < cols; c++) stack.push(c, (rows - 1) * cols + c);
-  for (let r = 0; r < rows; r++) stack.push(r * cols, r * cols + cols - 1);
+  for (let r = 0; r < rows; r++) {
+    if (cut !== 'left') stack.push(r * cols);
+    if (cut !== 'right') stack.push(r * cols + cols - 1);
+  }
   while (stack.length) {
     const i = stack.pop();
     if (grid[i] || outside[i]) continue;
@@ -252,6 +263,7 @@ function letter(shape, b) {
     if (j - i >= 2 && signature.at(-1) !== kinds[i]) signature += kinds[i];
     i = j;
   }
+  if (cut) return signature === LETTERS.T || signature === CUT_T[cut] ? (cut === 'left' ? 'T<' : 'T>') : null;
   for (const [name, sig] of Object.entries(LETTERS)) if (signature === sig) return name;
   return null;
 }
@@ -280,13 +292,15 @@ export function findTestPrint(marks) {
   const letters = [];
   for (const { g } of fit.filter((x) => similar(x.h) >= 4)) {
     const b = bounds(g);
-    const name = letter(g, b);
+    const name = letter(g, b) ?? letter(g, b, 'left') ?? letter(g, b, 'right');
     if (name) letters.push({ name, b, g, h: b.maxY - b.minY, cy: (b.minY + b.maxY) / 2 });
   }
   // Every T starts a possible word; the next letter is the nearest letter of similar height on
   // the same line to its right, which must be the expected one.
   const words = [];
-  for (const first of letters.filter((l) => l.name === 'T')) {
+  // a T cut off on the left can only start the word, one cut off on the right only end it
+  const fits = (l, k) => l.name === WORD[k] || (k === 0 && l.name === 'T<') || (k === WORD.length - 1 && l.name === 'T>');
+  for (const first of letters.filter((l) => fits(l, 0))) {
     const word = [first];
     for (let k = 1; k < WORD.length; k++) {
       const prev = word.at(-1);
@@ -295,7 +309,7 @@ export function findTestPrint(marks) {
         .filter((l) => !word.includes(l) && l.b.minX > prev.b.minX && Math.abs(l.cy - first.cy) <= 0.3 * first.h
           && Math.abs(l.h - first.h) <= 0.25 * first.h && gap(l) <= first.h && gap(l) >= -0.1 * first.h)
         .sort((a, b) => a.b.minX - b.b.minX)[0];
-      if (!next || next.name !== WORD[k]) break;
+      if (!next || !fits(next, k)) break;
       word.push(next);
     }
     if (word.length === WORD.length) words.push(word);

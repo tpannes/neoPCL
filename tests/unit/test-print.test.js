@@ -93,3 +93,41 @@ test('a hidden test print is not drawn, not hit and leaves a page blank', async 
     await j.close();
   }
 });
+
+/** Outline letters (rectangles 9 dots thick, about 4 cm high), as test print logos draw them. */
+const OUTLINE = {
+  T: [[0, 0, 347, 9], [338, 0, 9, 77], [203, 68, 144, 9], [203, 68, 9, 414], [135, 473, 77, 9], [135, 68, 9, 414], [0, 68, 144, 9], [0, 0, 9, 77]],
+  E: [[0, 0, 279, 9], [270, 0, 9, 77], [67, 67, 212, 9], [67, 67, 9, 144], [67, 202, 144, 9], [202, 202, 9, 77], [67, 270, 144, 9], [67, 270, 9, 144], [67, 405, 212, 9], [270, 405, 9, 77], [0, 472, 279, 9], [0, 0, 9, 482]],
+  S: [[0, 0, 279, 9], [270, 0, 9, 77], [68, 67, 212, 9], [68, 67, 9, 144], [68, 202, 212, 9], [270, 202, 9, 279], [0, 472, 279, 9], [0, 405, 9, 77], [0, 405, 212, 9], [203, 270, 9, 144], [0, 270, 212, 9], [0, 0, 9, 279]],
+};
+
+/**
+ * The word TEST as outline letters, in device dots, cut off left of `from` and right of `to`.
+ * @param {number} from Left edge of what is drawn.
+ * @param {number} to Right edge of what is drawn.
+ * @returns {string} Commands (units of measure 600 per inch first).
+ */
+function outlineWord(from, to) {
+  let out = cmd('&u', 600, 'D');
+  for (const [c, dx] of [['T', 0], ['E', 405], ['S', 742], ['T', 1080]]) {
+    for (const [x, y, w, h] of OUTLINE[c]) {
+      const x0 = Math.max(from, 400 + dx + x);
+      const x1 = Math.min(to, 400 + dx + x + w);
+      if (x1 > x0) out += box(x0, 400 + y, x1 - x0, h);
+    }
+  }
+  return out;
+}
+
+test('the word TEST in outline letters is found also when its first or last T is cut off', async () => {
+  // whole; first T cut far (stem off center) and a little; last T cut; first T gone
+  const data = job(outlineWord(0, 9999), '\f', outlineWord(509, 9999), '\f', outlineWord(470, 9999), '\f', outlineWord(0, 1720), '\f', outlineWord(800, 9999));
+  const j = await openJob(fromBytes(data));
+  try {
+    const found = [];
+    for (let n = 1; n <= 5; n++) found.push(findTestPrint((await j.displayList(n)).marks).size);
+    assert.deepEqual(found, [40, 39, 39, 39, 0]);
+  } finally {
+    await j.close();
+  }
+});
