@@ -37,6 +37,7 @@ export const ICONS = {
   page: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>',
   sheetSides: '<rect x="2.5" y="5" width="8.5" height="14" rx="1"/><rect x="13" y="5" width="8.5" height="14" rx="1"/><path d="M5 9h4M5 12h4M15.5 9h4M15.5 12h4"/>',
   // millimetre grid (graph paper) over the pages
+  testPrint: '<circle cx="12" cy="5.5" r="2.5"/><path d="M10.5 8v4M13.5 8v4"/><rect x="4" y="12" width="16" height="4.5" rx="1"/><path d="M5.5 20h13M3 3l18 18"/>',
   grid: '<rect x="3" y="3" width="18" height="18" rx="1"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/>',
   // a tick in a circle: a feature on the start page
   lock: '<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><path d="M12 14.5v2.5"/>',

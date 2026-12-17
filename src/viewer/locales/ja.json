@@ -29,6 +29,7 @@
     "toolbar.inspector": "コマンド",
     "toolbar.inspectorTitle": "ジョブのコマンドを表示",
     "toolbar.pickTitle": "ページ上の要素をクリックすると、それを印刷したコマンドが表示されます",
+    "toolbar.hideTestPrintTitle": "ページにテスト印刷として描かれた「TEST」の文字を非表示にします",
     "toolbar.gridTitle": "方眼グリッド：ページに方眼紙を重ねて距離とサイズを読み取ります（用紙の左上隅から測定）",
     "toolbar.export": "エクスポート",
     "toolbar.theme": "テーマ",

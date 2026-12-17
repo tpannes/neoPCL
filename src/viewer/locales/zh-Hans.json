@@ -29,6 +29,7 @@
     "toolbar.inspector": "命令",
     "toolbar.inspectorTitle": "显示作业的命令",
     "toolbar.pickTitle": "单击页面上的元素，查看打印它的命令",
+    "toolbar.hideTestPrintTitle": "隐藏页面上作为测试打印绘制的“TEST”字样",
     "toolbar.gridTitle": "毫米网格：在页面上叠加坐标纸，以读取距离和尺寸（从纸张左上角测量）",
     "toolbar.export": "导出",
     "toolbar.theme": "主题",

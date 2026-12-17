@@ -14,6 +14,7 @@ export const DEFAULT_PREFS = Object.freeze({
   showThumbnails: true,
   showDetails: true,
   showGrid: false, // millimetre grid over the pages
+  hideTestPrint: false, // leave out the word "TEST" drawn as a test print
   thumbMode: 'pages', // thumbnails: 'pages' (one per page) or 'sheets' (front and back side by side)
   thumbWidth: 168, // width of the thumbnail panel in CSS pixels (dragged steplessly)
   encodings: {}, // font name -> code page chosen by the user (FR-072)
@@ -23,7 +24,7 @@ export const DEFAULT_PREFS = Object.freeze({
 /**
  * Reads the stored preferences.
  * @returns {{language: string|null, theme: 'light'|'dark'|null, pageView: 'auto'|'simplex',
- *   showThumbnails: boolean, showDetails: boolean, showGrid: boolean, thumbMode: 'pages'|'sheets', thumbWidth: number,
+ *   showThumbnails: boolean, showDetails: boolean, showGrid: boolean, hideTestPrint: boolean, thumbMode: 'pages'|'sheets', thumbWidth: number,
  *   encodings: Record<string,string>, logSeverities: ('error'|'warning'|'info')[],
  *   hexCodePage: string}} Preferences,
  *   with defaults for anything missing or invalid.
@@ -42,6 +43,7 @@ export function loadPrefs() {
     showThumbnails: stored.showThumbnails !== false,
     showDetails: stored.showDetails !== false,
     showGrid: stored.showGrid === true,
+    hideTestPrint: stored.hideTestPrint === true,
     thumbMode: stored.thumbMode === 'sheets' ? 'sheets' : 'pages',
     thumbWidth: Number.isFinite(stored.thumbWidth) ? stored.thumbWidth : DEFAULT_PREFS.thumbWidth,
     encodings: stored.encodings && typeof stored.encodings === 'object' ? { ...stored.encodings } : {},

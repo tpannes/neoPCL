@@ -29,6 +29,7 @@
     "toolbar.inspector": "Opdrachten",
     "toolbar.inspectorTitle": "De opdrachten van de taak tonen",
     "toolbar.pickTitle": "Klik op een element van de pagina om de opdracht te zien die het heeft afgedrukt",
+    "toolbar.hideTestPrintTitle": "Het woord \"TEST\" verbergen dat als testafdruk op de pagina's is getekend",
     "toolbar.gridTitle": "Millimeterraster: millimeterpapier over de pagina’s leggen om afstanden en maten af te lezen (gemeten vanaf de linkerbovenhoek van het vel)",
     "toolbar.export": "Exporteren",
     "toolbar.theme": "Thema",

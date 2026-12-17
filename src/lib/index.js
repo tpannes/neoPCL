@@ -20,10 +20,11 @@ export { setFontLoader } from './fonts/substitutes.js';
  * @param {import('./io/byte-source.js').ByteSource} source The job's bytes.
  * @param {{name?: string, onProgress?: (p: object) => void, onPage?: (page: object) => void,
  *   signal?: AbortSignal, userFonts?: object[], encodingOverrides?: Record<string, string>,
+ *   hideTestPrint?: boolean,
  *   decodeJpeg?: (bytes: Uint8Array) => Promise<{width: number, height: number, pixels: Uint8ClampedArray}|null>}} [options]
  *   Callbacks, the user fonts (see Job.setUserFonts), the code pages chosen per font name (see
- *   Job.setEncodings) and the JPEG decoder for PCL XL images
- *   (the browser's; without it JPEG blocks are reported and left white).
+ *   Job.setEncodings), whether the test print is hidden (see Job.setHideTestPrint) and the JPEG
+ *   decoder for PCL XL images (the browser's; without it JPEG blocks are reported and left white).
  * @returns {Promise<Job>} The opened job; a job in another language resolves with
  *   `state: 'rejected'`.
  */
@@ -47,7 +48,7 @@ export async function openJob(source, options = {}) {
   if (state === 'rejected' && det.viaPjl && !index.diagnostics.items.some((d) => d.code === 'unsupportedLanguage')) {
     index.diagnostics.add('unsupportedLanguage', `The job is in ${det.language.toUpperCase()}, which neoPCL cannot show`, { offset: 0, params: { language: det.language } });
   }
-  const job = new Job(source, index, { name: options.name, userFonts, language, state, decodeJpeg: options.decodeJpeg });
+  const job = new Job(source, index, { name: options.name, userFonts, language, state, decodeJpeg: options.decodeJpeg, hideTestPrint: options.hideTestPrint });
   if (options.encodingOverrides) job.setEncodings(options.encodingOverrides);
   return job;
 }

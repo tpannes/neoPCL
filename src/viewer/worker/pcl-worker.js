@@ -74,7 +74,7 @@ function post(message) {
 /**
  * Opens a job: answers with the job id at once, then sends page, progress, diagnostic and
  * ready events while indexing.
- * @param {{id: number, args: any[]}} m Request: [blob, name, { userFonts, encodingOverrides }?]
+ * @param {{id: number, args: any[]}} m Request: [blob, name, { userFonts, encodingOverrides, hideTestPrint }?]
  *   (worker-protocol.md; a plain array of user fonts is accepted as well).
  * @returns {Promise<void>} Done when indexing is complete.
  */
@@ -104,7 +104,7 @@ async function open(m) {
   await buildIndex(source, {
     fonts: { user: userFonts },
     onStart: (index) => {
-      job = new Job(source, index, { name, state: 'indexing', userFonts, language: det.language, decodeJpeg });
+      job = new Job(source, index, { name, state: 'indexing', userFonts, language: det.language, decodeJpeg, hideTestPrint: opts.hideTestPrint === true });
       job.setEncodings(encodingOverrides);
       jobs.set(jobId, job);
       post({ id: m.id, ok: true, result: { jobId } });

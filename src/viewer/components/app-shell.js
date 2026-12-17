@@ -125,8 +125,10 @@ export class AppShell extends HTMLElement {
     this.pickBtn.setAttribute('aria-pressed', 'false');
     this.gridBtn = toolButton('grid', 'toolbar.gridTitle', () => this.#toggleGrid());
     this.gridBtn.setAttribute('aria-pressed', 'false');
+    this.testPrintBtn = toolButton('testPrint', 'toolbar.hideTestPrintTitle', () => this.#toggleTestPrint());
+    this.testPrintBtn.setAttribute('aria-pressed', String(this.prefs.hideTestPrint));
     this.exportBtn = toolButton('download', 'toolbar.export', () => this.exportDialog.open(this.jobId, this.#job(), this.pageView.current));
-    const switches = el('span', { className: 'group' }, this.layoutGroup, this.pickBtn, this.gridBtn);
+    const switches = el('span', { className: 'group' }, this.layoutGroup, this.testPrintBtn, this.pickBtn, this.gridBtn);
     this.search = new PageSearch(this.client, {
       currentPage: () => this.pageView.current,
       onHits: (hits, position, reveal) => this.#onSearchHits(hits, position, reveal),
@@ -370,7 +372,7 @@ export class AppShell extends HTMLElement {
     for (const file of files) {
       try {
         // code pages the user chose per font name (FR-072)
-        const { jobId } = await this.client.call('open', file, file.name, { userFonts, encodingOverrides: loadPrefs().encodings ?? {} });
+        const { jobId } = await this.client.call('open', file, file.name, { userFonts, encodingOverrides: loadPrefs().encodings ?? {}, hideTestPrint: loadPrefs().hideTestPrint });
         // Register the job before awaiting anything else: the worker indexes right after the
         // reply, and the events of a small job arrive while a later call is still pending.
         const job = { jobId, name: file.name, pages: [], summary: null, diagnostics: [], done: 0, total: file.size };
@@ -735,6 +737,23 @@ export class AppShell extends HTMLElement {
     this.gridBtn.setAttribute('aria-pressed', String(on));
     this.pageView.setGrid(on);
     savePrefs({ showGrid: on });
+  }
+
+  /**
+   * Hides or shows the word "TEST" drawn as a test print on the pages of every open job (as in
+   * neoAFP); pages, thumbnails and exports follow. The choice is remembered.
+   * @returns {Promise<void>} Done when the pages are drawn again.
+   */
+  async #toggleTestPrint() {
+    const hide = this.testPrintBtn.getAttribute('aria-pressed') !== 'true';
+    this.testPrintBtn.setAttribute('aria-pressed', String(hide));
+    savePrefs({ hideTestPrint: hide });
+    for (const job of this.jobs.values()) {
+      if (job.summary?.state === 'rejected') continue;
+      await this.client.call('job.setHideTestPrint', job.jobId, hide);
+    }
+    this.pageView.invalidate();
+    this.thumbs.invalidate();
   }
 
   // ---------------------------------------------------------------- inspector

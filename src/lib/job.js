@@ -12,6 +12,7 @@ import { renderMarks } from './render/rasterizer.js';
 import { commandView, findRows, buildOutline } from './pcl/command-views.js';
 import { decodeCommand, rasterRange } from './pcl/command-detail.js';
 import { hitTest, pageOfRow, pagesOfRow, marksOfRow } from './render/hit-test.js';
+import { findTestPrint } from './render/test-print.js';
 import { glyphImage, rasterImage, patternImage } from './render/previews.js';
 import { writePdf } from './export/pdf-writer.js';
 import { jobSummary, pageFacts, xlSoftFonts, versionPages } from './details.js';
@@ -97,6 +98,8 @@ export class Job {
     this.textFonts = new Map();
     /** JPEG decoder for PCL XL image blocks (bytes → RGBA), or undefined. */
     this.decodeJpeg = info.decodeJpeg;
+    /** Leave out the word "TEST" drawn as a test print when drawing and hit testing pages. */
+    this.hideTestPrint = info.hideTestPrint === true;
     /** @type {Map<number, Map<number, object|null>>} Decoded JPEG blocks per page (2 pages kept). */
     this.jpegCache = new Map();
     /** JPEG pattern blocks being decoded (WeakMap: block → promise). */
@@ -450,6 +453,54 @@ export class Job {
   }
 
   /**
+   * Hides or shows the word "TEST" drawn from lines or areas as a test print (as in neoAFP):
+   * pages are drawn, exported and hit tested without it.
+   * @param {boolean} hide True to hide it.
+   * @returns {{pagesInvalidated: number[]}} Pages drawn so far that have a test print; the
+   *   others are looked at when they are drawn.
+   */
+  setHideTestPrint(hide) {
+    hide = hide === true;
+    if (hide === this.hideTestPrint) return { pagesInvalidated: [] };
+    this.hideTestPrint = hide;
+    const pagesInvalidated = [];
+    for (const [n, dl] of this.markCache) if (this.#testPrintOf(dl).size) pagesInvalidated.push(n);
+    return { pagesInvalidated: pagesInvalidated.sort((a, b) => a - b) };
+  }
+
+  /**
+   * Whether a page has the word "TEST" drawn as a test print.
+   * @param {number} n Page number.
+   * @returns {Promise<boolean>} True if it has one.
+   */
+  async hasTestPrint(n) {
+    return this.#testPrintOf(await this.displayList(n)).size > 0;
+  }
+
+  /**
+   * The marks of a display list that draw the test print, found once per display list.
+   * @param {{marks: object[], testPrint?: Set<number>}} dl Display list.
+   * @returns {Set<number>} Mark indexes.
+   */
+  #testPrintOf(dl) {
+    if (!dl.testPrint) Object.defineProperty(dl, 'testPrint', { value: findTestPrint(dl.marks), enumerable: false });
+    return dl.testPrint;
+  }
+
+  /**
+   * The marks of a page as they are shown: without the test print when it is hidden.
+   * @param {number} n Page number.
+   * @returns {Promise<{marks: object[], width: number, height: number}>} Display list.
+   */
+  async #shownList(n) {
+    const dl = await this.displayList(n);
+    if (!this.hideTestPrint) return dl;
+    const hidden = this.#testPrintOf(dl);
+    if (!hidden.size) return dl;
+    return { marks: dl.marks.filter((_, i) => !hidden.has(i)), width: dl.width, height: dl.height };
+  }
+
+  /**
    * Sets all code page overrides at once (e.g. those remembered on the device).
    * @param {Record<string, string>} map Font name → code page id.
    * @returns {{pagesInvalidated: number[], text: true}} Pages whose text changes.
@@ -516,7 +567,7 @@ export class Job {
    *   pageHeight: number, deviceDpi: number}>} RGBA image.
    */
   async renderPage(n, o = {}) {
-    const dl = await this.displayList(n);
+    const dl = await this.#shownList(n);
     const scale = o.dpi ? o.dpi / DEVICE_DPI : o.scale ?? 96 / DEVICE_DPI;
     const img = renderMarks(dl.marks, { width: dl.width, height: dl.height }, { scale, region: o.region });
     return { ...img, pageWidth: dl.width, pageHeight: dl.height, deviceDpi: DEVICE_DPI };
@@ -533,7 +584,7 @@ export class Job {
   async blankPages(pages) {
     const out = [];
     for (const n of pages) {
-      const { marks } = await this.displayList(n);
+      const { marks } = await this.#shownList(n);
       if (marks.length) {
         const { pixels } = await this.renderPage(n, { dpi: BLANK_CHECK_DPI });
         let white = true;
@@ -712,7 +763,7 @@ export class Job {
    * @returns {Promise<{commandRow: number, macroCallRow: number|null, bounds: number[]}|null>} Hit.
    */
   async hitTest(n, x, y) {
-    const { marks } = await this.displayList(n);
+    const { marks } = await this.#shownList(n);
     return hitTest(marks, x, y);
   }
 

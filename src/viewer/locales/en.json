@@ -29,6 +29,7 @@
     "toolbar.inspector": "Commands",
     "toolbar.inspectorTitle": "Show the commands of the job",
     "toolbar.pickTitle": "Click an element on the page to see the command that printed it",
+    "toolbar.hideTestPrintTitle": "Hide the word \"TEST\" drawn as a test print on the pages",
     "toolbar.gridTitle": "Millimetre grid: lay graph paper over the pages to read distances and sizes (measured from the top left corner of the sheet)",
     "toolbar.export": "Export",
     "toolbar.theme": "Theme",

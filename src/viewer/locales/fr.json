@@ -29,6 +29,7 @@
     "toolbar.inspector": "Commandes",
     "toolbar.inspectorTitle": "Afficher les commandes du travail",
     "toolbar.pickTitle": "Cliquez sur un élément de la page pour voir la commande qui l’a imprimé",
+    "toolbar.hideTestPrintTitle": "Masquer le mot « TEST » tracé comme impression de test sur les pages",
     "toolbar.gridTitle": "Grille millimétrée : poser du papier millimétré sur les pages pour lire distances et tailles (mesurées depuis le coin supérieur gauche de la feuille)",
     "toolbar.export": "Exporter",
     "toolbar.theme": "Thème",
