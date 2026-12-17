@@ -82,7 +82,7 @@ export class AppShell extends HTMLElement {
    * @returns {void}
    */
   #build() {
-    const brand = el('span', { className: 'brand' }, ...logo(), el('span', { className: 'beta-badge', i18n: 'app.beta', title: 'app.betaHint' }));
+    const brand = el('span', { className: 'brand' }, ...logo());
     // top bar as in neoAFP: logo, the views (Pages, Commands) and Fonts, the job dropdown; on the
     // right Open, language and theme. Everything about the pages is in the page toolbar below.
     const openBtn = el('button', { className: 'btn', title: 'toolbar.openTitle', attrs: { type: 'button' }, on: { click: () => pickFiles((f) => this.openFiles(f)) } });
