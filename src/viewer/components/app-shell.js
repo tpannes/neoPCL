@@ -9,7 +9,7 @@
  */
 
 import { el, formatBytes } from '../dom.js';
-import { t, applyTranslations, availableLanguages, setLanguage, currentLanguage, onLanguageChange } from '../i18n/i18n.js';
+import { t, applyTranslations, onLanguageChange } from '../i18n/i18n.js';
 import { pickFiles, enableDrop } from '../file-open.js';
 import { PageView, ZOOM_STEPS } from '../views/page-view.js';
 import { ThumbnailStrip } from './thumbnail-strip.js';
@@ -22,9 +22,9 @@ import { FontsDialog } from './fonts-dialog.js';
 import { PageSearch } from './page-search.js';
 import { listUserFonts, toLibraryFonts } from '../font-store.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
-import { storedTheme, nextTheme, setTheme } from '../theme.js';
 import { VERSION } from '../../version.js';
-import './language-menu.js';
+import './settings-menu.js';
+import './release-notes.js';
 import { icon, toolButton, logo } from '../icons.js';
 import { AboutDialog } from './about-dialog.js';
 
@@ -50,7 +50,7 @@ export class AppShell extends HTMLElement {
     this.jobs = new Map();
     this.jobId = null;
     this.#build();
-    await this.#fillLanguages();
+    await this.settings.attach(this);
     client.on('progress', (e) => this.#onProgress(e));
     client.on('page', (e) => this.#onPage(e));
     client.on('ready', (e) => this.#onReady(e));
@@ -72,7 +72,6 @@ export class AppShell extends HTMLElement {
       if (!this.log.element.hidden) this.log.toggle(true);
       this.#status(this.statusText.source);
       this.#updateStatus();
-      this.#updateThemeButton();
       this.pageOf.textContent = t('toolbar.pageOf', { count: this.#job()?.pages.length ?? 0 });
     });
     enableDrop(document.body, (files) => this.openFiles(files), () => el('div', { className: 'drop-overlay', i18n: 'drop.here' }));
@@ -138,12 +137,11 @@ export class AppShell extends HTMLElement {
       onHits: (hits, position, reveal) => this.#onSearchHits(hits, position, reveal),
     });
 
-    this.themeBtn = el('button', { className: 'btn icon', attrs: { type: 'button' }, on: { click: () => { setTheme(nextTheme()); this.#updateThemeButton(); } } });
-    this.languageMenu = el('language-menu');
-    this.languageMenu.addEventListener('change', (e) => setLanguage(e.detail.tag));
+    // language, theme, release notes and About neoPCL (as in neoAFP)
+    this.settings = el('settings-menu');
 
     const bar = el('header', { className: 'topbar', attrs: { role: 'toolbar' } },
-      brand, views, this.jobSelect, el('span', { className: 'spacer' }), openBtn, this.languageMenu, this.themeBtn);
+      brand, views, this.jobSelect, el('span', { className: 'spacer' }), openBtn, this.settings);
     // the page toolbar above the page view (neoAFP's viewer-toolbar)
     this.pageBar = el('div', { className: 'pagebar', attrs: { role: 'toolbar', 'aria-label': t('toolbar.pages'), 'data-i18n-attr': 'aria-label:toolbar.pages' } },
       this.navGroup, this.zoomGroup, switches, el('span', { className: 'group search-group' }, this.search.element, this.exportBtn));
@@ -197,19 +195,18 @@ export class AppShell extends HTMLElement {
     this.progress = el('div', { className: 'progress', attrs: { hidden: '' } }, this.progressBar);
     this.logBtn = el('button', { attrs: { type: 'button' }, on: { click: () => this.log.toggle() } });
     const version = el('span', { i18n: 'status.version', params: { version: VERSION } });
-    // info button at the right end: About neoPCL (author, AI development, license), as in neoAFP
+    // About neoPCL (author, AI development, license) and the release notes, opened from the
+    // settings menu as in neoAFP
     this.about = new AboutDialog();
-    const aboutBtn = toolButton('info', 'about.open', () => this.about.open());
-    aboutBtn.classList.add('about-button');
-    const status = el('footer', { className: 'statusbar' }, this.statusText, this.progress, this.logBtn, version, aboutBtn);
+    this.releaseNotes = el('release-notes');
+    const status = el('footer', { className: 'statusbar' }, this.statusText, this.progress, this.logBtn, version);
 
     // before a job is open the start page takes the place of the pages (as in neoAFP)
     this.pageView.element.hidden = true;
-    this.replaceChildren(bar, this.banner, this.main, this.log.element, status, this.exportDialog.element, this.fontsDialog.element, this.about.element);
+    this.replaceChildren(bar, this.banner, this.main, this.log.element, status, this.exportDialog.element, this.fontsDialog.element, this.about.element, this.releaseNotes);
     this.#updatePanels();
     this.#showZoom();
     this.#setJobControls(false);
-    this.#updateThemeButton();
     this.#status(() => t('status.ready'));
   }
 
@@ -238,16 +235,6 @@ export class AppShell extends HTMLElement {
   }
 
   /**
-   * Fills the language menu.
-   * @returns {Promise<void>} Done.
-   */
-  async #fillLanguages() {
-    const langs = await availableLanguages();
-    this.languageMenu.setLanguages(langs, currentLanguage());
-    this.languageMenu.hidden = langs.length < 2;
-  }
-
-  /**
    * Shows the zoom in effect (as neoAFP): the menu lists the percent steps and, when the zoom is
    * none of them (fit modes), the zoom itself in its place; the button of the mode is pressed.
    * @returns {void}
@@ -269,18 +256,6 @@ export class AppShell extends HTMLElement {
     this.fitPageBtn.setAttribute('aria-pressed', String(pv.zoomMode === 'fit-page'));
     this.fitWidthBtn.setAttribute('aria-pressed', String(pv.zoomMode === 'fit-width'));
     this.actualBtn.setAttribute('aria-pressed', String(pv.zoomMode === 'percent' && pv.percent === 100));
-  }
-
-  /**
-   * Shows the theme button's state.
-   * @returns {void}
-   */
-  #updateThemeButton() {
-    const th = storedTheme();
-    this.themeBtn.textContent = th === 'dark' ? '☾' : th === 'light' ? '☀' : '◐';
-    const key = th === 'dark' ? 'toolbar.themeDark' : th === 'light' ? 'toolbar.themeLight' : 'toolbar.themeSystem';
-    this.themeBtn.title = t(key);
-    this.themeBtn.setAttribute('aria-label', t(key));
   }
 
   /**

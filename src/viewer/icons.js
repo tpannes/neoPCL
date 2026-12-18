@@ -52,6 +52,13 @@ export const ICONS = {
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><circle cx="12" cy="7.6" r=".6"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   check: '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.6 2.6L16 9.5"/>',
+  // settings menu (as in neoAFP): the menu button (three lines), the themes system, light and
+  // dark, and the sparkle of the release notes
+  settings: '<path d="M4 6.5h16M4 12h16M4 17.5h16"/>',
+  themeSystem: '<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>',
+  moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
+  sparkle: '<path d="M10 3l1.6 4.9L16.5 9.5l-4.9 1.6L10 16l-1.6-4.9L3.5 9.5l4.9-1.6z"/><path d="M18 14l.8 2.2 2.2.8-2.2.8L18 20l-.8-2.2-2.2-.8 2.2-.8z"/>',
   // hide a side panel (to the left or right)
   collapseLeft: '<path d="M12 6l-6 6 6 6M18 6l-6 6 6 6"/>',
   collapseRight: '<path d="M12 6l6 6-6 6M6 6l6 6-6 6"/>',
@@ -60,13 +67,14 @@ export const ICONS = {
 /**
  * Creates a line icon drawn with the text color.
  * @param {keyof ICONS} name Icon name.
+ * @param {string} [className] More classes.
  * @returns {SVGSVGElement} Icon (decorative; the button's tooltip names it).
  */
-export function icon(name) {
+export function icon(name, className = '') {
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('aria-hidden', 'true');
-  svg.setAttribute('class', 'ico');
+  svg.setAttribute('class', `ico ${className}`.trim());
   svg.innerHTML = ICONS[name];
   return svg;
 }
@@ -81,6 +89,29 @@ export function icon(name) {
 export function toolButton(name, titleKey, onClick) {
   const b = el('button', { className: 'tool', title: titleKey, attrs: { type: 'button' }, on: { click: onClick } });
   b.append(icon(name));
+  return b;
+}
+
+/**
+ * Creates a button with an icon and a translated label; the label is shown as text unless
+ * `iconOnly` is set (then it is the tooltip and accessible name).
+ * @param {string} iconName Icon name.
+ * @param {string} labelKey Locale key of the label.
+ * @param {{iconOnly?: boolean, className?: string}} [options] Options.
+ * @returns {HTMLButtonElement} Button (labels are kept up to date by applyTranslations).
+ */
+export function iconButton(iconName, labelKey, { iconOnly = false, className = '' } = {}) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = `${iconOnly ? 'icon-only' : 'with-icon'} ${className}`.trim();
+  b.append(icon(iconName));
+  if (iconOnly) {
+    b.dataset.i18nAttr = `title:${labelKey},aria-label:${labelKey}`;
+  } else {
+    const span = document.createElement('span');
+    span.dataset.i18n = labelKey;
+    b.append(span);
+  }
   return b;
 }
 
