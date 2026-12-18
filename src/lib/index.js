@@ -14,6 +14,7 @@ import { PjlState } from './pjl/pjl.js';
 export { fromBytes, fromBlob, fromNodeFile } from './io/byte-source.js';
 export { VERSION } from '../version.js';
 export { setFontLoader } from './fonts/substitutes.js';
+export { comparePages, diffImages, COMPARE_DPI } from './compare/page-compare.js';
 
 /**
  * Opens a job: detects its language and builds its index.

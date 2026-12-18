@@ -16,6 +16,7 @@ import { ThumbnailStrip } from './thumbnail-strip.js';
 import { DetailsPanel } from './details-panel.js';
 import { LogViewer } from './log-viewer.js';
 import { CommandInspector } from '../views/command-inspector.js';
+import { CompareView } from '../views/compare-view.js';
 import { ExportDialog } from './export-dialog.js';
 import { FontsDialog } from './fonts-dialog.js';
 import { PageSearch } from './page-search.js';
@@ -60,12 +61,14 @@ export class AppShell extends HTMLElement {
         this.pageView.invalidate();
         this.thumbs.invalidate();
       }
+      if (!e.textOnly) this.compare.invalidate();
     });
     client.on('pagesChanged', (e) => this.#onPagesChanged(e));
     client.on('error', ({ message }) => this.#status(() => t('error.workerFailed', { message })));
     onLanguageChange(() => {
       this.details.refresh();
       this.pageView.relabel();
+      this.compare.relabel();
       if (!this.log.element.hidden) this.log.toggle(true);
       this.#status(this.statusText.source);
       this.#updateStatus();
@@ -94,9 +97,10 @@ export class AppShell extends HTMLElement {
     };
     this.pagesTab = viewButton('pages', 'toolbar.pages', 'toolbar.pagesTitle', () => this.toggleInspector(false));
     this.inspectorBtn = viewButton('table', 'toolbar.inspector', 'toolbar.inspectorTitle', () => this.toggleInspector(true));
+    this.compareBtn = viewButton('compare', 'toolbar.compare', 'toolbar.compareTitle', () => this.toggleCompare(true));
     this.fontsBtn = viewButton('font', 'toolbar.fonts', 'toolbar.fontsTitle', () => this.fontsDialog.open(this.jobId));
     this.fontsBtn.setAttribute('aria-haspopup', 'dialog');
-    const views = el('span', { className: 'segmented views', attrs: { role: 'group', 'aria-label': t('toolbar.views'), 'data-i18n-attr': 'aria-label:toolbar.views' } }, this.pagesTab, this.inspectorBtn, this.fontsBtn);
+    const views = el('span', { className: 'segmented views', attrs: { role: 'group', 'aria-label': t('toolbar.views'), 'data-i18n-attr': 'aria-label:toolbar.views' } }, this.pagesTab, this.inspectorBtn, this.compareBtn, this.fontsBtn);
     this.jobSelect = el('select', { className: 'select', title: 'toolbar.job', attrs: { hidden: '' }, on: { change: () => this.showJob(Number(this.jobSelect.value)) } });
 
     // page navigation and zoom, built like the view toolbar of neoAFP (page-nav.js there)
@@ -171,13 +175,14 @@ export class AppShell extends HTMLElement {
     this.inspector = new CommandInspector(this.client, {
       onShowOnPage: (row) => this.#showOnPage(row),
     });
+    this.compare = new CompareView(this.client, { jobs: () => [...this.jobs.values()] });
     this.rejectedText = el('p', {});
     this.rejected = el('div', { className: 'rejected', attrs: { hidden: '', role: 'alert' } },
       el('h2', { i18n: 'rejected.title' }), this.rejectedText, el('p', { className: 'muted', i18n: 'rejected.hint' }));
     const hideDetails = toolButton('collapseRight', 'panel.hideDetails', () => this.#showPanel('details', false));
     hideDetails.classList.add('panel-collapse');
     this.details.element.querySelector('.tabs').append(hideDetails);
-    this.main = el('main', { className: 'main' }, this.thumbs.element, this.thumbsRail, this.pageBar, this.pageView.element, this.welcome, this.rejected, this.details.element, this.detailsRail, this.inspector.element);
+    this.main = el('main', { className: 'main' }, this.thumbs.element, this.thumbsRail, this.pageBar, this.pageView.element, this.welcome, this.rejected, this.details.element, this.detailsRail, this.inspector.element, this.compare.element);
     this.log = new LogViewer((offset) => this.#openAtOffset(offset), (n) => this.goTo(n, true));
     this.exportDialog = new ExportDialog(this.client);
     this.fontsDialog = new FontsDialog(this.client, () => this.#applyUserFonts());
@@ -298,12 +303,15 @@ export class AppShell extends HTMLElement {
     const job = this.#job();
     const rejected = job?.summary?.state === 'rejected';
     const inspector = !this.inspector.element.hidden;
-    this.pageBar.hidden = !job || rejected || inspector;
+    const compare = !this.compare.element.hidden;
+    this.pageBar.hidden = !job || rejected || inspector || compare;
     this.inspectorBtn.disabled = !job || rejected;
+    this.compareBtn.disabled = !job;
     this.fontsBtn.disabled = !job;
-    this.pagesTab.disabled = !job || rejected;
-    this.pagesTab.setAttribute('aria-pressed', String(!inspector));
+    this.pagesTab.disabled = !job || (rejected && !compare);
+    this.pagesTab.setAttribute('aria-pressed', String(!inspector && !compare));
     this.inspectorBtn.setAttribute('aria-pressed', String(inspector));
+    this.compareBtn.setAttribute('aria-pressed', String(compare));
   }
 
   /**
@@ -351,12 +359,14 @@ export class AppShell extends HTMLElement {
    * @returns {void}
    */
   #updatePanels() {
-    const rejected = Boolean(this.rejectedShown);
-    const inspector = !this.inspector.element.hidden;
+    const compare = !this.compare.element.hidden;
+    const rejected = Boolean(this.rejectedShown) || compare;
+    const inspector = !this.inspector.element.hidden || compare;
     this.thumbs.element.hidden = rejected || !this.showThumbs;
     this.thumbsRail.hidden = rejected || this.showThumbs;
     this.details.element.hidden = inspector || !this.showDetails;
     this.detailsRail.hidden = inspector || this.showDetails;
+    if (compare) this.rejected.hidden = true;
   }
 
   // ---------------------------------------------------------------- jobs
@@ -380,7 +390,8 @@ export class AppShell extends HTMLElement {
         this.jobSelect.append(el('option', { attrs: { value: String(jobId) }, text: file.name }));
         if (firstId === null) {
           firstId = jobId;
-          this.showJob(jobId);
+          // the compare view stays open: the new job is offered there once it is indexed
+          if (this.compare.element.hidden) this.showJob(jobId);
         }
       } catch (error) {
         this.#status(() => t('error.open', { name: file.name, message: error.message }));
@@ -408,6 +419,7 @@ export class AppShell extends HTMLElement {
     this.jobId = jobId;
     this.jobSelect.value = String(jobId);
     this.welcome.hidden = true;
+    this.toggleCompare(false);
     this.toggleInspector(false);
     this.#setJobControls(true);
     this.thumbs.setJob(jobId, job.pages);
@@ -485,6 +497,7 @@ export class AppShell extends HTMLElement {
     job.pages = e.pages;
     job.sheets = null;
     if (e.summary) job.summary = e.summary;
+    this.compare.invalidate();
     if (e.jobId !== this.jobId) return;
     const keep = Math.min(this.pageView.current, job.pages.length);
     this.thumbs.setJob(e.jobId, job.pages);
@@ -512,6 +525,7 @@ export class AppShell extends HTMLElement {
     job.done = job.total;
     // the complete list (repeats collapsed; rejected jobs send no events while indexing)
     job.diagnostics = await this.client.call('job.diagnostics', e.jobId);
+    this.compare.jobsChanged();
     if (e.jobId !== this.jobId) return;
     this.log.set(job.diagnostics);
     this.details.setJob(e.jobId, e.summary);
@@ -531,8 +545,9 @@ export class AppShell extends HTMLElement {
    */
   #updateRejected(job) {
     const rejected = job.summary?.state === 'rejected';
-    this.rejected.hidden = !rejected;
-    this.pageView.element.hidden = rejected || !this.inspector.element.hidden;
+    const compare = !this.compare.element.hidden;
+    this.rejected.hidden = !rejected || compare;
+    this.pageView.element.hidden = rejected || compare || !this.inspector.element.hidden;
     this.rejectedShown = rejected;
     this.#updatePanels();
     if (rejected) {
@@ -754,6 +769,7 @@ export class AppShell extends HTMLElement {
     }
     this.pageView.invalidate();
     this.thumbs.invalidate();
+    this.compare.invalidate();
   }
 
   // ---------------------------------------------------------------- inspector
@@ -766,6 +782,7 @@ export class AppShell extends HTMLElement {
   async toggleInspector(show = this.inspector.element.hidden) {
     const job = this.#job();
     if (show && (!job || job.summary?.state === 'rejected')) return;
+    if (!this.compare.element.hidden) this.toggleCompare(false);
     this.inspector.element.hidden = !show;
     this.pageView.element.hidden = show || !job || job.summary?.state === 'rejected';
     this.#updatePanels();
@@ -775,6 +792,27 @@ export class AppShell extends HTMLElement {
       await this.inspector.setJob(this.jobId);
     }
     if (!show) this.pageView.goTo(this.pageView.current);
+  }
+
+  /**
+   * Shows or hides the compare view in place of the pages, thumbnails and Details panel.
+   * @param {boolean} show True to show it.
+   * @returns {void}
+   */
+  toggleCompare(show) {
+    if (show === !this.compare.element.hidden) return;
+    if (show && !this.#job()) return;
+    if (show && !this.inspector.element.hidden) {
+      this.inspector.element.hidden = true;
+    }
+    this.compare.show(show, this.jobId);
+    const job = this.#job();
+    const rejected = job?.summary?.state === 'rejected';
+    this.pageView.element.hidden = show || !job || rejected || !this.inspector.element.hidden;
+    if (!show && job) this.#updateRejected(job);
+    this.#updatePanels();
+    this.#updateBars();
+    if (!show && job && !rejected && this.inspector.element.hidden) this.pageView.goTo(this.pageView.current);
   }
 
   /**

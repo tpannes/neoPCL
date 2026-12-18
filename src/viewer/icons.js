@@ -36,6 +36,13 @@ export const ICONS = {
   // page layout: one page (simplex), two sides of a sheet (duplex)
   page: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>',
   sheetSides: '<rect x="2.5" y="5" width="8.5" height="14" rx="1"/><rect x="13" y="5" width="8.5" height="14" rx="1"/><path d="M5 9h4M5 12h4M15.5 9h4M15.5 12h4"/>',
+  // compare view: two pages with a line between them, swap the sides, pages laid over each
+  // other, previous and next difference (an arrow to a dot)
+  compare: '<rect x="3" y="4" width="7" height="16" rx="1"/><rect x="14" y="4" width="7" height="16" rx="1"/><path d="M12 2v20"/>',
+  swap: '<path d="M5 8h14M16 5l3 3-3 3M19 16H5M8 13l-3 3 3 3"/>',
+  overlay: '<rect x="3" y="3" width="12" height="15" rx="1"/><rect x="9" y="6" width="12" height="15" rx="1"/>',
+  diffUp: '<path d="M12 21V9M7 14l5-5 5 5"/><circle cx="12" cy="4" r="1.6"/>',
+  diffDown: '<path d="M12 3v12M7 10l5 5 5-5"/><circle cx="12" cy="20" r="1.6"/>',
   // millimetre grid (graph paper) over the pages
   testPrint: '<circle cx="12" cy="5.5" r="2.5"/><path d="M10.5 8v4M13.5 8v4"/><rect x="4" y="12" width="16" height="4.5" rx="1"/><path d="M5.5 20h13M3 3l18 18"/>',
   grid: '<rect x="3" y="3" width="18" height="18" rx="1"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/>',

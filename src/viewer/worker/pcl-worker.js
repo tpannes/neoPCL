@@ -9,7 +9,7 @@
 import { buildIndex } from '../../lib/pcl/index-builder.js';
 import { detectLanguage } from '../../lib/detect.js';
 import { Job, pageInfo, parseUserFonts } from '../../lib/job.js';
-import { openJob, fromBlob, jobLanguage, leadingNulls } from '../../lib/index.js';
+import { openJob, fromBlob, jobLanguage, leadingNulls, comparePages } from '../../lib/index.js';
 
 /**
  * Decodes a JPEG block of a PCL XL image with the browser's decoder (research X7).
@@ -67,6 +67,8 @@ function post(message) {
   const transfer = [];
   const r = message.result;
   if (r && r.pixels?.buffer) transfer.push(r.pixels.buffer);
+  // page comparisons: the two pages and the overlay
+  for (const img of [r?.left, r?.right, r?.overlay]) if (img?.pixels?.buffer && !transfer.includes(img.pixels.buffer)) transfer.push(img.pixels.buffer);
   if (r instanceof Uint8Array) transfer.push(r.buffer);
   self.postMessage(message, transfer);
 }
@@ -159,11 +161,27 @@ async function pump() {
 }
 
 /**
+ * Compares a page of one open job with a page of another (page-compare.js).
+ * @param {any[]} args [leftJobId, leftPage, rightJobId, rightPage, options]; a page number of 0
+ *   (or a page the job does not have) stands for a missing page.
+ * @returns {Promise<object>} The comparison.
+ */
+async function compare([leftId, leftPage, rightId, rightPage, options]) {
+  const side = (id, n) => {
+    const job = jobs.get(id);
+    if (!job) throw new RangeError(`job ${id} is not open`);
+    return n >= 1 && n <= job.ix.pages.length ? { job, page: n } : null;
+  };
+  return comparePages(side(leftId, leftPage), side(rightId, rightPage), options ?? {});
+}
+
+/**
  * Calls a job method.
  * @param {{method: string, args: any[]}} m Request: `job.<method>` with the job id first.
  * @returns {Promise<any>} Result.
  */
 async function handle(m) {
+  if (m.method === 'compare.pages') return compare(m.args);
   if (!m.method.startsWith('job.')) throw new TypeError(`unknown method ${m.method}`);
   const name = m.method.slice(4);
   const [jobId, ...args] = m.args;
