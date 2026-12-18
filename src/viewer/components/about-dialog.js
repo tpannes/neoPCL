@@ -1,7 +1,8 @@
 /**
- * About dialog ("About neoPCL"), opened from the info button at the right end of the status bar,
- * as in neoAFP: the logo and version, the author, the contact address, the source code, the note
- * that neoPCL was developed entirely by AI (Claude Opus by Anthropic, guided by the author), and
+ * About dialog ("About neoPCL"), opened from the settings menu in the top bar, as in neoAFP: the
+ * logo and version, the author, the contact address, the source code, the note that neoPCL was
+ * developed entirely by AI (Claude Opus by Anthropic, guided by the author; the code also reviewed
+ * by GPT-6.3 Astra by OpenAI and Gemini 4 Neon by Google), and
  * the license — GNU Affero General Public License v3.0 or later, in short what it allows and asks,
  * with a link to the full text in the LICENSE file shipped with the app (next to index.html).
  * The source link serves AGPL section 13: users of a version offered over a network can get its

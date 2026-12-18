@@ -115,7 +115,7 @@
     "about.showEmail": "Mostrar dirección de correo",
     "about.source": "Código fuente",
     "about.aiTitle": "Desarrollado al 100 % por IA",
-    "about.aiText": "neoPCL fue escrito íntegramente por una IA: todo el código, las pruebas y la documentación los creó Claude Opus (Anthropic), bajo la dirección del autor.",
+    "about.aiText": "neoPCL fue escrito íntegramente por una IA: todo el código, las pruebas y la documentación los creó Claude Opus (Anthropic), bajo la dirección del autor. Además, el código fue revisado por GPT-6.3 Astra (OpenAI) y Gemini 4 Neon (Google).",
     "about.licenseTitle": "Licencia",
     "about.licenseText": "Software libre bajo la GNU Affero General Public License v3.0 o posterior (AGPL-3.0-or-later): puede usar, estudiar, modificar y compartir neoPCL. Quien distribuya una versión modificada u ofrezca su uso a otros a través de una red debe poner su código fuente a disposición bajo la misma licencia.",
     "about.licenseLink": "Texto completo de la licencia",
