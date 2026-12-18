@@ -9,7 +9,7 @@
 
 /** Notes by major version, e.g. { 2: ['…', '…'] }. */
 export const RELEASE_NOTES = {
-  2: ['compare', 'compareOverlay', 'settingsMenu'],
+  2: ['compare', 'compareOverlay', 'compareText', 'settingsMenu'],
 };
 
 /** The main features of version 1. */

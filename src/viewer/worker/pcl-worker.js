@@ -9,7 +9,7 @@
 import { buildIndex } from '../../lib/pcl/index-builder.js';
 import { detectLanguage } from '../../lib/detect.js';
 import { Job, pageInfo, parseUserFonts } from '../../lib/job.js';
-import { openJob, fromBlob, jobLanguage, leadingNulls, comparePages } from '../../lib/index.js';
+import { openJob, fromBlob, jobLanguage, leadingNulls, comparePages, compareJobs } from '../../lib/index.js';
 
 /**
  * Decodes a JPEG block of a PCL XL image with the browser's decoder (research X7).
@@ -176,12 +176,27 @@ async function compare([leftId, leftPage, rightId, rightPage, options]) {
 }
 
 /**
+ * Compares the facts of two open jobs (text-compare.js compareJobs).
+ * @param {number[]} args [leftJobId, rightJobId].
+ * @returns {object[]} The facts side by side.
+ */
+function compareJobFacts([leftId, rightId]) {
+  const job = (id) => {
+    const j = jobs.get(id);
+    if (!j) throw new RangeError(`job ${id} is not open`);
+    return j;
+  };
+  return compareJobs(job(leftId), job(rightId));
+}
+
+/**
  * Calls a job method.
  * @param {{method: string, args: any[]}} m Request: `job.<method>` with the job id first.
  * @returns {Promise<any>} Result.
  */
 async function handle(m) {
   if (m.method === 'compare.pages') return compare(m.args);
+  if (m.method === 'compare.jobs') return compareJobFacts(m.args);
   if (!m.method.startsWith('job.')) throw new TypeError(`unknown method ${m.method}`);
   const name = m.method.slice(4);
   const [jobId, ...args] = m.args;

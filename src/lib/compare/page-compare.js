@@ -9,7 +9,14 @@
  * The result names the changed area as boxes (fractions of the frame, so they fit any zoom) and
  * can draw an overlay: both pages in light gray, what only the left one prints in red, what only
  * the right one prints in green, and what both print in other colors in orange.
+ *
+ * Areas can be left out (a print date, a page counter): what differs there is not counted. With
+ * `details`, the page texts are compared word by word as well (text-compare.js), and the page
+ * settings (paper, tray, duplex side, copies); with the text basis a page counts as changed only
+ * when its words or settings differ, so a line moved by some millimetres is no change.
  */
+
+import { compareTexts, comparePageFacts } from './text-compare.js';
 
 /** Resolution of the comparison when none is given: fine enough for a changed digit. */
 export const COMPARE_DPI = 100;
@@ -27,7 +34,8 @@ const CHANGED = [232, 140, 0];
  * @param {{width: number, height: number, pixels: Uint8ClampedArray}|null} a Left page (RGBA),
  *   or null when the left job has no such page (white).
  * @param {{width: number, height: number, pixels: Uint8ClampedArray}|null} b Right page, or null.
- * @param {{overlay?: boolean}} [o] overlay: also draw the overlay image.
+ * @param {{overlay?: boolean, ignore?: {x: number, y: number, w: number, h: number}[]}} [o]
+ *   overlay: also draw the overlay image; ignore: areas left out (fractions of the frame).
  * @returns {{width: number, height: number, changed: number, total: number,
  *   boxes: {x: number, y: number, w: number, h: number}[], overlay?: Uint8ClampedArray}} Frame
  *   size, changed pixels, all pixels, changed areas (fractions of the frame) and the overlay.
@@ -40,6 +48,7 @@ export function diffImages(a, b, o = {}) {
   const bh = Math.ceil(height / block);
   const blocks = new Uint8Array(bw * bh);
   const overlay = o.overlay ? new Uint8ClampedArray(width * height * 4) : null;
+  const skip = ignoreMask(o.ignore, width, height);
   let changed = 0;
   for (let y = 0; y < height; y++) {
     const ia = a && y < a.height ? y * a.width * 4 : -1;
@@ -53,7 +62,7 @@ export function diffImages(a, b, o = {}) {
       const rb = pb >= 0 ? b.pixels[pb] : 255;
       const gb = pb >= 0 ? b.pixels[pb + 1] : 255;
       const bb = pb >= 0 ? b.pixels[pb + 2] : 255;
-      const differs = Math.abs(ra - rb) > TOLERANCE || Math.abs(ga - gb) > TOLERANCE || Math.abs(ba - bb) > TOLERANCE;
+      const differs = !(skip && skip[y * width + x]) && (Math.abs(ra - rb) > TOLERANCE || Math.abs(ga - gb) > TOLERANCE || Math.abs(ba - bb) > TOLERANCE);
       if (differs) {
         changed++;
         blocks[Math.floor(y / block) * bw + Math.floor(x / block)] = 1;
@@ -86,6 +95,26 @@ export function diffImages(a, b, o = {}) {
   const out = { width, height, changed, total: width * height, boxes };
   if (overlay) out.overlay = overlay;
   return out;
+}
+
+/**
+ * The pixels of the areas left out.
+ * @param {{x: number, y: number, w: number, h: number}[]|undefined} areas Areas (fractions).
+ * @param {number} width Frame width in pixels.
+ * @param {number} height Frame height in pixels.
+ * @returns {Uint8Array|null} 1 for a pixel left out, or null if there are no areas.
+ */
+function ignoreMask(areas, width, height) {
+  if (!areas?.length) return null;
+  const mask = new Uint8Array(width * height);
+  for (const r of areas) {
+    const x0 = Math.max(0, Math.floor(r.x * width));
+    const y0 = Math.max(0, Math.floor(r.y * height));
+    const x1 = Math.min(width, Math.ceil((r.x + r.w) * width));
+    const y1 = Math.min(height, Math.ceil((r.y + r.h) * height));
+    for (let y = y0; y < y1; y++) mask.fill(1, y * width + x0, y * width + x1);
+  }
+  return mask;
 }
 
 /**
@@ -143,26 +172,53 @@ function changedBoxes(blocks, bw, bh) {
  * @param {{job: import('../job.js').Job, page: number}|null} left Left page, or null if the left
  *   job has no such page.
  * @param {{job: import('../job.js').Job, page: number}|null} right Right page, or null.
- * @param {{dpi?: number, scale?: number, images?: boolean}} [o] Resolution (dpi, or output pixels
- *   per device dot; default COMPARE_DPI) and whether to return the drawn pages and the overlay.
+ * @param {{dpi?: number, scale?: number, images?: boolean, details?: boolean,
+ *   basis?: 'pixels'|'text', ignore?: {x: number, y: number, w: number, h: number}[]}} [o]
+ *   Resolution (dpi, or output pixels per device dot; default COMPARE_DPI), whether to return the
+ *   drawn pages and the overlay, whether to compare texts and page settings too (always with the
+ *   text basis), what counts as a change (default the pixels), and the areas left out.
  * @returns {Promise<{width: number, height: number, changed: number, total: number,
- *   boxes: {x: number, y: number, w: number, h: number}[],
+ *   boxes: {x: number, y: number, w: number, h: number}[], text?: object[], facts?: object[],
  *   left?: {width: number, height: number, pixels: Uint8ClampedArray}|null,
  *   right?: {width: number, height: number, pixels: Uint8ClampedArray}|null,
  *   overlay?: {width: number, height: number, pixels: Uint8ClampedArray}}>} The comparison (see
- *   diffImages); with images, the two pages as drawn and the overlay.
+ *   diffImages); with details, the text changes (compareTexts) and the differing page settings
+ *   (comparePageFacts); with the text basis, `changed` counts those and `boxes` is empty; with
+ *   images, the two pages as drawn and the overlay.
  */
 export async function comparePages(left, right, o = {}) {
-  const opts = o.scale ? { scale: o.scale } : { dpi: o.dpi ?? COMPARE_DPI };
-  const a = left ? await left.job.renderPage(left.page, opts) : null;
-  const b = right ? await right.job.renderPage(right.page, opts) : null;
-  const d = diffImages(a, b, { overlay: o.images });
-  const out = { width: d.width, height: d.height, changed: d.changed, total: d.total, boxes: d.boxes };
+  const textBasis = o.basis === 'text';
+  // the text basis needs no drawing unless the pages are shown
+  const draw = !textBasis || o.images;
+  let res = { width: 0, height: 0, changed: 0, total: 0, boxes: [] };
+  let a = null;
+  let b = null;
+  let d = null;
+  if (draw) {
+    const opts = o.scale ? { scale: o.scale } : { dpi: o.dpi ?? COMPARE_DPI };
+    a = left ? await left.job.renderPage(left.page, opts) : null;
+    b = right ? await right.job.renderPage(right.page, opts) : null;
+    d = diffImages(a, b, { overlay: o.images, ignore: o.ignore });
+    res = { width: d.width, height: d.height, changed: d.changed, total: d.total, boxes: d.boxes };
+  }
+  if (o.details || textBasis) {
+    const info = (side) => side?.job.pages()[side.page - 1];
+    const ia = info(left);
+    const ib = info(right);
+    const frame = { w: Math.max(ia?.widthDots ?? 0, ib?.widthDots ?? 0, 1), h: Math.max(ia?.heightDots ?? 0, ib?.heightDots ?? 0, 1) };
+    const text = async (side) => (side ? side.job.pageText(side.page) : null);
+    res.text = compareTexts(await text(left), await text(right), { frame, ignore: o.ignore });
+    res.facts = comparePageFacts(left ? left.job.pageDetails(left.page) : null, right ? right.job.pageDetails(right.page) : null);
+    if (textBasis) {
+      res.changed = res.text.length + res.facts.length;
+      res.boxes = [];
+    }
+  }
   if (o.images) {
     const strip = (img) => (img ? { width: img.width, height: img.height, pixels: img.pixels } : null);
-    out.left = strip(a);
-    out.right = strip(b);
-    out.overlay = { width: d.width, height: d.height, pixels: d.overlay };
+    res.left = strip(a);
+    res.right = strip(b);
+    res.overlay = { width: d.width, height: d.height, pixels: d.overlay };
   }
-  return out;
+  return res;
 }

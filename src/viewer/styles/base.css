@@ -1937,8 +1937,136 @@ dialog .about-title {
 
 .compare-body {
   display: grid;
-  grid-template-columns: 180px minmax(0, 1fr);
+  grid-template-columns: 180px minmax(0, 1fr) 280px;
   min-height: 0;
+}
+
+/* Drawing an area to leave out */
+.compare-pages.picking .compare-canvas {
+  cursor: crosshair;
+  touch-action: none;
+}
+
+/* What differs on the page on screen, the areas left out and the facts of the jobs */
+.compare-changes {
+  overflow: auto;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+  padding: 4px 12px 12px;
+  font-size: 13px;
+}
+
+.compare-changes section + section {
+  border-top: 1px solid var(--border);
+}
+
+.compare-changes h3 {
+  margin: 12px 0 6px;
+  font-size: 13px;
+}
+
+.compare-changes p {
+  margin: 4px 0;
+}
+
+.compare-changes del {
+  color: #c42020;
+  background: rgba(218, 38, 38, 0.1);
+  text-decoration: line-through;
+}
+
+.compare-changes ins {
+  color: #138a3f;
+  background: rgba(22, 150, 70, 0.1);
+  text-decoration: none;
+}
+
+.compare-facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 8px;
+  margin: 4px 0;
+}
+
+.compare-facts dt {
+  color: var(--text-muted);
+}
+
+.compare-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.compare-text {
+  margin: 4px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.compare-change {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.compare-change:hover {
+  background: var(--surface-alt);
+}
+
+.compare-change[aria-current="true"] {
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.08);
+}
+
+.compare-areas {
+  margin: 4px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.compare-areas li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.compare-job-facts {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.compare-job-facts th,
+.compare-job-facts td {
+  padding: 3px 4px;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  font-weight: normal;
+}
+
+.compare-job-facts tr > th:first-child {
+  width: 34%;
+  color: var(--text-muted);
+}
+
+.compare-job-facts th.left { color: #c42020; font-weight: 600; }
+.compare-job-facts th.right { color: #138a3f; font-weight: 600; }
+
+.compare-job-facts tr.differs td {
+  background: rgba(232, 140, 0, 0.14);
+  font-weight: 600;
 }
 
 .compare-list {

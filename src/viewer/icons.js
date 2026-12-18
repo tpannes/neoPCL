@@ -41,6 +41,10 @@ export const ICONS = {
   compare: '<rect x="3" y="4" width="7" height="16" rx="1"/><rect x="14" y="4" width="7" height="16" rx="1"/><path d="M12 2v20"/>',
   swap: '<path d="M5 8h14M16 5l3 3-3 3M19 16H5M8 13l-3 3 3 3"/>',
   overlay: '<rect x="3" y="3" width="12" height="15" rx="1"/><rect x="9" y="6" width="12" height="15" rx="1"/>',
+  // compare by the words of the pages
+  textCompare: '<path d="M4 6h10M9 6v12M16 11h4M16 15h4M16 19h4"/>',
+  // an area left out of the comparison: a dashed frame, crossed out
+  ignoreArea: '<path d="M4 4h3M10 4h4M17 4h3v3M20 10v4M20 17v3h-3M14 20h-4M7 20H4v-3M4 14v-4M4 7V4M7 7l10 10"/>',
   diffUp: '<path d="M12 21V9M7 14l5-5 5 5"/><circle cx="12" cy="4" r="1.6"/>',
   diffDown: '<path d="M12 3v12M7 10l5 5 5-5"/><circle cx="12" cy="20" r="1.6"/>',
   // millimetre grid (graph paper) over the pages

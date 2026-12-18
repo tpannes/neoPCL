@@ -285,7 +285,7 @@ export class DetailsPanel {
  * @param {string} lang Language id from detection.
  * @returns {string} Name.
  */
-function languageName(lang) {
+export function languageName(lang) {
   return { pcl5: 'PCL 5', pclxl: 'PCL XL', mixed: t('details.mixedLanguage'), postscript: 'PostScript', pdf: 'PDF', unknown: t('details.unknownLanguage') }[lang] ?? lang;
 }
 
