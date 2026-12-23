@@ -220,6 +220,8 @@
     "compare.pagePair": "Pagina {left} ↔ {right}",
     "compare.matching": "Pagina’s worden gekoppeld … {done} van {count}",
     "compare.ignoreRemoveAll": "Alles verwijderen",
+    "compare.hideChanges": "Verschillen verbergen",
+    "compare.showChanges": "Verschillen tonen",
     "compare.jobTitle": "Job",
     "export.title": "Pagina’s exporteren",
     "export.current": "Huidige pagina",

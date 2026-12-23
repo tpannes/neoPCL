@@ -220,6 +220,8 @@
     "compare.pagePair": "Page {left} ↔ {right}",
     "compare.matching": "Association des pages … {done} sur {count}",
     "compare.ignoreRemoveAll": "Tout supprimer",
+    "compare.hideChanges": "Masquer les différences",
+    "compare.showChanges": "Afficher les différences",
     "compare.jobTitle": "Travail",
     "export.title": "Exporter des pages",
     "export.current": "Page actuelle",

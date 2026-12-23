@@ -19,6 +19,7 @@ export const DEFAULT_PREFS = Object.freeze({
   thumbWidth: 168, // width of the thumbnail panel in CSS pixels (dragged steplessly)
   compareBasis: 'pixels', // compare view: 'pixels' (every pixel) or 'text' (words and page settings)
   compareIgnore: [], // compare view: areas left out, {x, y, w, h} as fractions of the page
+  compareChanges: true, // compare view: show the list of differences on the right
   encodings: {}, // font name -> code page chosen by the user (FR-072)
   logSeverities: ['error', 'warning', 'info'],
 });
@@ -37,7 +38,7 @@ function validArea(a) {
  * @returns {{language: string|null, theme: 'light'|'dark'|null, pageView: 'auto'|'simplex',
  *   showThumbnails: boolean, showDetails: boolean, showGrid: boolean, hideTestPrint: boolean, thumbMode: 'pages'|'sheets', thumbWidth: number,
  *   compareBasis: 'pixels'|'text', compareIgnore: {x: number, y: number, w: number, h: number}[],
- *   encodings: Record<string,string>, logSeverities: ('error'|'warning'|'info')[],
+ *   compareChanges: boolean, encodings: Record<string,string>, logSeverities: ('error'|'warning'|'info')[],
  *   hexCodePage: string}} Preferences,
  *   with defaults for anything missing or invalid.
  */
@@ -60,6 +61,7 @@ export function loadPrefs() {
     thumbWidth: Number.isFinite(stored.thumbWidth) ? stored.thumbWidth : DEFAULT_PREFS.thumbWidth,
     compareBasis: stored.compareBasis === 'text' ? 'text' : 'pixels',
     compareIgnore: Array.isArray(stored.compareIgnore) ? stored.compareIgnore.filter(validArea).map(({ x, y, w, h }) => ({ x, y, w, h })) : [],
+    compareChanges: stored.compareChanges !== false,
     encodings: stored.encodings && typeof stored.encodings === 'object' ? { ...stored.encodings } : {},
     logSeverities: Array.isArray(stored.logSeverities)
       ? DEFAULT_PREFS.logSeverities.filter((s) => stored.logSeverities.includes(s))

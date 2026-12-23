@@ -97,6 +97,22 @@ export function toolButton(name, titleKey, onClick) {
 }
 
 /**
+ * Builds the rail left at an edge by a hidden side panel; the whole rail is the button.
+ * @param {'left'|'right'} side Edge.
+ * @param {string} key Locale key of the label.
+ * @param {() => void} onClick Action.
+ * @returns {HTMLButtonElement} Rail.
+ */
+export function panelRail(side, key, onClick) {
+  const b = toolButton(side === 'left' ? 'next' : 'previous', key, onClick);
+  b.className = `panel-rail ${side}`;
+  b.querySelector('.ico').classList.add('panel-grip');
+  // the grip pulses once after the panel was hidden, to show where it went
+  b.addEventListener('animationend', () => b.classList.remove('pulse'));
+  return b;
+}
+
+/**
  * Creates a button with an icon and a translated label; the label is shown as text unless
  * `iconOnly` is set (then it is the tooltip and accessible name).
  * @param {string} iconName Icon name.

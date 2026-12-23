@@ -220,6 +220,8 @@
     "compare.pagePair": "ページ {left} ↔ {right}",
     "compare.matching": "ページを対応付けています … {done} / {count}",
     "compare.ignoreRemoveAll": "すべて削除",
+    "compare.hideChanges": "相違点を隠す",
+    "compare.showChanges": "相違点を表示",
     "compare.jobTitle": "ジョブ",
     "export.title": "ページをエクスポート",
     "export.current": "現在のページ",

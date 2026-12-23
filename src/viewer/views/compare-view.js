@@ -14,12 +14,12 @@
  * a line moved by some millimetres is no change). Areas can be left out of the comparison on all
  * pages (a print date, a page counter): drawn with the mouse over a page. The panel on the right
  * lists what differs on the page on screen (settings, removed and added words) and the facts of
- * the two jobs side by side.
+ * the two jobs side by side; it can be folded away to a rail.
  */
 
 import { el } from '../dom.js';
 import { t } from '../i18n/i18n.js';
-import { toolButton } from '../icons.js';
+import { toolButton, panelRail } from '../icons.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
 import { languageName } from '../components/details-panel.js';
 
@@ -90,11 +90,18 @@ export class CompareView {
   #build() {
     const sideSelect = (key) => el('select', { className: 'select compare-job', attrs: { 'aria-label': t(key), 'data-i18n-attr': `aria-label:${key}` }, on: { change: () => this.#pickJobs() } });
     this.leftSelect = sideSelect('compare.left');
+    this.leftSelect.classList.add('left');
     this.rightSelect = sideSelect('compare.right');
+    this.rightSelect.classList.add('right');
     const swap = toolButton('swap', 'compare.swap', () => this.setJobs(this.rightId, this.leftId));
     const jobs = el('span', { className: 'group compare-jobs' },
       el('span', { className: 'compare-side left', i18n: 'compare.left' }), this.leftSelect, swap,
       el('span', { className: 'compare-side right', i18n: 'compare.right' }), this.rightSelect);
+    // left out when the toolbar is narrow (base.css): the page list and the zoom list do the same
+    const optional = (b) => {
+      b.classList.add('optional');
+      return b;
+    };
     this.sideBtn = toolButton('sheetSides', 'compare.sideBySide', () => this.setMode('side'));
     this.overlayBtn = toolButton('overlay', 'compare.overlay', () => this.setMode('overlay'));
     const modes = el('span', { className: 'segmented', attrs: { role: 'group' } }, this.sideBtn, this.overlayBtn);
@@ -103,8 +110,8 @@ export class CompareView {
     const bases = el('span', { className: 'segmented', attrs: { role: 'group' } }, this.pixelsBtn, this.textBtn);
     this.pickBtn = toolButton('ignoreArea', 'compare.ignoreAdd', () => this.#setPicking(!this.picking));
 
-    this.prevBtn = toolButton('previous', 'toolbar.prev', () => this.goTo(this.current - 1));
-    this.nextBtn = toolButton('next', 'toolbar.next', () => this.goTo(this.current + 1));
+    this.prevBtn = optional(toolButton('previous', 'toolbar.prev', () => this.goTo(this.current - 1)));
+    this.nextBtn = optional(toolButton('next', 'toolbar.next', () => this.goTo(this.current + 1)));
     this.pageInput = el('input', { className: 'input page-input', attrs: { type: 'text', inputmode: 'numeric', 'aria-label': t('toolbar.pageNumber'), 'data-i18n-attr': 'aria-label:toolbar.pageNumber' },
       on: { change: () => this.#goToPage(Number(this.pageInput.value)) } });
     this.pageOf = el('span', { className: 'muted' });
@@ -114,22 +121,26 @@ export class CompareView {
 
     this.zoomSelect = el('select', { className: 'select zoom-select', attrs: { 'aria-label': t('toolbar.zoom'), 'data-i18n-attr': 'aria-label:toolbar.zoom' },
       on: { change: () => this.setZoom(this.zoomSelect.value === 'fit' ? null : Number(this.zoomSelect.value)) } });
-    const zoomOut = toolButton('zoomOut', 'toolbar.zoomOut', () => this.#stepZoom(-1));
-    const zoomIn = toolButton('zoomIn', 'toolbar.zoomIn', () => this.#stepZoom(1));
+    const zoomOut = optional(toolButton('zoomOut', 'toolbar.zoomOut', () => this.#stepZoom(-1)));
+    const zoomIn = optional(toolButton('zoomIn', 'toolbar.zoomIn', () => this.#stepZoom(1)));
     const zoom = el('span', { className: 'group' }, zoomOut, this.zoomSelect, zoomIn);
 
     const swatch = (cls, key) => el('span', { className: 'compare-key' }, el('span', { className: `swatch ${cls}`, attrs: { 'aria-hidden': 'true' } }), el('span', { i18n: key }));
     this.legend = el('span', { className: 'compare-legend' }, swatch('only-left', 'compare.onlyLeft'), swatch('only-right', 'compare.onlyRight'), swatch('changed', 'compare.changedInk'));
     this.summary = el('span', { className: 'compare-summary muted', attrs: { role: 'status' } });
     this.bar = el('div', { className: 'pagebar compare-bar', attrs: { role: 'toolbar', 'aria-label': t('compare.title'), 'data-i18n-attr': 'aria-label:compare.title' } },
-      jobs, modes, bases, this.pickBtn, nav, zoom, this.legend, this.summary);
+      jobs, modes, bases, this.pickBtn, nav, zoom);
 
     this.list = el('div', { className: 'compare-list', attrs: { role: 'listbox', 'aria-label': t('compare.pages'), 'data-i18n-attr': 'aria-label:compare.pages' } });
     this.pages = el('div', { className: 'compare-pages' });
-    this.pane = el('div', { className: 'compare-pane' }, this.pages);
+    this.pane = el('div', { className: 'compare-pane' }, this.legend, this.pages);
     this.empty = el('div', { className: 'compare-empty', attrs: { hidden: '' } }, el('h2', { i18n: 'compare.title' }), el('p', { className: 'muted', i18n: 'compare.needTwo' }));
-    this.changes = el('aside', { className: 'compare-changes', attrs: { 'aria-label': t('compare.changesTitle'), 'data-i18n-attr': 'aria-label:compare.changesTitle' } });
-    this.body = el('div', { className: 'compare-body' }, this.list, this.pane, this.changes);
+    this.hideBtn = toolButton('collapseRight', 'compare.hideChanges', () => this.showChanges(false));
+    this.changes = el('div', { className: 'compare-changes' });
+    this.changesPanel = el('aside', { className: 'compare-changes-panel', attrs: { 'aria-label': t('compare.changesTitle'), 'data-i18n-attr': 'aria-label:compare.changesTitle' } },
+      el('div', { className: 'panel-header' }, el('h2', { i18n: 'compare.changesTitle' }), el('span', { className: 'spacer' }), this.hideBtn), this.changes);
+    this.changesRail = panelRail('right', 'compare.showChanges', () => this.showChanges(true));
+    this.body = el('div', { className: 'compare-body' }, el('div', { className: 'compare-side-list' }, this.summary, this.list), this.pane, this.changesPanel, this.changesRail);
     this.element = el('section', { className: 'compare', attrs: { hidden: '' } }, this.bar, this.body, this.empty);
     new ResizeObserver(() => {
       if (!this.element.hidden && this.zoom === null) this.#draw();
@@ -140,6 +151,29 @@ export class CompareView {
     });
     this.#showMode();
     this.#fillZoom();
+    this.#updateChangesPanel(loadPrefs().compareChanges);
+  }
+
+  /**
+   * Shows the panel with the differences or the rail in its place.
+   * @param {boolean} show True to show the panel.
+   * @returns {void}
+   */
+  #updateChangesPanel(show) {
+    this.changesPanel.hidden = !show;
+    this.changesRail.hidden = show;
+  }
+
+  /**
+   * Shows or hides the panel with the differences and remembers the choice.
+   * @param {boolean} show True to show it.
+   * @returns {void}
+   */
+  showChanges(show) {
+    savePrefs({ compareChanges: show });
+    this.#updateChangesPanel(show);
+    if (!show) this.changesRail.classList.add('pulse');
+    (show ? this.hideBtn : this.changesRail).focus();
   }
 
   /**
@@ -221,6 +255,8 @@ export class CompareView {
     for (const [select, id] of [[this.leftSelect, this.leftId], [this.rightSelect, this.rightId]]) {
       select.replaceChildren(...jobs.map((j) => el('option', { attrs: { value: String(j.jobId) }, text: j.name })));
       if (id !== null) select.value = String(id);
+      // the whole name when the list is too narrow for it
+      select.title = jobs.find((j) => j.jobId === id)?.name ?? '';
     }
     const ready = this.leftId !== null && this.rightId !== null;
     this.empty.hidden = ready;

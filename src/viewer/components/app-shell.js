@@ -25,7 +25,7 @@ import { loadPrefs, savePrefs } from '../prefs.js';
 import { VERSION } from '../../version.js';
 import './settings-menu.js';
 import './release-notes.js';
-import { icon, toolButton, logo } from '../icons.js';
+import { icon, toolButton, panelRail, logo } from '../icons.js';
 import { AboutDialog } from './about-dialog.js';
 
 /**
@@ -155,8 +155,8 @@ export class AppShell extends HTMLElement {
     const hideThumbs = toolButton('collapseLeft', 'panel.hideThumbnails', () => this.#showPanel('thumbs', false));
     hideThumbs.classList.add('panel-collapse');
     this.thumbs = new ThumbnailStrip(this.client, (n) => this.#onThumb(n), hideThumbs);
-    this.thumbsRail = this.#rail('left', 'panel.showThumbnails', () => this.#showPanel('thumbs', true));
-    this.detailsRail = this.#rail('right', 'panel.showDetails', () => this.#showPanel('details', true));
+    this.thumbsRail = panelRail('left', 'panel.showThumbnails', () => this.#showPanel('thumbs', true));
+    this.detailsRail = panelRail('right', 'panel.showDetails', () => this.#showPanel('details', true));
     this.pageView = new PageView(this.client, {
       onPageChange: (n) => this.#onPageChange(n),
       onPick: (n, hit) => this.#onPick(n, hit),
@@ -287,22 +287,6 @@ export class AppShell extends HTMLElement {
     this.pagesTab.setAttribute('aria-pressed', String(!inspector && !compare));
     this.inspectorBtn.setAttribute('aria-pressed', String(inspector));
     this.compareBtn.setAttribute('aria-pressed', String(compare));
-  }
-
-  /**
-   * Builds the rail left at a screen edge by a hidden panel; the whole rail is the button.
-   * @param {'left'|'right'} side Screen edge.
-   * @param {string} key Locale key of the label.
-   * @param {() => void} onClick Action.
-   * @returns {HTMLButtonElement} Rail.
-   */
-  #rail(side, key, onClick) {
-    const b = toolButton(side === 'left' ? 'next' : 'previous', key, onClick);
-    b.className = `panel-rail ${side}`;
-    b.querySelector('.ico').classList.add('panel-grip');
-    // the grip pulses once after the panel was hidden, to show where it went
-    b.addEventListener('animationend', () => b.classList.remove('pulse'));
-    return b;
   }
 
   /**

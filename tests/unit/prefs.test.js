@@ -15,7 +15,9 @@ test('the compare basis and the areas left out are remembered', () => {
     assert.deepEqual(loadPrefs().compareIgnore, []);
     const area = { x: 0.1, y: 0, w: 0.4, h: 0.05 };
     savePrefs({ compareBasis: 'text', compareIgnore: [area] });
-    savePrefs({ showGrid: true });
+    assert.equal(loadPrefs().compareChanges, true);
+    savePrefs({ showGrid: true, compareChanges: false });
+    assert.equal(loadPrefs().compareChanges, false);
     assert.equal(loadPrefs().compareBasis, 'text');
     assert.deepEqual(loadPrefs().compareIgnore, [area]);
     savePrefs({ compareIgnore: [area, null, { x: 0.1 }, { x: 2, y: 0, w: 1, h: 1 }, { x: 0, y: 0, w: 0, h: 1 }] });

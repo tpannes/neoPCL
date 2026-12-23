@@ -220,6 +220,8 @@
     "compare.pagePair": "第 {left} 页 ↔ 第 {right} 页",
     "compare.matching": "正在匹配页面 … {done} / {count}",
     "compare.ignoreRemoveAll": "全部移除",
+    "compare.hideChanges": "隐藏差异",
+    "compare.showChanges": "显示差异",
     "compare.jobTitle": "作业",
     "export.title": "导出页面",
     "export.current": "当前页",
