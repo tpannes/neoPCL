@@ -9,7 +9,7 @@
 import { buildIndex } from '../../lib/pcl/index-builder.js';
 import { detectLanguage } from '../../lib/detect.js';
 import { Job, pageInfo, parseUserFonts } from '../../lib/job.js';
-import { openJob, fromBlob, jobLanguage, leadingNulls, comparePages, compareJobs } from '../../lib/index.js';
+import { openJob, fromBlob, jobLanguage, leadingNulls, comparePages, compareJobs, matchPages, pageSignature } from '../../lib/index.js';
 
 /**
  * Decodes a JPEG block of a PCL XL image with the browser's decoder (research X7).
@@ -190,6 +190,35 @@ function compareJobFacts([leftId, rightId]) {
 }
 
 /**
+ * Reads what matching needs of a page (page-match.js keeps it), so that a long job is read page
+ * by page and drawing requests come in between.
+ * @param {number[]} args [jobId, page].
+ * @returns {Promise<void>} Resolves when the page is read.
+ */
+async function readPage([jobId, n]) {
+  const job = jobs.get(jobId);
+  if (!job) throw new RangeError(`job ${jobId} is not open`);
+  await pageSignature(job, n);
+}
+
+/**
+ * Matches the pages of two open jobs by their content.
+ * @param {number[]} args [leftJobId, rightJobId].
+ * @returns {Promise<{left: number, right: number}[]>} Page pairs (page-match.js matchPages).
+ */
+async function match([leftId, rightId]) {
+  const sides = [];
+  for (const id of [leftId, rightId]) {
+    const job = jobs.get(id);
+    if (!job) throw new RangeError(`job ${id} is not open`);
+    const signatures = [];
+    for (let n = 1; n <= job.ix.pages.length; n++) signatures.push(await pageSignature(job, n));
+    sides.push(signatures);
+  }
+  return matchPages(sides[0], sides[1]);
+}
+
+/**
  * Calls a job method.
  * @param {{method: string, args: any[]}} m Request: `job.<method>` with the job id first.
  * @returns {Promise<any>} Result.
@@ -197,6 +226,8 @@ function compareJobFacts([leftId, rightId]) {
 async function handle(m) {
   if (m.method === 'compare.pages') return compare(m.args);
   if (m.method === 'compare.jobs') return compareJobFacts(m.args);
+  if (m.method === 'compare.readPage') return readPage(m.args);
+  if (m.method === 'compare.match') return match(m.args);
   if (!m.method.startsWith('job.')) throw new TypeError(`unknown method ${m.method}`);
   const name = m.method.slice(4);
   const [jobId, ...args] = m.args;

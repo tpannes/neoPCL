@@ -17,14 +17,26 @@ export const DEFAULT_PREFS = Object.freeze({
   hideTestPrint: false, // leave out the word "TEST" drawn as a test print
   thumbMode: 'pages', // thumbnails: 'pages' (one per page) or 'sheets' (front and back side by side)
   thumbWidth: 168, // width of the thumbnail panel in CSS pixels (dragged steplessly)
+  compareBasis: 'pixels', // compare view: 'pixels' (every pixel) or 'text' (words and page settings)
+  compareIgnore: [], // compare view: areas left out, {x, y, w, h} as fractions of the page
   encodings: {}, // font name -> code page chosen by the user (FR-072)
   logSeverities: ['error', 'warning', 'info'],
 });
 
 /**
+ * True for an area on a page.
+ * @param {any} a Stored value.
+ * @returns {boolean} Whether it is {x, y, w, h} in fractions of the page.
+ */
+function validArea(a) {
+  return [a?.x, a?.y, a?.w, a?.h].every((v) => Number.isFinite(v) && v >= 0 && v <= 1) && a.w > 0 && a.h > 0;
+}
+
+/**
  * Reads the stored preferences.
  * @returns {{language: string|null, theme: 'light'|'dark'|null, pageView: 'auto'|'simplex',
  *   showThumbnails: boolean, showDetails: boolean, showGrid: boolean, hideTestPrint: boolean, thumbMode: 'pages'|'sheets', thumbWidth: number,
+ *   compareBasis: 'pixels'|'text', compareIgnore: {x: number, y: number, w: number, h: number}[],
  *   encodings: Record<string,string>, logSeverities: ('error'|'warning'|'info')[],
  *   hexCodePage: string}} Preferences,
  *   with defaults for anything missing or invalid.
@@ -46,6 +58,8 @@ export function loadPrefs() {
     hideTestPrint: stored.hideTestPrint === true,
     thumbMode: stored.thumbMode === 'sheets' ? 'sheets' : 'pages',
     thumbWidth: Number.isFinite(stored.thumbWidth) ? stored.thumbWidth : DEFAULT_PREFS.thumbWidth,
+    compareBasis: stored.compareBasis === 'text' ? 'text' : 'pixels',
+    compareIgnore: Array.isArray(stored.compareIgnore) ? stored.compareIgnore.filter(validArea).map(({ x, y, w, h }) => ({ x, y, w, h })) : [],
     encodings: stored.encodings && typeof stored.encodings === 'object' ? { ...stored.encodings } : {},
     logSeverities: Array.isArray(stored.logSeverities)
       ? DEFAULT_PREFS.logSeverities.filter((s) => stored.logSeverities.includes(s))

@@ -15,6 +15,7 @@ export { fromBytes, fromBlob, fromNodeFile } from './io/byte-source.js';
 export { VERSION } from '../version.js';
 export { setFontLoader } from './fonts/substitutes.js';
 export { comparePages, diffImages, COMPARE_DPI } from './compare/page-compare.js';
+export { matchPages, pageSignature } from './compare/page-match.js';
 export { compareTexts, compareJobs, comparePageFacts, pageWords, diffWords } from './compare/text-compare.js';
 
 /**

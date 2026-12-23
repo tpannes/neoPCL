@@ -2143,6 +2143,35 @@ dialog .about-title {
   white-space: nowrap;
 }
 
+/* The page with the buttons that remove an area left out */
+.compare-sheet {
+  position: relative;
+  width: max-content;
+}
+
+.compare-area-remove {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  padding: 2px;
+  transform: translate(-50%, -50%);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  box-shadow: var(--page-shadow);
+}
+
+.compare-area-remove .ico {
+  width: 14px;
+  height: 14px;
+}
+
+/* a new area can begin under a button */
+.compare-pages.picking .compare-area-remove {
+  pointer-events: none;
+  opacity: 0.4;
+}
+
 .compare-canvas {
   display: block;
   background: #fff;
