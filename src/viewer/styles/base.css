@@ -1879,6 +1879,128 @@ dialog .about-title {
   white-space: nowrap;
 }
 
+/* A tool that has nothing to do yet but keeps its place in the toolbar */
+.tool.unused {
+  visibility: hidden;
+}
+
+/* Measurements over the pages: the frame lies outside of the measured area, so that the edge of
+   the object stays visible. The page is white in both themes, so the colors are fixed. */
+.page {
+  isolation: isolate;
+}
+
+.pages.measuring .page {
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.measure {
+  position: absolute;
+  background: rgba(125, 20, 173, 0.08);
+  box-shadow: 0 0 0 1px #7d14ad, 0 0 0 2px rgba(255, 255, 255, 0.75);
+  cursor: move;
+  touch-action: none;
+}
+
+.measure:focus {
+  outline: none;
+  background: rgba(125, 20, 173, 0.13);
+}
+
+/* While drawing or tracing, the page under a measurement is meant */
+.pages.measuring .measure,
+.pages.pick .measure {
+  pointer-events: none;
+}
+
+.measure-handle {
+  position: absolute;
+  width: 17px;
+  height: 17px;
+  transform: translate(-50%, -50%);
+  touch-action: none;
+}
+
+.measure-handle::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  background: #fff;
+  border: 1.5px solid #7d14ad;
+  border-radius: 2px;
+  opacity: 0;
+}
+
+.measure:hover .measure-handle::after,
+.measure:focus .measure-handle::after,
+.measure:focus-within .measure-handle::after {
+  opacity: 1;
+}
+
+.measure-handle.n, .measure-handle.s { left: 50%; cursor: ns-resize; }
+.measure-handle.e, .measure-handle.w { top: 50%; cursor: ew-resize; }
+.measure-handle.n, .measure-handle.nw, .measure-handle.ne { top: 0; }
+.measure-handle.s, .measure-handle.sw, .measure-handle.se { top: 100%; }
+.measure-handle.w, .measure-handle.nw, .measure-handle.sw { left: 0; }
+.measure-handle.e, .measure-handle.ne, .measure-handle.se { left: 100%; }
+.measure-handle.nw, .measure-handle.se { cursor: nwse-resize; }
+.measure-handle.ne, .measure-handle.sw { cursor: nesw-resize; }
+
+.measure.narrow .measure-handle.n,
+.measure.narrow .measure-handle.s,
+.measure.flat .measure-handle.e,
+.measure.flat .measure-handle.w {
+  display: none;
+}
+
+/* The size, with the button that removes the measurement; small ones are moved by it */
+.measure-label {
+  position: absolute;
+  top: calc(100% + 9px);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 2px 0 7px;
+  border-radius: 5px;
+  background: #7d14ad;
+  color: #fff;
+  font: 600 12px/1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+
+.measure-label.above {
+  top: auto;
+  bottom: calc(100% + 9px);
+}
+
+.measure-label.inside {
+  top: auto;
+  bottom: 9px;
+}
+
+.measure-remove.tool {
+  width: 18px;
+  height: 18px;
+  padding: 2px;
+  color: inherit;
+  border-radius: 4px;
+}
+
+.measure-remove.tool:hover {
+  background: rgba(255, 255, 255, 0.22);
+  color: inherit;
+}
+
+.measure-remove .ico {
+  width: 14px;
+  height: 14px;
+}
+
 /* ---------------------------------------------------------------- compare view */
 
 /* Two jobs page by page; takes the place of thumbnails, pages and Details like the inspector. */

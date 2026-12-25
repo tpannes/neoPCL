@@ -4,11 +4,14 @@
  *
  * Zoom is kept as CSS pixels per device dot. The worker draws at most one output pixel per
  * device dot; larger views are enlarged by the browser with sharp device dots (FR-020).
+ *
+ * Over the pages lie the search hits, the millimetre grid and the measurements (measure.js).
  */
 
 import { el } from '../dom.js';
 import { t } from '../i18n/i18n.js';
 import { mmGrid } from './mm-grid.js';
+import { MeasureLayer } from './measure.js';
 
 /** CSS pixels per inch at 100 %. */
 const CSS_DPI = 96;
@@ -22,7 +25,7 @@ export class PageView {
   /**
    * @param {import('../worker-client.js').WorkerClient} client Worker client.
    * @param {{onPageChange?: (n: number) => void, onPick?: (n: number, hit: object|null) => void,
-   *   onZoomChange?: () => void}} [o]
+   *   onZoomChange?: () => void, onMeasureChange?: () => void}} [o]
    *   Callbacks.
    */
   constructor(client, o = {}) {
@@ -44,6 +47,17 @@ export class PageView {
     /** @type {Map<number, {box: HTMLElement, canvas: HTMLCanvasElement|null, scale: number, pending: any, visible: boolean}>} */
     this.boxes = new Map();
     this.current = 1;
+    this.measure = new MeasureLayer({
+      element: this.element,
+      pageOf: (n) => {
+        const p = this.#page(n);
+        const box = this.boxes.get(n)?.box;
+        return p && box ? { box, w: p.widthDots, h: p.heightDots } : null;
+      },
+      scale: () => this.z,
+      dpi: () => this.deviceDpi,
+      onChange: () => this.o.onMeasureChange?.(),
+    });
     this.observer = new IntersectionObserver((entries) => this.#onIntersect(entries), {
       root: this.element, rootMargin: '60% 0px',
     });
@@ -73,6 +87,7 @@ export class PageView {
     this.current = 1;
     this.hl = null;
     this.search = null;
+    this.measure.setJob(jobId);
     this.#layout();
   }
 
@@ -393,6 +408,8 @@ export class PageView {
       this.#drawSearch(n);
     }
     this.element.append(sheet);
+    // on the page, so that the labels can be measured
+    for (const n of row) this.measure.draw(n);
   }
 
   /**
@@ -404,6 +421,7 @@ export class PageView {
       const label = b.box.querySelector('.label');
       if (label) label.textContent = this.#label(n, b.sheet);
     }
+    this.measure.relabel();
   }
 
   /**

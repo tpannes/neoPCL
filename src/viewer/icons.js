@@ -50,6 +50,9 @@ export const ICONS = {
   // millimetre grid (graph paper) over the pages
   testPrint: '<circle cx="12" cy="5.5" r="2.5"/><path d="M10.5 8v4M13.5 8v4"/><rect x="4" y="12" width="16" height="4.5" rx="1"/><path d="M5.5 20h13M3 3l18 18"/>',
   grid: '<rect x="3" y="3" width="18" height="18" rx="1"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/>',
+  // measuring: a ruler; remove all measurements: a bin
+  measure: '<path d="M3 15.5L15.5 3 21 8.5 8.5 21z"/><path d="M6.5 12l2 2M9.5 9l3 3M12.5 6l2 2"/>',
+  measureClear: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5.5M14 11v5.5"/>',
   // a tick in a circle: a feature on the start page
   lock: '<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><path d="M12 14.5v2.5"/>',
   details: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',

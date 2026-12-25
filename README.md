@@ -34,9 +34,10 @@ from the published HP PCL and PJL references, not from what the code happens to 
   language.
 - **Missing fonts are named**: when a job selects a font it does not download, neoPCL tells you
   which font was requested and which substitute it uses; you can add your own font files.
-- **Measure on the page**: a millimetre grid (graph paper with 1, 5 and 10 mm lines and
-  centimetre numbers) can be laid over the pages, and the pointer position is shown in
-  millimetres from the corner of the sheet.
+- **Measure on the page**: drag a rectangle around an object and read its width and height in
+  millimetres; the rectangle stays on the page and can be moved, resized and removed. A millimetre
+  grid (graph paper with 1, 5 and 10 mm lines and centimetre numbers) can be laid over the pages,
+  and the pointer position is shown in millimetres from the corner of the sheet.
 - **Inspect the commands**: every PJL command, PCL escape sequence and PCL XL operator with its
   byte offset, decoded values and the hex of its data, previews of glyphs, images and patterns,
   and the way from a mark on the page to its command and back.

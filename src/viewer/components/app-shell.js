@@ -128,10 +128,16 @@ export class AppShell extends HTMLElement {
     this.pickBtn.setAttribute('aria-pressed', 'false');
     this.gridBtn = toolButton('grid', 'toolbar.gridTitle', () => this.#toggleGrid());
     this.gridBtn.setAttribute('aria-pressed', 'false');
+    this.measureBtn = toolButton('measure', 'toolbar.measureTitle', () => this.pageView.measure.setDrawing(!this.pageView.measure.drawing));
+    this.measureBtn.setAttribute('aria-pressed', 'false');
+    // shown while the job has measurements; its place stays free, so that the toolbar never wraps
+    // (and the page never jumps) because of it
+    this.measureClearBtn = toolButton('measureClear', 'measure.removeAll', () => this.#clearMeasures());
+    this.measureClearBtn.classList.add('unused');
     this.testPrintBtn = toolButton('testPrint', 'toolbar.hideTestPrintTitle', () => this.#toggleTestPrint());
     this.testPrintBtn.setAttribute('aria-pressed', String(this.prefs.hideTestPrint));
     this.exportBtn = toolButton('download', 'toolbar.export', () => this.exportDialog.open(this.jobId, this.#job(), this.pageView.current));
-    const switches = el('span', { className: 'group' }, this.layoutGroup, this.testPrintBtn, this.pickBtn, this.gridBtn);
+    const switches = el('span', { className: 'group' }, this.layoutGroup, this.testPrintBtn, this.pickBtn, this.gridBtn, this.measureBtn, this.measureClearBtn);
     this.search = new PageSearch(this.client, {
       currentPage: () => this.pageView.current,
       onHits: (hits, position, reveal) => this.#onSearchHits(hits, position, reveal),
@@ -161,6 +167,7 @@ export class AppShell extends HTMLElement {
       onPageChange: (n) => this.#onPageChange(n),
       onPick: (n, hit) => this.#onPick(n, hit),
       onZoomChange: () => this.#showZoom(),
+      onMeasureChange: () => this.#showMeasuring(),
     });
     this.pageView.sheetMode = this.prefs.pageView !== 'simplex';
     this.pageView.setGrid(this.prefs.showGrid);
@@ -696,10 +703,42 @@ export class AppShell extends HTMLElement {
    * @returns {void}
    */
   #togglePick() {
-    const on = this.pickBtn.getAttribute('aria-pressed') !== 'true';
+    this.#setPick(this.pickBtn.getAttribute('aria-pressed') !== 'true');
+    // a drag on the page can only do one of both
+    if (this.pageView.pick) this.pageView.measure.setDrawing(false);
+  }
+
+  /**
+   * Sets trace mode.
+   * @param {boolean} on True to trace the marks clicked.
+   * @returns {void}
+   */
+  #setPick(on) {
     this.pickBtn.setAttribute('aria-pressed', String(on));
     this.pageView.setPick(on);
     if (!on) this.pageView.highlight(0, null);
+  }
+
+  /**
+   * Shows the state of the measuring tool, which ends trace mode, and the button that removes all
+   * measurements while there are some.
+   * @returns {void}
+   */
+  #showMeasuring() {
+    const { drawing, count } = this.pageView.measure;
+    if (drawing && this.pageView.pick) this.#setPick(false);
+    this.measureBtn.setAttribute('aria-pressed', String(drawing));
+    this.measureClearBtn.classList.toggle('unused', count === 0);
+  }
+
+  /**
+   * Removes all measurements of the job on screen.
+   * @returns {void}
+   */
+  #clearMeasures() {
+    this.pageView.measure.clear();
+    // its button is gone now
+    this.measureBtn.focus();
   }
 
   /**
