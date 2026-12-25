@@ -131,3 +131,60 @@ test('the word TEST in outline letters is found also when its first or last T is
     await j.close();
   }
 });
+
+/**
+ * Finds the test print of each page of a job.
+ * @param {...string} parts Parts of the job.
+ * @returns {Promise<{marks: object[], found: Set<number>}[]>} Marks and what was found, per page.
+ */
+async function findOnPages(...parts) {
+  const j = await openJob(fromBytes(job(...parts)));
+  try {
+    const out = [];
+    for (const p of j.pages()) {
+      const { marks } = await j.displayList(p.number);
+      out.push({ marks, found: findTestPrint(marks) });
+    }
+    return out;
+  } finally {
+    await j.close();
+  }
+}
+
+test('a line of the page that crosses or nearly touches the word does not hide it, and stays', async () => {
+  const pages = await findOnPages(
+    box(100, 370, 1500, 3), word('TEST', 300, 300), '\f', // crosses all letters
+    box(300, 294, 72, 5), word('TEST', 300, 300), '\f', // close above the first T
+    word('TEST', 300, 300), cmd('*c', 30, 'G') + cmd('*p', 100, 'x', 370, 'Y') + cmd('*c', 1500, 'a', 16, 'b', 2, 'P'), // same width, gray
+  );
+  assert.deepEqual(pages.map((p) => p.found.size), [13, 13, 13]);
+  // the line itself: the first mark, on the last page the last one
+  assert.deepEqual([0, 0, 13].map((i, n) => pages[n].found.has(i)), [false, false, false]);
+});
+
+test('a word from a macro is found although the page draws lines of the same kind across it', async () => {
+  const macro = cmd('&f', 1, 'y', 0, 'X') + word('TEST', 300, 300) + cmd('&f', 1, 'X');
+  const [{ marks, found }] = await findOnPages(macro, box(100, 360, 1500, 16), cmd('&f', 1, 'y', 3, 'X'));
+  assert.equal(marks.length, 14);
+  assert.equal(found.size, 13);
+  assert.equal(found.has(0), false);
+});
+
+test('a word drawn with strokes of different widths is found whole', async () => {
+  // the stem of the last T and the middle bar of the E are thinner
+  const thin = box(300, 300, 72, 16) + box(328, 300, 16, 100) + box(392, 300, 16, 100) + box(392, 300, 72, 16) + box(392, 344, 72, 10) + box(392, 384, 72, 16)
+    + letter('S', 484, 300) + box(576, 300, 72, 16) + box(606, 300, 11, 100);
+  const [{ found }] = await findOnPages(thin);
+  assert.equal(found.size, 13);
+});
+
+test('a short piece of another width within a letter belongs to the word', async () => {
+  const [{ found }] = await findOnPages(word('TEST', 300, 300), box(330, 380, 5, 9), box(330, 450, 5, 9));
+  assert.equal(found.size, 14);
+  assert.equal(found.has(14), false);
+});
+
+test('longer words that hold TEST are left alone, two words apart are both found', async () => {
+  const pages = await findOnPages(word('TESTE', 300, 300), '\f', word('ETEST', 300, 300), '\f', word('TEST', 300, 300), word('TEST', 1200, 300));
+  assert.deepEqual(pages.map((p) => p.found.size), [0, 0, 26]);
+});
