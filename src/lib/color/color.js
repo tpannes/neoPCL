@@ -177,17 +177,61 @@ function labToRGB(L, a, b) {
  * @returns {number} Integer 0–255.
  */
 function clamp(v) {
-  return v < 0 ? 0 : v > 255 ? 255 : Math.round(v);
+  return v <= 0 ? 0 : v > 255 ? 255 : Math.round(v);
 }
 
 /**
- * Color of a palette index (indices beyond the palette wrap around, IG 14-41).
+ * Converts the color of an HP-GL/2 pen (PC) to sRGB. Pen colors are red, green and blue in every
+ * color space (Color TRM 7-16), in the range of CR (Color TRM 7-18). An RGB palette has that
+ * range as its black and white references; the references of device CMY run the other way,
+ * from no ink (white) to full ink (black); the other spaces have a range for the pens only.
+ * @param {object} p Palette.
+ * @param {number[]} v Red, green and blue.
+ * @returns {number[]} [r, g, b] 0–255.
+ */
+export function penToRGB(p, v) {
+  let { black, white } = p;
+  if (p.space === 'CMY') [black, white] = [white, black];
+  else if (p.space !== 'RGB') ({ black, white } = p.penRange ?? { black: [0, 0, 0], white: [255, 255, 255] });
+  return componentsToRGB({ space: 'RGB', black, white }, v);
+}
+
+/**
+ * Sets the range of the pen colors (CR, Color TRM 7-18), which PCL shares as the references of
+ * the palette (IG 17-15), see penToRGB().
+ * @param {object} p Palette (changed).
+ * @param {number[]} black Values of red, green and blue without any light.
+ * @param {number[]} white Values of red, green and blue at full light.
+ * @returns {void}
+ */
+export function setPenRange(p, black, white) {
+  if (p.space === 'CMY') [p.white, p.black] = [black, white];
+  else if (p.space === 'RGB') [p.black, p.white] = [black, white];
+  else p.penRange = { black, white };
+}
+
+/**
+ * Pen of an HP-GL/2 palette a pen number stands for: numbers beyond the palette wrap around the
+ * pens other than 0 (Color TRM 7-17, SP).
+ * @param {number} pen Pen number.
+ * @param {number} n Pens of the palette.
+ * @returns {number} Pen number below n.
+ */
+export function wrapPen(pen, n) {
+  if (pen < n) return pen;
+  return n <= 2 ? 1 : ((pen - 1) % (n - 1)) + 1;
+}
+
+/**
+ * Color of a palette index. Indices beyond the palette wrap around; those of a palette made
+ * under HP-GL/2 as its pens do (IG 14-41, Color TRM 3-18).
  * @param {object} p Palette.
  * @param {number} index Index.
  * @returns {number[]} [r, g, b].
  */
 export function paletteColor(p, index) {
   const n = p.colors.length;
-  const i = ((Math.trunc(index) % n) + n) % n;
-  return p.colors[i];
+  const v = Math.trunc(index);
+  if (v >= n && (p.hpgl || p.unlocked)) return p.colors[wrapPen(v, n)];
+  return p.colors[((v % n) + n) % n];
 }

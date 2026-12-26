@@ -325,8 +325,7 @@ function clipWithCopy(g, copy, interior, replace) {
  * @returns {boolean} Cursor unchanged.
  */
 function keepsCursor(name) {
-  return (name.startsWith('Set') && !name.startsWith('SetCursor') && name !== 'SetPathToClip')
-    || name === 'PushGS' || name === 'PopGS' || name === 'PaintPath';
+  return (name.startsWith('Set') && !name.startsWith('SetCursor')) || name === 'PushGS' || name === 'PopGS' || name === 'PaintPath';
 }
 
 /**
@@ -548,9 +547,11 @@ export class XlIndexer {
    *   store: import('../pcl/resource-store.js').ResourceStore,
    *   diagnostics: import('../diagnostics.js').DiagnosticList, pages: object[],
    *   nextPageNumber: () => number, pageDone: (page: object) => void,
-   *   defaults: () => {pageSize?: number, orientation?: number, copies?: number}}} o Shared
-   *   index parts and callbacks: the number the next page gets, a page that ended (the caller
-   *   pushes it and restarts its PCL 5 page), and the PJL job defaults.
+   *   pageDropped: (end: number) => void, defaults: () => {pageSize?: number,
+   *   orientation?: number, copies?: number, customSize?: {width: number, length: number}}}} o
+   *   Shared index parts and callbacks: the number the next page gets, a page that ended (the
+   *   caller pushes it and restarts its PCL 5 page), the end of a page that is not printed, and
+   *   the PJL job defaults.
    */
   constructor(o) {
     this.o = o;
@@ -1328,7 +1329,7 @@ export class XlIndexer {
     if (media) media = { ...media, custom: !!a.CustomMediaSize && !customUnits };
     else if (a.MediaSize === undefined) media = this.lastMedia;
     if (!media) {
-      const s = pageSize(d.pageSize ?? 26) ?? pageSize(26);
+      const s = pageSize(d.pageSize ?? 26, d.customSize) ?? pageSize(26);
       media = { code: s.code, name: s.name, width: s.width, length: s.length };
     }
     this.lastMedia = media;
@@ -1395,10 +1396,13 @@ export class XlIndexer {
     const whole = p.wholeJob;
     delete p.wholeJob;
     delete p.marked;
+    // PageCopies 0 discards the page; what its data set stays set (XL20 p. 55)
+    const discarded = reason === 'EndPage' && p.copies === 0;
     // whole-job passthrough draws its pages in PCL 5: even without an eject it may have changed
     // the paper (XL30 §2.2.1.2.1)
     if (!whole) {
-      this.o.pageDone(p);
+      if (discarded) this.o.pageDropped(end);
+      else this.o.pageDone(p);
       return;
     }
     // one page per PCL 5 page of the whole-job passthrough, each with its own paper; all are
@@ -1406,6 +1410,12 @@ export class XlIndexer {
     const pages = [...whole.ejects, this.pass.geometry()];
     const passBase = { pageSize: p.pageSize, orientation: p.orientation, size: p.size, duplex: p.duplex, side: p.side, copies: whole.copies, pclPaperSource: null };
     pages.forEach((g, i) => {
+      // the pages the PCL 5 data ejected are printed: PageCopies 0 discards the last one
+      const own = g.copies !== whole.copies;
+      if (discarded && !own && i === pages.length - 1) {
+        this.o.pageDropped(end);
+        return;
+      }
       // paper the PCL 5 data selected replaces the medium of BeginPage in the page's details
       const changed = g.pageSize !== p.pageSize || Math.abs(g.size.width - p.size.width) >= 1 || Math.abs(g.size.length - p.size.length) >= 1;
       const xl = changed
@@ -1415,7 +1425,7 @@ export class XlIndexer {
         ...p, xl, number: this.o.nextPageNumber(), pageSize: g.pageSize, orientation: g.orientation, size: g.size,
         duplex: g.duplex, side: g.side, pclPaperSource: g.paperSource,
         // PageCopies of EndPage count unless the PCL data set its own number of copies
-        copies: g.copies !== whole.copies ? g.copies : p.copies,
+        copies: own ? g.copies : discarded ? whole.copies : p.copies,
         passBase, passPage: i, passPages: pages.length,
       });
     });

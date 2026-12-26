@@ -35,8 +35,9 @@ export class ResourceStore {
     /**
      * Raster images as the interpreter took them while indexing: the offsets of their start and
      * end, and the transfers at which the compression method or the row count is not the one
-     * the transfers before give (a macro's state restored, a Y offset).
-     * @type {{start: number, end: number, endCommand: boolean, marks: {at: number, method: number, row: number, n: number}[]}[]}
+     * the transfers before give (a macro's state restored, a Y offset). `n` transfers of a mark
+     * take `step` rows each.
+     * @type {{start: number, end: number, endCommand: boolean, marks: {at: number, method: number, row: number, n: number, step: number}[]}[]}
      */
     this.rasterBlocks = [];
   }

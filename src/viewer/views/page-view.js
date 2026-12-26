@@ -67,7 +67,12 @@ export class PageView {
     this.element.addEventListener('pointerleave', () => { this.readout.hidden = true; });
     new ResizeObserver(() => {
       // hidden (inspector open): nothing to lay out; when shown again, stay on the current page
-      if (this.zoomMode === 'percent' || this.element.clientWidth === 0) return;
+      if (this.element.clientWidth === 0) return;
+      if (this.zoomMode === 'percent') {
+        // the labels of the measurements could not be placed while they were hidden
+        this.measure.relabel();
+        return;
+      }
       const keep = this.current;
       this.#layout();
       this.goTo(keep);
@@ -87,7 +92,7 @@ export class PageView {
     this.current = 1;
     this.hl = null;
     this.search = null;
-    this.measure.setJob(jobId);
+    this.measure.setJob(jobId, this.pages.length);
     this.#layout();
   }
 

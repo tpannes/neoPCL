@@ -3,7 +3,8 @@
  *
  * Requests run one after another, the `high` lane first (pages in view, hit tests), then
  * `normal` and `low` (thumbnails, command lists, exports). Opening a job runs beside the queue so
- * pages can be drawn while the rest of the job is still being indexed (R16).
+ * pages can be drawn while the rest of the job is still being indexed (R16); its last step, which
+ * may lay the job out again, runs in the queue, so no request sees a job halfway through it.
  */
 
 import { buildIndex } from '../../lib/pcl/index-builder.js';
@@ -34,9 +35,18 @@ async function decodeJpeg(bytes) {
 /** @type {Map<number, Job>} */
 const jobs = new Map();
 let nextJobId = 1;
-/** @type {{id: number, method: string, args: any[], priority: string}[]} */
+/** @type {Map<number, AbortController>} Stops the indexing of a job that is closed. */
+const indexing = new Map();
+/**
+ * Requests, and own steps of the worker (`run`, without an answer).
+ * @type {{id?: number, method?: string, args?: any[], run?: () => Promise<void>, priority: string}[]}
+ */
 const queue = [];
 let running = false;
+/** Methods that work through many pages and can be cancelled between two of them. */
+const LONG = new Set(['job.blankPages', 'job.exportPdf']);
+/** @type {{id: number, abort: AbortController}|null} The request of these methods being run. */
+let current = null;
 const RANK = { high: 0, normal: 1, low: 2 };
 
 self.addEventListener('message', (e) => {
@@ -47,7 +57,9 @@ self.addEventListener('message', (e) => {
       const [dropped] = queue.splice(i, 1);
       post({ id: dropped.id, ok: false, error: { name: 'AbortError', message: 'cancelled' } });
     }
-    post({ id: m.id, ok: true, result: i >= 0 });
+    const stop = i < 0 && current !== null && current.id === m.args[0];
+    if (stop) current.abort.abort();
+    post({ id: m.id, ok: true, result: i >= 0 || stop });
     return;
   }
   if (m.method === 'open') {
@@ -96,21 +108,22 @@ async function open(m) {
     return;
   }
   let job = null;
-  let answered = false;
+  const abort = new AbortController();
   let lastProgress = 0;
   let diagCount = 0;
   const flushDiagnostics = () => {
     const list = job.ix.diagnostics.items;
     while (diagCount < list.length) post({ event: 'diagnostic', jobId, diagnostic: list[diagCount++] });
   };
-  await buildIndex(source, {
+  const build = () => buildIndex(source, {
     fonts: { user: userFonts },
+    signal: abort.signal,
     onStart: (index) => {
       job = new Job(source, index, { name, state: 'indexing', userFonts, language: det.language, decodeJpeg, hideTestPrint: opts.hideTestPrint === true });
       job.setEncodings(encodingOverrides);
       jobs.set(jobId, job);
+      indexing.set(jobId, abort);
       post({ id: m.id, ok: true, result: { jobId } });
-      answered = true;
     },
     onPage: (page) => post({ event: 'page', jobId, page: pageInfo(page) }),
     onProgress: ({ bytes, total }) => {
@@ -122,7 +135,31 @@ async function open(m) {
       }
     },
   });
-  if (!answered) post({ id: m.id, ok: true, result: { jobId } });
+  try {
+    await build();
+  } catch (error) {
+    // before the answer the request fails; a job closed meanwhile needs nothing more
+    if (!job) throw error;
+    if (abort.signal.aborted) return;
+    // the file cannot be read any more: the job ends with the pages found so far
+    job.ix.diagnostics.add('truncated', `The rest of the job could not be read: ${error.message}`, { offset: job.ix.commands.length ? job.ix.commands.row(job.ix.commands.length - 1).offset : 0, severity: 'error' });
+  }
+  queue.push({ run: () => finish(jobId, job, det, flushDiagnostics), priority: 'high' });
+  pump();
+}
+
+/**
+ * Finishes the opening of a job once it is indexed: its language and state, the layout with the
+ * user fonts set meanwhile, and the ready event. Runs in the queue, like every request.
+ * @param {number} jobId Job id.
+ * @param {Job} job Job.
+ * @param {{language: string, viaPjl?: boolean}} det Language detected from the job's start.
+ * @param {() => void} flushDiagnostics Sends the diagnostics not sent yet.
+ * @returns {Promise<void>} Done when the job is ready.
+ */
+async function finish(jobId, job, det, flushDiagnostics) {
+  indexing.delete(jobId);
+  if (jobs.get(jobId) !== job) return; // closed meanwhile
   const { language, state } = jobLanguage(job.ix, det.language);
   job.language = language;
   job.state = state;
@@ -150,11 +187,15 @@ async function pump() {
     let best = 0;
     for (let i = 1; i < queue.length; i++) if (RANK[queue[i].priority] < RANK[queue[best].priority]) best = i;
     const [m] = queue.splice(best, 1);
+    current = LONG.has(m.method) ? { id: m.id, abort: new AbortController() } : null;
     try {
-      post({ id: m.id, ok: true, result: await handle(m) });
+      if (m.run) await m.run();
+      else post({ id: m.id, ok: true, result: await handle(m) });
     } catch (error) {
-      post({ id: m.id, ok: false, error: { name: error.name ?? 'Error', message: error.message ?? String(error) } });
+      if (m.run) post({ event: 'error', message: error.message ?? String(error) });
+      else post({ id: m.id, ok: false, error: { name: error.name ?? 'Error', message: error.message ?? String(error) } });
     }
+    current = null;
     await new Promise((r) => setTimeout(r, 0)); // let new requests and cancels arrive
   }
   running = false;
@@ -192,27 +233,27 @@ function compareJobFacts([leftId, rightId]) {
 /**
  * Reads what matching needs of a page (page-match.js keeps it), so that a long job is read page
  * by page and drawing requests come in between.
- * @param {number[]} args [jobId, page].
+ * @param {any[]} args [jobId, page, { ignore }?]: the areas left out of the comparison.
  * @returns {Promise<void>} Resolves when the page is read.
  */
-async function readPage([jobId, n]) {
+async function readPage([jobId, n, options]) {
   const job = jobs.get(jobId);
   if (!job) throw new RangeError(`job ${jobId} is not open`);
-  await pageSignature(job, n);
+  await pageSignature(job, n, options ?? {});
 }
 
 /**
  * Matches the pages of two open jobs by their content.
- * @param {number[]} args [leftJobId, rightJobId].
+ * @param {any[]} args [leftJobId, rightJobId, { ignore }?]: the areas left out of the comparison.
  * @returns {Promise<{left: number, right: number}[]>} Page pairs (page-match.js matchPages).
  */
-async function match([leftId, rightId]) {
+async function match([leftId, rightId, options]) {
   const sides = [];
   for (const id of [leftId, rightId]) {
     const job = jobs.get(id);
     if (!job) throw new RangeError(`job ${id} is not open`);
     const signatures = [];
-    for (let n = 1; n <= job.ix.pages.length; n++) signatures.push(await pageSignature(job, n));
+    for (let n = 1; n <= job.ix.pages.length; n++) signatures.push(await pageSignature(job, n, options ?? {}));
     sides.push(signatures);
   }
   return matchPages(sides[0], sides[1]);
@@ -235,9 +276,12 @@ async function handle(m) {
   if (!job) throw new RangeError(`job ${jobId} is not open`);
   if (name === 'close') {
     jobs.delete(jobId);
+    indexing.get(jobId)?.abort();
+    indexing.delete(jobId);
     return job.close();
   }
   if (typeof job[name] !== 'function' || name.startsWith('#')) throw new TypeError(`unknown job method ${name}`);
+  if (LONG.has(m.method)) args[1] = { ...args[1], signal: current?.abort.signal };
   const result = await job[name](...args);
   // pages that begin or end elsewhere (user fonts with other widths)
   if (name === 'setUserFonts' && result.pagesChanged) {

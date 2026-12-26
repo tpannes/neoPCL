@@ -269,7 +269,8 @@ export function scaling(gl) {
 }
 
 /**
- * The default HP-GL/2 palette (PCL 5 Color TRM, "HP-GL/2 Palettes"): 8 pens, programmable.
+ * The default HP-GL/2 palette (PCL 5 Color TRM, "HP-GL/2 Palettes"): 8 pens, programmable;
+ * `hpgl` marks it, since colors beyond its pens wrap around in their own way (paletteColor()).
  * @param {number} n Number of pens (NP).
  * @returns {object} Palette in the form of state.js.
  */
@@ -279,6 +280,6 @@ export function hpglPalette(n = 8) {
   for (let i = 0; i < Math.max(2, n); i++) colors.push((base[i] ?? [0, 0, 0]).slice());
   return {
     mode: 0, space: 'RGB', bitsPerIndex: Math.max(1, Math.ceil(Math.log2(colors.length))), encoding: 0,
-    bitsPerPrimary: [8, 8, 8], white: [255, 255, 255], black: [0, 0, 0], colors, simple: false,
+    bitsPerPrimary: [8, 8, 8], white: [255, 255, 255], black: [0, 0, 0], colors, simple: false, hpgl: true,
   };
 }

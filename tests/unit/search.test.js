@@ -82,6 +82,19 @@ test('searchPage merges overlapping occurrences of several query words', () => {
   assert.deepEqual(hits[0].bounds, [0, 0, 30, 10]);
 });
 
+test('overlapping occurrences of the same word are each a hit', () => {
+  const starts = (text, query) => {
+    const boxes = Array.from({ length: text.length }, (_, i) => [i, 0, i + 1, 1]);
+    return searchPage(1, { text, runs: [{ text, start: 0, boxes }] }, queryWords(query)).map((h) => [h.start, h.end]);
+  };
+  assert.deepEqual(starts('BANANA', 'ana'), [[1, 4], [3, 6]]);
+  assert.deepEqual(starts('111', '11'), [[0, 2], [1, 3]]);
+  assert.deepEqual(starts('日日日日', '日日日'), [[0, 3], [1, 4]]);
+  // "ß" is compared as "ss", but is one letter
+  assert.deepEqual(starts('Straße', 's'), [[0, 1], [4, 5]]);
+  assert.deepEqual(starts('Straße', 'strasse'), [[0, 6]]);
+});
+
 test('PCL XL text: symbol set and cmap fonts are searched, glyph-ID fonts are named', async () => {
   const { xlSession, fontHeader, gtSegment, trueTypeChar } = await import('../helpers/pxl-builder.js');
   const { assetFont } = await import('../helpers/pcl-builder.js');

@@ -77,7 +77,7 @@ function fontFacts(id, version, pages) {
     resolution: h.bitmap ? h.xResolution : null,
     characters: f.charCount,
     bytes: (f.headerBytes?.length ?? h.size ?? 0) + f.charBytes,
-    definedAt: version.definedAt,
+    definedAt: Math.floor(version.definedAt), // a macro defines it inside its call (resourceOffset())
     permanent: version.permanent,
     pages,
   };
@@ -171,6 +171,19 @@ export function jobSummary(job) {
 }
 
 /**
+ * Facts about a paper size.
+ * @param {number} code Page size code.
+ * @param {string} name Name.
+ * @param {{width: number, length: number}} size Size in internal units.
+ * @returns {{code: number, name: string, widthMm: number, heightMm: number, exactMm: number[]}}
+ *   Name and size in whole millimetres (for display) and as it is.
+ */
+function paperFacts(code, name, size) {
+  const exactMm = [size.width, size.length].map((v) => (v / U) * 25.4);
+  return { code, name, widthMm: Math.round(exactMm[0]), heightMm: Math.round(exactMm[1]), exactMm };
+}
+
+/**
  * Facts about one page (FR-060).
  * @param {import('./job.js').Job} job Job.
  * @param {object} p Page entry.
@@ -181,7 +194,7 @@ export function pageFacts(job, p) {
   const ix = job.ix;
   const n = p.number;
   const size = p.size ?? pageSize(p.pageSize);
-  const sheet = job.sheets().find((s) => s.front === n || s.back === n);
+  const sheet = job.sheetOf(n);
   // the font versions the page printed with (the index notes them), else the one at its end
   const fonts = p.fonts.flatMap((id) => {
     const used = p.fontDefs ? ix.store.list('font').filter((x) => x.id === id && p.fontDefs.includes(x.version.definedAt)).map((x) => x.version) : [];
@@ -196,7 +209,7 @@ export function pageFacts(job, p) {
   return {
     number: n,
     language: 'pcl5',
-    size: size ? { code: size.code, name: size.name, widthMm: Math.round((size.width / U) * 25.4), heightMm: Math.round((size.length / U) * 25.4) } : null,
+    size: size ? paperFacts(size.code, size.name, size) : null,
     orientation: ORIENTATIONS[p.orientation & 3],
     duplex: DUPLEX[p.duplex] ?? 'simplex',
     sheet: sheet?.number ?? null,
@@ -232,7 +245,7 @@ function xlPageFacts(job, p) {
   const ix = job.ix;
   const n = p.number;
   const x = p.xl;
-  const sheet = job.sheets().find((s) => s.front === n || s.back === n);
+  const sheet = job.sheetOf(n);
   const src = x.mediaSource ?? 0;
   const pclSource = p.pclPaperSource ?? null;
   const pjl = pjlSettingsAt(ix.pjl, p.end - 1);
@@ -240,7 +253,7 @@ function xlPageFacts(job, p) {
   return {
     number: n,
     language: 'pclxl',
-    size: { code: p.pageSize, name: x.custom ? 'Custom' : x.mediaName, widthMm: Math.round((p.size.width / U) * 25.4), heightMm: Math.round((p.size.length / U) * 25.4) },
+    size: paperFacts(p.pageSize, x.custom ? 'Custom' : x.mediaName, p.size),
     orientation: ORIENTATIONS[p.orientation & 3],
     duplex: DUPLEX[p.duplex] ?? 'simplex',
     sheet: sheet?.number ?? null,

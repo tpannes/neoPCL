@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rectBetween, moveRect, resizeRect, dotsToMm, formatMm } from '../../src/viewer/views/measure.js';
+import { rectBetween, moveRect, resizeRect, dotsToMm, formatMm, MeasureLayer } from '../../src/viewer/views/measure.js';
 
 /** An A4 page at 600 dpi. */
 const PAGE = { w: 4960, h: 7016 };
@@ -42,4 +42,24 @@ test('sizes are shown in millimetres with one decimal in the format of the langu
   assert.equal(formatMm(dotsToMm(PAGE.w, 600), 'de'), '210,0');
   assert.equal(formatMm(dotsToMm(1000, 600), 'de'), '42,3');
   assert.equal(formatMm(0, 'en'), '0.0');
+});
+
+test('measurements on pages the job no longer has are dropped', () => {
+  const target = { addEventListener: () => {} };
+  globalThis.document = target;
+  try {
+    const layer = new MeasureLayer({ element: target, pageOf: () => null, scale: () => 1, dpi: () => 600 });
+    layer.setJob(1, 3);
+    layer.byPage.set(1, [{ ...R }]);
+    layer.byPage.set(3, [{ ...R }, { ...R }]);
+    assert.equal(layer.count, 3);
+    layer.setJob(2, 1);
+    assert.equal(layer.count, 0);
+    layer.setJob(1, 3);
+    assert.equal(layer.count, 3);
+    layer.setJob(1, 2);
+    assert.equal(layer.count, 1);
+  } finally {
+    delete globalThis.document;
+  }
 });

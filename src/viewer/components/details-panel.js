@@ -26,7 +26,7 @@ const PREVIEW_FACTS = {
 export class DetailsPanel {
   /**
    * @param {import('../worker-client.js').WorkerClient} client Worker client.
-   * @param {{onShowLog?: () => void, onShowFonts?: () => void, onEncodingChange?: () => void}} [o]
+   * @param {{onShowLog?: () => void, onShowFonts?: () => void, onEncodingChange?: (font: string, codePage: string|null) => Promise<void>}} [o]
    *   Callbacks for the links to the Log Viewer and the fonts dialog, and after the user changed
    *   the code page of a font.
    */
@@ -224,8 +224,7 @@ export class DetailsPanel {
     if (codePage) encodings[font] = codePage;
     else delete encodings[font];
     savePrefs({ encodings });
-    await this.client.call('job.setEncoding', this.jobId, font, codePage || null);
-    this.o.onEncodingChange?.();
+    await this.o.onEncodingChange?.(font, codePage || null);
     this.#draw();
   }
 

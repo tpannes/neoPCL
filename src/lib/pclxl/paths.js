@@ -152,6 +152,21 @@ function segments(gs, rx, ry, sweep) {
 }
 
 /**
+ * Adds a closed figure to the path. The cursor goes to the upper left corner of its box, also
+ * after NewPath, which left none (XL20 pp. 158, 161, 170, 173, 175).
+ * @param {object} gs Graphics state.
+ * @param {number[]} pts Device points.
+ * @param {number} x0 Left edge of the box (user).
+ * @param {number} y0 Upper edge of the box (user).
+ * @returns {void}
+ */
+function closedFigure(gs, pts, x0, y0) {
+  gs.path.push({ pts, closed: true });
+  gs.cur = apply(gs.ctm, x0, y0);
+  gs.noCursor = false;
+}
+
+/**
  * Adds a closed rectangle (RectanglePath; XL20 §7.3), counter-clockwise on the page like every
  * closed figure (XL20 §6.8). The cursor is left at the box's top left.
  * @param {object} gs Graphics state.
@@ -162,8 +177,7 @@ export function rectangle(gs, box) {
   const [x0, y0, x1, y1] = norm(box);
   const pts = [];
   for (const [x, y] of [[x0, y0], [x0, y1], [x1, y1], [x1, y0]]) pts.push(...apply(gs.ctm, x, y));
-  gs.path.push({ pts, closed: true });
-  gs.cur = apply(gs.ctm, x0, y0);
+  closedFigure(gs, pts, x0, y0);
 }
 
 /**
@@ -198,8 +212,7 @@ export function ellipse(gs, box) {
   const [x0, y0, x1, y1] = norm(box);
   const pts = arcPts(gs, (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2, 0, -2 * Math.PI);
   pts.length -= 2;
-  gs.path.push({ pts, closed: true });
-  gs.cur = apply(gs.ctm, x0, y0);
+  closedFigure(gs, pts, x0, y0);
 }
 
 /**
@@ -221,8 +234,7 @@ export function roundRectangle(gs, box, dims) {
     ...arcPts(gs, x1 - rx, y1 - ry, rx, ry, h, -h),
     ...arcPts(gs, x1 - rx, y0 + ry, rx, ry, 0, -h),
   ];
-  gs.path.push({ pts, closed: true });
-  gs.cur = apply(gs.ctm, x0, y0);
+  closedFigure(gs, pts, x0, y0);
 }
 
 /**
@@ -263,9 +275,7 @@ export function arc(gs, box, start, end, kind, clockwise) {
     return;
   }
   if (kind === 'pie') pts.push(...apply(gs.ctm, cx, cy));
-  gs.path.push({ pts, closed: true });
-  // the cursor goes to the upper left corner of the box (XL20 pp. 158, 170)
-  gs.cur = apply(gs.ctm, x0, y0);
+  closedFigure(gs, pts, x0, y0);
 }
 
 /**

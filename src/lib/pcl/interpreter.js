@@ -37,6 +37,10 @@ import { HPGL_LANGUAGES } from '../detect.js';
 import { rop3 } from '../render/rasterizer.js';
 import { parsingMethod, decodeText } from './text-parsing.js';
 
+/** Steps a macro call is divided into for the resources its commands change (resourceOffset()). */
+const MACRO_STEPS = 2 ** 20;
+/** Control codes that are cursor commands: BS, HT, LF, FF and CR (IG 5-4 to 5-7). */
+const CURSOR_CODES = new Set([0x08, 0x09, 0x0a, 0x0c, 0x0d]);
 /** Deepest macro nesting the reference allows (IG 18.7 rule 2: two levels, three active macros). */
 const MAX_MACRO_DEPTH = 2;
 /** Commands allowed inside raster mode (IG 13-4), and those that end it by their own rule. */
@@ -114,6 +118,8 @@ export class Interpreter {
     this.defining = null;
     this.depth = 0;
     this.callOffset = -1;
+    /** Commands run so far inside the outermost running macro (see resourceOffset()). */
+    this.macroStep = 0;
     /** End offset of the outermost running macro's call command. */
     this.callEnd = -1;
     /** State before the outermost running macro started (index mode). */
@@ -203,6 +209,7 @@ export class Interpreter {
     if (this.done) return;
     this.row = row;
     if (this.depth === 0) this.current = t;
+    else this.macroStep++;
     if (this.defining) {
       if (t.kind === 'param' && t.entry?.key === '&fX' && Math.trunc(t.value) === 1) this.#endMacroDefinition(t);
       else if (t.kind === 'uel' || (t.kind === 'esc2' && t.char === 'E')) {
@@ -313,6 +320,17 @@ export class Interpreter {
     }
   }
 
+  /**
+   * Offset at which resources are looked up, defined and deleted. The commands of a macro take
+   * effect where the macro is called (IG 18-2), one after the other: each one counts as a small
+   * step behind the start of the call, before the next byte of the job.
+   * @param {number} at Offset of the command or of its data.
+   * @returns {number} The offset itself, or a position inside the outermost macro call.
+   */
+  resourceOffset(at) {
+    return this.depth > 0 ? this.callOffset + Math.min(this.macroStep, MACRO_STEPS - 1) / MACRO_STEPS : at;
+  }
+
   // ---------------------------------------------------------------- page handling
 
   /**
@@ -379,6 +397,9 @@ export class Interpreter {
     // text that runs off the page with perforation skip off goes on at the top of the next
     // page: the top margin is ignored (IG 7-22)
     s.y = y ?? (reason === 'lf' && !s.perforationSkip ? 0 : s.topMargin) + 0.75 * s.vmi;
+    // form feeds, line feeds and row moves are cursor commands, which fix the cursor; after
+    // other ejects it follows the margins again (IG 8-6)
+    s.capFloating = reason !== 'ff' && reason !== 'lf' && reason !== 'row';
     s.side = 0;
     if (!skipped) this.hooks.onPageStart?.({ start: nextStart, resume, reentry });
   }
@@ -405,11 +426,8 @@ export class Interpreter {
    */
   #reset(at, resources = true) {
     if (this.indexing && resources) {
-      this.store.removeAll('font', at, true);
-      this.store.removeAll('fontRef', at, true);
-      this.store.removeAll('macro', at, true);
-      this.store.removeAll('pattern', at, true);
-      this.store.removeAll('symbolSet', at, true);
+      const where = this.resourceOffset(at);
+      for (const kind of ['font', 'fontRef', 'macro', 'pattern', 'symbolSet']) this.store.removeAll(kind, where, true);
       this.fontGen++;
     }
     const fresh = createState(this.defaults);
@@ -498,6 +516,7 @@ export class Interpreter {
   setCursorAtDirectionZero(x, y) {
     const s = this.s;
     [s.x, s.y] = toDirection(s.printDirection, x, y, s.oriW, s.oriH);
+    s.capFloating = false;
   }
 
   /**
@@ -551,6 +570,7 @@ export class Interpreter {
   #control(b, offset) {
     const s = this.s;
     if (b !== 0x0e && b !== 0x0f) this.#endRasterImplicit(offset);
+    if (CURSOR_CODES.has(b)) s.capFloating = false;
     // in display functions mode a CR prints, then acts as CR + LF (IG 5-11)
     if (s.display && b === 0x0d) {
       this.#text(Uint8Array.of(b), 0, 1, offset, true, null, true);
@@ -658,8 +678,10 @@ export class Interpreter {
       case '9':
         s.leftMargin = 0;
         s.rightMargin = s.logW;
+        if (s.capFloating) homeCursor(s);
         return;
       case '=':
+        s.capFloating = false;
         this.#lineFeed(t.offset + 1, 0.5);
         return;
       case 'Y':
@@ -776,6 +798,7 @@ export class Interpreter {
         if (s.vmi > 0 && iv >= 0 && iv * s.vmi <= s.logH + 1e-6) {
           s.topMargin = iv * s.vmi;
           s.textLength = defaultTextLength(s);
+          if (s.capFloating) homeCursor(s);
         }
         break;
       case '&lF':
@@ -796,7 +819,8 @@ export class Interpreter {
         const m = Math.min(s.logW, iv * s.hmi);
         if (m > s.rightMargin) break;
         s.leftMargin = m;
-        if (s.x < m) s.x = m;
+        if (s.capFloating) homeCursor(s);
+        else if (s.x < m) s.x = m;
         break;
       }
       case '&aM': {
@@ -809,9 +833,16 @@ export class Interpreter {
         break;
       }
       // a line spacing beyond the logical page length is ignored (TRM 5-22)
-      case '&lC': if (v >= 0 && v * (U / 48) <= s.logH + 1e-6) s.vmi = v * (U / 48); break;
+      case '&lC':
+        if (v >= 0 && v * (U / 48) <= s.logH + 1e-6) s.vmi = v * (U / 48);
+        if (s.capFloating) homeCursor(s);
+        break;
       // 0 lines per inch selects the default of 6 (IG 7-15); 0 VMI is set with Esc&l0C
-      case '&lD': if (v > 0) s.vmi = U / v; else if (v === 0) s.vmi = U / 6; break;
+      case '&lD':
+        if (v > 0) s.vmi = U / v;
+        else if (v === 0) s.vmi = U / 6;
+        if (s.capFloating) homeCursor(s);
+        break;
       // in force until another font is selected (IG 7-14)
       case '&kH':
         if (v >= 0) {
@@ -830,6 +861,7 @@ export class Interpreter {
       case '&aH': this.#moveX(t, v * 10); break;
       case '*pX': this.#moveX(t, v * s.unit); break;
       case '&aR':
+        s.capFloating = false;
         if (t.signed) {
           // a move past the bottom of the logical page prints the page and goes on on the next
           // one, down to its lower edge (IG 8-9)
@@ -849,6 +881,7 @@ export class Interpreter {
           if (s.posStack.length < 20) s.posStack.push([s.x, s.y]);
         } else if (iv === 1 && s.posStack.length) {
           [s.x, s.y] = s.posStack.pop();
+          s.capFloating = false;
           // a position outside the logical page moves to its edge (IG 8-11)
           s.x = Math.max(0, Math.min(s.logW, s.x));
           this.#clampY();
@@ -897,7 +930,7 @@ export class Interpreter {
         if (this.#defines() && t.data) {
           const err = symbolSetError(t.data, s.symbolSetId);
           if (err) this.report('invalidData', `Symbol set ${symbolSetName(s.symbolSetId)} cannot be used: ${err}`, t.offset, { key: `ssdef${s.symbolSetId}` });
-          else this.store.define('symbolSet', s.symbolSetId, { bytes: t.data.slice() }, t.offset);
+          else this.store.define('symbolSet', s.symbolSetId, { bytes: t.data.slice() }, this.resourceOffset(t.offset));
         }
         // fonts chosen before take the new set (or the version in force when drawing)
         this.fontGen++;
@@ -1100,6 +1133,7 @@ export class Interpreter {
   #moveX(t, d) {
     const s = this.s;
     const x0 = s.x;
+    s.capFloating = false;
     s.x = t.signed ? s.x + d : d;
     if (s.x < 0) s.x = 0;
     if (s.x > s.logW) s.x = s.logW;
@@ -1115,6 +1149,7 @@ export class Interpreter {
    */
   #moveY(t, d) {
     const s = this.s;
+    s.capFloating = false;
     s.y = t.signed ? s.y + d : s.topMargin + d;
     this.#clampY();
   }
@@ -1150,19 +1185,20 @@ export class Interpreter {
   #selectById(which, id, at) {
     const s = this.s;
     const font = this.#font(id, at);
-    const ref = font ? null : this.store.get('fontRef', id, this.depth > 0 ? this.callOffset : at);
+    const ref = font ? null : this.store.get('fontRef', id, this.resourceOffset(at));
     if (ref) {
       // a printer font assigned to the ID (Esc*c6F): its characteristics, with the height and
-      // pitch selected before, since it is scalable (IG 9-20)
+      // pitch selected before, since it is scalable (IG 9-20), and the symbol set, to which an
+      // assigned font is not bound (IG 10-39)
       const prev = s.fontSel[which];
-      s.fontSel[which] = { ...ref.sel, pitch: prev.pitch, height: prev.height, id: null };
+      s.fontSel[which] = { ...ref.sel, symbolSet: prev.symbolSet, pitch: prev.pitch, height: prev.height, id: null, refId: id };
       if (which === s.activeFont) s.hmiFont = null;
       return;
     }
     if (!font) {
       // the printer keeps its characteristics and chooses a font by them (FR-044)
       this.report('missingFontId', `Font ID ${id} is selected but was never downloaded`, at, { key: `id${id}`, params: { id } });
-      s.fontSel[which] = { ...s.fontSel[which], id: null };
+      s.fontSel[which] = { ...s.fontSel[which], id: null, refId: null };
       if (which === s.activeFont) s.hmiFont = null;
       return;
     }
@@ -1188,7 +1224,7 @@ export class Interpreter {
    * @returns {void}
    */
   #selectCharacteristic(which, field, value) {
-    const sel = { ...this.s.fontSel[which], [field]: value, id: null };
+    const sel = { ...this.s.fontSel[which], [field]: value, id: null, refId: null };
     this.s.fontSel[which] = sel;
     // a change of any characteristic defaults the HMI (IG 7-14)
     if (which === this.s.activeFont) this.s.hmiFont = null;
@@ -1201,7 +1237,7 @@ export class Interpreter {
    * @returns {SoftFont|null} Font.
    */
   #font(id, at) {
-    return this.store.get('font', id, this.depth > 0 ? this.callOffset : at);
+    return this.store.get('font', id, this.resourceOffset(at));
   }
 
   /**
@@ -1213,13 +1249,16 @@ export class Interpreter {
   #currentFont(at) {
     const s = this.s;
     const sel = s.fontSel[s.activeFont];
-    const where = this.depth > 0 ? this.callOffset : at;
+    const where = this.resourceOffset(at);
     const cached = this.fontCache.get(sel);
     let soft = null;
     if (sel.id !== null) soft = this.#font(sel.id, at);
     if (cached && cached.gen === this.fontGen && (this.quiet || !cached.quiet) && (sel.id === null || cached.soft === soft)) return cached.font;
     let font = null;
+    const ref = !soft && (sel.refId ?? null) !== null && this.store.get('fontRef', sel.refId, where);
     if (soft) font = this.#softTextFont(soft, sel, at);
+    // a printer font selected by the ID assigned to it, whatever fonts the job downloaded
+    else if (ref) font = this.#residentFont(sel, residentCandidate(sel), at);
     else {
       const candidates = [];
       for (const id of this.store.idsAt('font', where)) {
@@ -1233,12 +1272,7 @@ export class Interpreter {
           height: (h.height / 4) * (72 / h.yResolution), style: h.style, weight: h.strokeWeight, typeface: h.typeface,
         });
       }
-      const info = typefaceInfo(sel.typeface);
-      const typeface = info.name ? sel.typeface : 4099;
-      candidates.push({
-        kind: 'resident', id: Infinity, symbolSet: null, spacing: info.name ? (info.cls === 'mono' ? 0 : 1) : sel.spacing,
-        scalable: true, pitch: sel.pitch, height: sel.height, style: sel.style, weight: sel.weight, typeface,
-      });
+      candidates.push(residentCandidate(sel));
       const c = chooseFont(sel, candidates, !!this.#symbolTable(sel.symbolSet, at));
       if (c?.kind === 'soft') font = this.#softTextFont(c.soft, sel, at);
       else if (c) font = this.#residentFont(sel, c, at);
@@ -1277,7 +1311,7 @@ export class Interpreter {
       }
       : tt.codeToGid;
     return new ScalableTextFont({
-      ttf: tt.ttf, source: 'soft', id: soft.id, fixed: h.spacing === 0, height: sel.height, pitch: sel.pitch,
+      ttf: tt.ttf, source: 'soft', id: soft.id, definedAt: soft.definedAt, fixed: h.spacing === 0, height: sel.height, pitch: sel.pitch,
       unicode, codeToGid, bound: !unbound, underline: h.masterUnderline, ttfAt: (a) => trueTypeSoftFont(soft, a).ttf,
       printType: unbound ? this.#symbolSetType(symbolSet, at) : h.fontType, dpi: this.dpi, U, name: h.name?.trim() || `Font ID ${soft.id}`, symbolSet,
     });
@@ -1291,7 +1325,7 @@ export class Interpreter {
    * @returns {Uint16Array|null} Table, or null if the set is unknown.
    */
   #symbolTable(value, at) {
-    const def = this.store.get('symbolSet', value, this.depth > 0 ? this.callOffset : at);
+    const def = this.store.get('symbolSet', value, this.resourceOffset(at));
     if (def) {
       def.table ??= decodeSymbolSet(def.bytes);
       return def.table;
@@ -1307,7 +1341,7 @@ export class Interpreter {
    * @returns {number|undefined} Type 0 to 2, or undefined for a built-in set.
    */
   #symbolSetType(value, at) {
-    return this.store.get('symbolSet', value, this.depth > 0 ? this.callOffset : at)?.bytes[5];
+    return this.store.get('symbolSet', value, this.resourceOffset(at))?.bytes[5];
   }
 
   /**
@@ -1322,13 +1356,14 @@ export class Interpreter {
     if (!this.#defines()) return;
     const st = this.store;
     const id = this.s.symbolSetId;
+    const where = this.resourceOffset(at);
     switch (v) {
-      case 0: st.removeAll('symbolSet', at, false); break;
-      case 1: st.removeAll('symbolSet', at, true); break;
-      case 2: st.remove('symbolSet', id, at); break;
+      case 0: st.removeAll('symbolSet', where, false); break;
+      case 1: st.removeAll('symbolSet', where, true); break;
+      case 2: st.remove('symbolSet', id, where); break;
       case 4:
       case 5: {
-        const ver = st.version('symbolSet', id, at);
+        const ver = st.version('symbolSet', id, where);
         if (ver) ver.permanent = v === 5;
         break;
       }
@@ -1403,31 +1438,36 @@ export class Interpreter {
     if (!this.#defines()) return;
     const s = this.s;
     const st = this.store;
+    const where = this.resourceOffset(at);
     switch (v) {
       // an ID assigned to a printer font goes with the downloaded fonts (IG 10-39)
-      case 0: st.removeAll('font', at, false); st.removeAll('fontRef', at, false); break;
-      case 1: st.removeAll('font', at, true); st.removeAll('fontRef', at, true); break;
-      case 2: st.remove('font', s.fontId, at); st.remove('fontRef', s.fontId, at); break;
-      case 3: st.get('font', s.fontId, at)?.deleteChar(s.charCode, at); break;
-      case 4: { const ver = st.version('font', s.fontId, at) ?? st.version('fontRef', s.fontId, at); if (ver) ver.permanent = false; break; }
-      case 5: { const ver = st.version('font', s.fontId, at) ?? st.version('fontRef', s.fontId, at); if (ver) ver.permanent = true; break; }
+      case 0: st.removeAll('font', where, false); st.removeAll('fontRef', where, false); break;
+      case 1: st.removeAll('font', where, true); st.removeAll('fontRef', where, true); break;
+      case 2: st.remove('font', s.fontId, where); st.remove('fontRef', s.fontId, where); break;
+      case 3: st.get('font', s.fontId, where)?.deleteChar(s.charCode, where); break;
+      case 4:
+      case 5: {
+        const ver = st.version('font', s.fontId, where) ?? st.version('fontRef', s.fontId, where);
+        if (ver) ver.permanent = v === 5;
+        break;
+      }
       case 6: {
         // the current font, also one chosen by characteristics, is copied to the ID, made
         // temporary, and a font that had the ID is deleted; nothing happens if the current font
         // has this ID already (IG 10-39)
         const current = this.#currentFont(at);
-        if (!current || (current.source === 'soft' && current.id === s.fontId)) break;
+        const sel = s.fontSel[s.activeFont];
+        if (!current || (current.source === 'soft' ? current.id : sel.refId) === s.fontId) break;
         if (current.source === 'soft') {
-          const f = st.get('font', current.id, at);
+          const f = st.get('font', current.id, where);
           if (!f) break;
-          st.remove('fontRef', s.fontId, at);
-          st.define('font', s.fontId, f.copy(s.fontId, at), at);
+          st.remove('fontRef', s.fontId, where);
+          st.define('font', s.fontId, f.copy(s.fontId, where), where);
         } else {
           // a printer font gets the ID without a copy (a scalable TrueType font in ROM): selecting
           // the ID selects it again
-          const sel = s.fontSel[s.activeFont];
-          st.remove('font', s.fontId, at);
-          st.define('fontRef', s.fontId, { sel: { ...sel, id: null } }, at);
+          st.remove('font', s.fontId, where);
+          st.define('fontRef', s.fontId, { sel: { ...sel, id: null, refId: null } }, where);
         }
         this.fontGen++;
         break;
@@ -1456,11 +1496,12 @@ export class Interpreter {
     if (!header.bitmap && header.format !== 15 && header.format !== 16) {
       this.report('unsupportedFontFormat', `Font ID ${this.s.fontId} is a ${header.scalable ? 'scalable' : ''} font of header format ${header.format}, which is not drawn yet`, t.offset, { key: `fmt${header.format}`, params: { format: header.format, id: this.s.fontId } });
     }
-    const font = new SoftFont(this.s.fontId, header, t.offset);
+    const where = this.resourceOffset(t.offset);
+    const font = new SoftFont(this.s.fontId, header, where);
     font.headerBytes = t.data.slice();
     font.headerOffset = t.offset;
-    this.store.remove('fontRef', this.s.fontId, t.offset);
-    this.store.define('font', this.s.fontId, font, t.offset);
+    this.store.remove('fontRef', this.s.fontId, where);
+    this.store.define('font', this.s.fontId, font, where);
   }
 
   /**
@@ -1474,12 +1515,13 @@ export class Interpreter {
       this.report('truncated', 'Character data is cut off', t.offset);
       return;
     }
-    const font = this.store.get('font', this.s.fontId, t.offset);
+    const where = this.resourceOffset(t.offset);
+    const font = this.store.get('font', this.s.fontId, where);
     if (!font) {
       this.report('invalidData', `Character for font ID ${this.s.fontId}, which has no header`, t.offset, { key: `nohdr${this.s.fontId}` });
       return;
     }
-    const err = font.addChar(this.s.charCode, t.data, t.offset);
+    const err = font.addChar(this.s.charCode, t.data, where);
     if (err) this.report('invalidData', err, t.offset, { key: err });
   }
 
@@ -1501,9 +1543,10 @@ export class Interpreter {
    */
   #text(bytes, start, length, offset, transparent = false, advances = null, single = false) {
     const s = this.s;
+    if (length > 0) s.capFloating = false;
     const font = this.#currentFont(offset);
     this.#notePageFont(font, offset);
-    const at = this.depth > 0 ? this.callOffset : offset;
+    const at = this.resourceOffset(offset);
     if (!font) {
       const sel = s.fontSel[s.activeFont];
       this.report('missingFont', sel.id !== null ? `Text printed with font ID ${sel.id}, which cannot be used` : 'Text printed with a font that cannot be used', offset, { key: `nofont${sel.id}`, params: { id: sel.id } });
@@ -1610,7 +1653,7 @@ export class Interpreter {
   #notePageFont(font, offset) {
     if (font?.id === null || font?.id === undefined) return;
     this.pageFonts.add(font.id);
-    const v = this.store.version('font', font.id, this.depth > 0 ? this.callOffset : offset);
+    const v = this.store.version('font', font.id, this.resourceOffset(offset));
     if (v) this.pageFontDefs.add(v.definedAt);
   }
 
@@ -1776,7 +1819,7 @@ export class Interpreter {
     const sel = s.fontSel[s.activeFont];
     // a font downloaded again with the same ID is another font (IG 7-14: the HMI follows the
     // characteristics of the font)
-    const key = font.soft ? `soft:${font.id}:${font.soft.definedAt}` : `${font.source}:${font.id}:${sel.typeface}:${sel.spacing}:${sel.pitch}:${sel.height}:${sel.style}:${sel.weight}`;
+    const key = font.soft ? `soft:${font.id}:${font.soft.definedAt}` : `${font.source}:${font.id}:${font.definedAt}:${sel.typeface}:${sel.spacing}:${sel.pitch}:${sel.height}:${sel.style}:${sel.weight}`;
     if (s.hmiFont === key || s.hmiFont === HMI_SET) return;
     // while indexing the width of a substitute may not be known yet: drawing asks again
     s.hmiFont = font.fixed || font.loaded ? key : null;
@@ -1802,7 +1845,7 @@ export class Interpreter {
     this.quiet = true;
     const font = this.#currentFont(at);
     this.quiet = before;
-    if (font) this.#fontHmi(font, this.depth > 0 ? this.callOffset : at);
+    if (font) this.#fontHmi(font, this.resourceOffset(at));
   }
 
   // ---------------------------------------------------------------- rectangles and patterns
@@ -1820,11 +1863,12 @@ export class Interpreter {
     // a fill with a pattern that does not exist is ignored (IG 16-16, 16-20)
     if (v === 2 && shadingPercent(s.areaPattern) === null) return;
     if (v === 3 && !crossHatch(s.areaPattern)) return;
-    if (v === 4 && !this.store.get('pattern', s.areaPattern, this.depth > 0 ? this.callOffset : offset)) {
+    if (v === 4 && !this.store.get('pattern', s.areaPattern, this.resourceOffset(offset))) {
       this.report('invalidData', `User pattern ${s.areaPattern} is not defined`, offset, { key: `pat${s.areaPattern}` });
       return;
     }
     this.marked = true;
+    s.capFloating = false;
     if (this.indexing) return;
     let paint;
     switch (v) {
@@ -1884,7 +1928,7 @@ export class Interpreter {
       image = crossHatch(id);
       dens = image ? density(image) : 1;
     } else if (type === 4) {
-      const pat = this.store.get('pattern', id, this.depth > 0 ? this.callOffset : at);
+      const pat = this.store.get('pattern', id, this.resourceOffset(at));
       if (pat) {
         image = pat;
         if (pat.colored) texels = patternColors(pat, s.palette);
@@ -1928,7 +1972,7 @@ export class Interpreter {
     }
     const { pattern, error } = decodeUserPattern(t.data);
     if (!pattern) this.report('invalidData', `Invalid pattern: ${error}`, t.offset, { key: error });
-    else this.store.define('pattern', this.s.areaPattern, pattern, t.offset);
+    else this.store.define('pattern', this.s.areaPattern, pattern, this.resourceOffset(t.offset));
   }
 
   /**
@@ -1941,11 +1985,12 @@ export class Interpreter {
     if (!this.#defines()) return;
     const st = this.store;
     const id = this.s.areaPattern;
-    if (v === 0) st.removeAll('pattern', at, false);
-    else if (v === 1) st.removeAll('pattern', at, true);
-    else if (v === 2) st.remove('pattern', id, at);
+    const where = this.resourceOffset(at);
+    if (v === 0) st.removeAll('pattern', where, false);
+    else if (v === 1) st.removeAll('pattern', where, true);
+    else if (v === 2) st.remove('pattern', id, where);
     else if (v === 4 || v === 5) {
-      const ver = st.version('pattern', id, at);
+      const ver = st.version('pattern', id, where);
       if (ver) ver.permanent = v === 5;
     }
   }
@@ -2175,6 +2220,7 @@ export class Interpreter {
     // rows sent past the height are clipped and do not move the cursor; a Y offset may move it
     // out of the raster area (IG 13-9)
     s.y = r.y + (height + r.beyond) * py;
+    s.capFloating = false;
     // a row transfer leaves the cursor at the left raster margin (IG 13-11)
     if (r.moved) s.x = r.x;
     if (height <= 0 || r.width <= 0) return;
@@ -2187,8 +2233,7 @@ export class Interpreter {
       // the white zeros black
       const white = blank.every((c) => c === 255);
       if (white && s.sourceTransparent) return;
-      const shows = blank.some((c, i) => rop3(s.rop, c, s.fgRGB?.[i] ?? 0, 255) !== 255);
-      if (shows) this.marked = true;
+      if (this.#showsOnWhite(blank, at)) this.marked = true;
     }
     if (this.indexing || this.textOnly) return;
     const stride = r.kind === 'bits' ? Math.ceil(r.width / 8) : r.kind === 'index' ? r.width : r.width * 3;
@@ -2212,6 +2257,32 @@ export class Interpreter {
       t: 'raster', x: ax, y: ay, q: r.q, fx, fy, width: r.width, height: r.rows, kind: r.kind, stride, data,
       palette: r.palette, paint: this.#paint(s.patternType, s.patternId, at), row: r.row, callRow: this.callRow,
     });
+  }
+
+  /**
+   * True if a source color printed with the current pattern and raster operation leaves
+   * something on a white page. The texture is the one of the pattern: white for `Esc*v1T`, the
+   * colors of a user pattern with colors of its own (IG 16-5, 16-10, Color TRM 5-5).
+   * @param {number[]} source Source color [r, g, b].
+   * @param {number} at Offset (for user patterns).
+   * @returns {boolean} Visible.
+   */
+  #showsOnWhite(source, at) {
+    const s = this.s;
+    const before = this.quiet;
+    this.quiet = true;
+    const p = this.#paint(s.patternType, s.patternId, at);
+    this.quiet = before;
+    const textures = [];
+    if (p.texels) for (let i = 0; i < p.texels.rgb.length; i += 3) textures.push(p.texels.rgb.subarray(i, i + 3));
+    else {
+      if (p.density > 0) textures.push(p.color);
+      if (p.density < 1) textures.push(WHITE);
+    }
+    // the white of a transparent pattern leaves the page alone unless the source is white
+    const keeps = p.pt && !source.every((c) => c === 255);
+    return textures.some((t) => !(keeps && t[0] === 255 && t[1] === 255 && t[2] === 255)
+      && source.some((c, i) => rop3(s.rop, c, t[i], 255) !== 255));
   }
 
   /**
@@ -2294,12 +2365,14 @@ export class Interpreter {
     const r = this.raster;
     const mark = this.#noteTransfer(r, t.offset);
     this.#rasterTransfer(r, t, lastPlane);
-    if (mark) mark.n = r.rows - mark.row;
+    if (mark && lastPlane) mark.n++;
   }
 
   /**
    * Notes a transfer of the open raster image while indexing, for the command inspector: a new
-   * mark when the method or the row is not the one the transfers before give.
+   * mark when the method or the row is not the one the transfers before give. The transfers of a
+   * mark take the same number of rows each: 1 as a rule, more with the strips of Configure
+   * Raster Data and adaptive blocks, 0 past the raster height.
    * @param {object} r Raster image.
    * @param {number} at Offset of the transfer.
    * @returns {object|null} The current mark, or null when not indexing.
@@ -2311,8 +2384,9 @@ export class Interpreter {
       this.store.rasterBlocks.push(r.block);
     }
     let mark = r.block.marks[r.block.marks.length - 1];
-    if (!mark || mark.method !== r.method || mark.row + mark.n !== r.rows) {
-      mark = { at, method: r.method, row: r.rows, n: 0 };
+    if (mark?.n === 1) mark.step = r.rows - mark.row; // as many rows as the first one took
+    if (!mark || mark.method !== r.method || mark.row + mark.n * mark.step !== r.rows) {
+      mark = { at, method: r.method, row: r.rows, n: 0, step: 1 };
       r.block.marks.push(mark);
     }
     return mark;
@@ -2497,7 +2571,7 @@ export class Interpreter {
     if (op === 4) s.macroId = name;
     else if (op === 5) {
       // nothing to associate: the job has no macro of that name, and the ID names one itself
-      const at = this.depth > 0 ? this.callOffset : t.offset;
+      const at = this.resourceOffset(t.offset);
       if (!this.store.get('macro', name, at) && this.store.get('macro', s.macroId, at)) return;
       if (s.macroId !== name) s.macroAlias = new Map(s.macroAlias).set(s.macroId, s.macroAlias?.get(name) ?? name);
     } else if (op === 21) this.#dropMacroAlias(s.macroId);
@@ -2622,7 +2696,7 @@ export class Interpreter {
       this.report('macroDepth', `Macro ${id} is nested deeper than ${MAX_MACRO_DEPTH} levels`, at);
       return;
     }
-    const m = this.store.get('macro', id, this.depth > 0 ? this.callOffset : at);
+    const m = this.store.get('macro', id, this.resourceOffset(at));
     if (!m) {
       this.report('unknownMacro', `Macro ${id} is not defined`, at, { key: `m${id}`, params: { id } });
       return;
@@ -2636,6 +2710,7 @@ export class Interpreter {
       this.callOffset = at;
       this.callRow = row;
       this.callEnd = at + length;
+      this.macroStep = 0;
       this.callReentry = this.#reentryAt(at);
       this.macroEjects = 0;
       // any macro may eject a page (FF, LF past the text area, a nested call): the following
@@ -2663,7 +2738,7 @@ export class Interpreter {
     if (saved) {
       // positions stay at their place on the page when the print direction returns (IG 7-12)
       if (how === 'call' && !reformatted) setPrintDirection(this.s, saved.printDirection);
-      const { x, y, posStack, overlay, paletteId, palette, paletteStack, savedPalettes } = this.s;
+      const { x, y, capFloating, posStack, overlay, paletteId, palette, paletteStack, savedPalettes } = this.s;
       // the stack and the store of palettes belong to the printer, not to the environment; only
       // the active palette and its ID return, in place of a stored one with this ID (Color TRM
       // 3-4, 3-8); a palette selected from the store goes back there
@@ -2675,6 +2750,9 @@ export class Interpreter {
         // the cursor, its stack and the overlay are not part of the saved environment (IG 18-4)
         this.s.x = reformatted ? 0 : x;
         this.s.y = reformatted ? this.s.topMargin : y;
+        this.s.capFloating = capFloating && !reformatted;
+        // a cursor that still floats follows the margins that are back
+        if (this.s.capFloating) homeCursor(this.s);
         this.s.posStack = posStack;
         this.s.overlay = overlay;
       }
@@ -2693,6 +2771,20 @@ function bitsAt(d, bit, n) {
   let v = 0;
   for (let b = bit; b < bit + n; b++) v = (v << 1) | (((d[b >> 3] ?? 0) >> (7 - (b & 7))) & 1);
   return v;
+}
+
+/**
+ * The printer's own font for a selection, as a candidate of the font selection: the typeface
+ * asked for, or Courier if the printer does not know it.
+ * @param {object} sel Selection.
+ * @returns {object} Candidate (see chooseFont()).
+ */
+function residentCandidate(sel) {
+  const info = typefaceInfo(sel.typeface);
+  return {
+    kind: 'resident', id: Infinity, symbolSet: null, spacing: info.name ? (info.cls === 'mono' ? 0 : 1) : sel.spacing,
+    scalable: true, pitch: sel.pitch, height: sel.height, style: sel.style, weight: sel.weight, typeface: info.name ? sel.typeface : 4099,
+  };
 }
 
 /** Job defaults that PJL environment variables set. */

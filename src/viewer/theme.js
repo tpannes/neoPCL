@@ -42,15 +42,6 @@ export function setTheme(theme) {
 }
 
 /**
- * The choice after the current one: system → light → dark → system.
- * @param {'light'|'dark'|null} [theme] Current choice (default: the stored one).
- * @returns {'light'|'dark'|null} Next choice.
- */
-export function nextTheme(theme = storedTheme()) {
-  return CYCLE[(CYCLE.indexOf(theme) + 1) % CYCLE.length];
-}
-
-/**
  * Calls a function whenever the theme in effect may have changed.
  * @param {(theme: 'light'|'dark') => void} fn Listener.
  * @returns {() => void} Removes the listener.

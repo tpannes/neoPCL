@@ -22,7 +22,7 @@ import {
 import { arcPoints, bezierPoints, dashPolyline, strokePolyline } from './geometry.js';
 import { U } from '../pcl/state.js';
 import { crossHatch, density } from '../color/patterns.js';
-import { componentsToRGB, defaultCidPalette } from '../color/color.js';
+import { defaultCidPalette, penToRGB, setPenRange, wrapPen } from '../color/color.js';
 import { outlinePolygons } from '../fonts/truetype.js';
 
 /** Instructions that are accepted without effect on a page image. */
@@ -32,18 +32,6 @@ const IGNORED = new Set(['CO', 'RP', 'QL', 'PS', 'OI', 'OP', 'OW', 'OE', 'OS', '
 const POLYGON_MODE = new Set(['DF', 'IN', 'AA', 'AR', 'AT', 'BR', 'BZ', 'CI', 'PA', 'PD', 'PE', 'PR', 'PU', 'RT', 'PM', 'CO', 'DT']);
 /** Instructions that move the carriage return point to the pen (TRM 23-5; PD and PU with points do too). */
 const CR_POINT = new Set(['AA', 'AR', 'AT', 'RT', 'BZ', 'BR', 'DF', 'DI', 'DR', 'DV', 'IN', 'LO', 'PA', 'PE', 'PR', 'RO']);
-
-/**
- * Pen of the palette a pen number stands for: numbers beyond the palette wrap around the pens
- * other than 0 (Color TRM 7-17, SP).
- * @param {number} pen Pen number.
- * @param {number} n Pens of the palette.
- * @returns {number} Pen number below n.
- */
-function wrapPen(pen, n) {
-  if (pen < n) return pen;
-  return n <= 2 ? 1 : ((pen - 1) % (n - 1)) + 1;
-}
 
 /** Width of character edges (CF) as a share of the font size; the manual leaves it open. */
 const EDGE_WIDTH = 0.02;
@@ -151,6 +139,8 @@ export class HpglContext {
       const [x, y] = toPage(gl, s.pf, gl.pen[0], gl.pen[1]);
       this.interp.setCursorAtDirectionZero(Math.max(0, Math.min(s.oriW, x)), Math.max(0, Math.min(s.oriH, y)));
     } else if (gl.savedCursor) [s.x, s.y] = gl.savedCursor;
+    // what HP-GL/2 has drawn is printable data: the cursor no longer floats (IG 8-6)
+    if (this.interp.marked) s.capFloating = false;
   }
 
   /**
@@ -358,10 +348,8 @@ export class HpglContext {
     }
     if (this.#locked('CR')) return;
     // the references are those of the palette, which PCL (CID, Esc*v#I) uses too (IG 14-31)
-    const p = this.#programmable();
     const r = a.length ? a : [0, 255, 0, 255, 0, 255];
-    p.black = [r[0], r[2], r[4]];
-    p.white = [r[1], r[3], r[5]];
+    setPenRange(this.#programmable(), [r[0], r[2], r[4]], [r[1], r[3], r[5]]);
   }
 
   /**
@@ -710,7 +698,7 @@ export class HpglContext {
     const n = Math.trunc(id);
     if (type === 2) return this.gl.rf[n] ?? 1;
     const img = type === 21 ? crossHatch(n)
-      : type === 22 ? this.interp.store.get('pattern', n, this.interp.depth > 0 ? this.interp.callOffset : this.at) : null;
+      : type === 22 ? this.interp.store.get('pattern', n, this.interp.resourceOffset(this.at)) : null;
     return img ? density(img) : 1;
   }
 
@@ -1581,7 +1569,7 @@ export class HpglContext {
       return;
     }
     // in the color range of the palette (CR or the references of its CID)
-    p.colors[pen] = componentsToRGB(p, [a[1], a[2], a[3]]).map((v) => Math.round(v));
+    p.colors[pen] = penToRGB(p, [a[1], a[2], a[3]]);
   }
 
   // ---------------------------------------------------------------- labels
@@ -1775,7 +1763,8 @@ export class HpglContext {
       }
     }
     flush();
-    this.interp.marked = this.interp.marked || text.some((c) => c > 0x20);
+    // nothing is drawn without a pen (TRM 22-38); TD 1 prints the control codes too (TRM 23-86)
+    if (gl.sp !== null && text.some((c) => (L.td !== 0 ? c !== 0x20 : c > 0x20))) this.interp.marked = true;
     // CF (TRM 23-20): 2 and 3 fill with the current fill type; the edges have a pen of their own
     const minW = Math.max(1, size / 20);
     if (out.fill.length) this.#emit(out.fill, 'nonzero', this.#paint(this.#penColor(gl.sp ?? 0), L.cf.mode >= 2 ? this.#fillDensity() : 1), minW);
@@ -1934,7 +1923,7 @@ export class HpglContext {
    * @returns {number} Glyph index.
    */
   #glyphIndex(font, c) {
-    if (font.gid) return font.gid(c, this.at) || 0;
+    if (font.gid) return font.gid(c, this.interp.resourceOffset(this.at)) || 0;
     const cp = font.unicode ? font.unicode[c] : c;
     if (cp === undefined || cp === 0xffff) return 0;
     return font.ttf.glyphIndex(cp);
@@ -1978,7 +1967,7 @@ export class HpglContext {
    */
   #glyphPolys(f, c, x, y, ax, polys) {
     // of a downloaded font the glyphs it has here
-    const ttf = f.font?.ttfAt?.(this.at) ?? f.font?.ttf;
+    const ttf = f.font?.ttfAt?.(this.interp.resourceOffset(this.at)) ?? f.font?.ttf;
     if (!ttf || !f.emDots) return; // a height of 0 leaves nothing to draw
     const g = this.#glyphIndex(f.font, c);
     if (!g) return;

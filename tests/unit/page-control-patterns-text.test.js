@@ -80,7 +80,7 @@ function at(w, x, y) {
 }
 
 test('line spacing 0 is the default of 6 lines per inch (IG 7-15)', async () => {
-  for (const [lpi, ys] of [[0, [375, 475]], [6, [375, 475]], [8, [375, 450]]]) {
+  for (const [lpi, ys] of [[0, [375, 475]], [6, [375, 475]], [8, [356.25, 431.25]]]) {
     await inspect(bytes(esc('E'), esc(`&l${lpi}D`), 'A\r\nB\f'), async (j) => {
       assert.deepEqual((await j.displayList(1)).marks.map((m) => m.y), ys, `${lpi} lpi`);
     });

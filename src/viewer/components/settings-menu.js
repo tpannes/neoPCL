@@ -92,13 +92,15 @@ export class SettingsMenu extends HTMLElement {
     this.languages.addEventListener('change', (e) => setLanguage(e.target.value));
     this.panel.append(this.languages.parentElement, this.themes.parentElement, this.#dialogSection());
     this.append(this.button, this.panel);
-    this.addEventListener('keydown', (e) => {
+    // On the document and before all others: the focus may have left the open panel (a click on a
+    // title, Tab past the last item).
+    document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || this.panel.hidden) return;
       // Only the panel closes: Escape also ends other modes (tracing on the page).
       e.stopPropagation();
       this.toggle(false);
       this.button.focus();
-    });
+    }, true);
     document.addEventListener('pointerdown', (e) => {
       if (!this.contains(e.target) && !e.target.closest?.('dialog')) this.toggle(false);
     });

@@ -16,7 +16,8 @@
  *    S = bar, left, bar, right, bar.
  * 5. Four shapes T, E, S, T of similar height, side by side on one line and in this order form
  *    the word. The letters always run in the reading direction of the page (left to right,
- *    upright), so only this direction is checked.
+ *    upright), so only this direction is checked: the strokes of a landscape page are turned to it
+ *    first.
  * 6. The word may be cut off at the edge of the printable area: the first T may lack the left
  *    part of its bar (and the edge that closes its outline there), the last T the right part.
  *    Such a T is drawn again with the cut side closed; its stem may then be off center (bar,
@@ -26,7 +27,8 @@
  *    of a line cut at the edge of the printable area).
  *
  * Only the complete word counts; single letters, other words and longer ones ("TESTE") are left
- * alone. A line of the page of the same kind, width and color that touches a letter cannot be told
+ * alone, also when the other letters are drawn in another way. Words are looked for in the finest
+ * grouping first; a coarser one looks only outside of the words found. A line of the page of the same kind, width and color that touches a letter cannot be told
  * from it: then the word is not found.
  */
 
@@ -39,26 +41,38 @@ const WORD = ['T', 'E', 'S', 'T'];
 /** Rows of a T cut off far on one side: the stem is no longer in the middle of the bar. */
 const CUT_T = { left: 'FL', right: 'FR' };
 
+/** Turns a point of the sheet to the reading direction of a page, by orientation (Esc&l#O). */
+const TURN = [(x, y) => [x, y], (x, y) => [-y, x], (x, y) => [-x, -y], (x, y) => [y, -x]];
+
 /**
  * Collects the straight strokes of the marks.
  * @param {object[]} marks Display list (rectangles and paths; other marks are ignored).
- * @returns {{x1: number, y1: number, x2: number, y2: number, hw: number, item: number}[]} Strokes
- *   (hw = half the stroke width).
+ * @param {number} orientation Orientation of the page (0–3).
+ * @returns {{x1: number, y1: number, x2: number, y2: number, hw: number, thick: number,
+ *   item: number}[]} Strokes in the reading direction (hw = half the stroke width, 0 for the edge
+ *   of a path; thick = width of the line the stroke or edge belongs to, 0 if not known).
  */
-function strokes(marks) {
+function strokes(marks, orientation) {
+  const turn = TURN[orientation & 3];
+
   const out = [];
   for (const [item, m] of marks.entries()) {
     if (m.t === 'rect') {
       if (!(m.w > 0 && m.h > 0)) continue;
-      if (m.w >= m.h) out.push({ x1: m.x, y1: m.y + m.h / 2, x2: m.x + m.w, y2: m.y + m.h / 2, hw: m.h / 2, item });
-      else out.push({ x1: m.x + m.w / 2, y1: m.y, x2: m.x + m.w / 2, y2: m.y + m.h, hw: m.w / 2, item });
+      const [cx, cy] = [m.x + m.w / 2, m.y + m.h / 2];
+      const [x1, y1, x2, y2] = m.w >= m.h ? [...turn(m.x, cy), ...turn(m.x + m.w, cy)] : [...turn(cx, m.y), ...turn(cx, m.y + m.h)];
+      const thick = Math.min(m.w, m.h);
+      out.push({ x1, y1, x2, y2, hw: thick / 2, thick, item });
     } else if (m.t === 'path' && m.polys) {
       // more edges than the whole word can have
       if (m.polys.reduce((n, p) => n + p.length / 2, 0) > WORD.length * MAX_LETTER_STROKES) continue;
       for (const p of m.polys) {
         for (let i = 0; i < p.length; i += 2) {
           const j = (i + 2) % p.length;
-          if (p[i] !== p[j] || p[i + 1] !== p[j + 1]) out.push({ x1: p[i], y1: p[i + 1], x2: p[j], y2: p[j + 1], hw: 0, item });
+          if (p[i] === p[j] && p[i + 1] === p[j + 1]) continue;
+          const [x1, y1, x2, y2] = [...turn(p[i], p[i + 1]), ...turn(p[j], p[j + 1])];
+          // (filled areas have a width of 1 or 2 dots at most, which says nothing about them)
+          out.push({ x1, y1, x2, y2, hw: 0, thick: m.minW > 2 ? m.minW : 0, item });
         }
       }
     }
@@ -153,6 +167,8 @@ function shapes(list) {
   const box = list.map((s) => bounds([s]));
   // Strokes touch when their edges are closer than a tenth of the wider stroke (at least 1 unit).
   const reach = (a, b) => Math.max(1, 0.1 * Math.max(a.hw, b.hw) * 2);
+  // a stroke left behind by this much touches none of those that follow, however wide they are
+  const farthest = list.reduce((r, s) => Math.max(r, reach(s, s)), 1);
   const order = list.map((_, i) => i).sort((a, b) => box[a].minX - box[b].minX);
   const active = [];
   for (const i of order) {
@@ -161,8 +177,8 @@ function shapes(list) {
       const j = active[k];
       const bj = box[j];
       const r = reach(list[i], list[j]);
-      if (bj.maxX + r < bi.minX) { active.splice(k, 1); continue; }
-      if (bj.minY - r > bi.maxY || bj.maxY + r < bi.minY || find(i) === find(j)) continue;
+      if (bj.maxX + farthest < bi.minX) { active.splice(k, 1); continue; }
+      if (bj.maxX + r < bi.minX || bj.minY - r > bi.maxY || bj.maxY + r < bi.minY || find(i) === find(j)) continue;
       const a = list[i];
       const b = list[j];
       if (strokeDistance(a, b) <= r) parent[find(i)] = find(j);
@@ -210,7 +226,7 @@ function letter(shape, b, cut = null) {
   if (!(w > 0 && h > 0) || w > 2 * h || h > 5 * w) return null;
   // Grid cells: at most 1/40 of the height, smaller for thin strokes (so every bar spans at least
   // two rows), but never more than 120 rows.
-  const thin = Math.min(...shape.map((s) => s.hw * 2).filter((x) => x > 0), Infinity);
+  const thin = Math.min(...shape.map((s) => s.thick).filter((x) => x > 0), Infinity);
   const cell = Math.max(h / 120, Math.min(h / 40, thin / 1.2));
   const cols = Math.max(1, Math.ceil(w / cell));
   const rows = Math.max(1, Math.ceil(h / cell));
@@ -246,7 +262,8 @@ function letter(shape, b, cut = null) {
     if (r > 0) stack.push(i - cols);
     if (r < rows - 1) stack.push(i + cols);
   }
-  // Classify the rows.
+  // Classify the rows. Runs of a twentieth of the width are noise, unless the strokes are that thin.
+  const least = Math.max(1, Math.min(0.05 * cols, thin / cell));
   const kinds = [];
   for (let r = 0; r < rows; r++) {
     const runs = [];
@@ -255,7 +272,7 @@ function letter(shape, b, cut = null) {
       const on = c < cols && !outside[r * cols + c];
       if (on && start < 0) start = c;
       if (!on && start >= 0) {
-        if (c - start >= Math.max(1, 0.05 * cols)) runs.push([start / cols, c / cols]);
+        if (c - start >= least) runs.push([start / cols, c / cols]);
         start = -1;
       }
     }
@@ -302,33 +319,97 @@ const originKey = (m) => [colorKey(m), m.callRow].join('|');
 const styleKey = (m) => [originKey(m), m.t, Math.round(m.t === 'rect' ? Math.min(m.w, m.h) : m.minW ?? 0)].join('|');
 
 /**
+ * Splits strokes into groups by a key of their marks.
+ * @param {object[]} list Strokes.
+ * @param {(s: object) => string} key Key of a stroke.
+ * @returns {object[][]} Groups.
+ */
+function groupStrokes(list, key) {
+  const groups = new Map();
+  for (const s of list) {
+    const k = key(s);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(s);
+  }
+  return [...groups.values()];
+}
+
+/**
  * Finds the marks that draw the word "TEST" on a page.
  * @param {object[]} marks Display list (rectangles, paths and others; others are ignored).
+ * @param {number} [orientation] Orientation of the page (0 portrait, 1 landscape, 2 and 3 the
+ *   reversed ones), which gives the reading direction.
  * @returns {Set<number>} Indexes of the marks that belong to the word (empty if there is none).
  */
-export function findTestPrint(marks) {
-  const list = strokes(marks ?? []);
+export function findTestPrint(marks, orientation = 0) {
+  const list = strokes(marks ?? [], orientation);
+  const keys = [styleKey, originKey, colorKey].map((key) => (s) => key(marks[s.item]));
+  const words = [];
+  let rest = list;
   let before = 0;
-  for (const key of [styleKey, originKey, colorKey]) {
-    const groups = new Map();
-    for (const s of list) {
-      const k = key(marks[s.item]);
-      if (!groups.has(k)) groups.set(k, []);
-      groups.get(k).push(s);
-    }
+  for (const key of keys) {
+    const groups = groupStrokes(rest, key);
     // The same groups again give nothing new.
-    if (groups.size === before) continue;
-    before = groups.size;
-    const words = [...groups.values()].flatMap(findWords);
-    if (words.length) return wordItems(marks, list, words);
+    if (groups.length === before) continue;
+    before = groups.length;
+    const found = groups.flatMap(findWords).filter((word) => !inLongerWord(word, list, keys));
+    if (!found.length) continue;
+    words.push(...found);
+    // go on outside of the words found: a coarser grouping would join them with lines nearby
+    const areas = found.map((word) => bounds(word.flatMap((l) => l.g)));
+    rest = rest.filter((s) => {
+      const b = bounds([s]);
+      return !areas.some((a) => b.minX <= a.maxX && b.maxX >= a.minX && b.minY <= a.maxY && b.maxY >= a.minY);
+    });
+    before = 0;
   }
-  return new Set();
+  return words.length ? wordItems(marks, list, words) : new Set();
+}
+
+/**
+ * Tells whether a word found is part of a longer one ("TESTE"): there is a letter right before or
+ * after it, whatever it is and however it is drawn.
+ * @param {{g: object[], b: object, h: number, cy: number}[]} word Letters of the word.
+ * @param {object[]} list All strokes of the page.
+ * @param {((s: object) => string)[]} keys Groupings, finest first.
+ * @returns {boolean} True if it is.
+ */
+function inLongerWord(word, list, keys) {
+  const [first] = word;
+  const last = word.at(-1);
+  const { h } = first;
+  const gap = Math.max(...word.slice(1).map((l, i) => l.b.minX - word[i].b.maxX));
+  const near = Math.max(0.25 * h, 2 * gap);
+  const beside = (b, from) => Math.abs((b.minY + b.maxY) / 2 - first.cy) <= 0.3 * h && Math.abs(b.maxY - b.minY - h) <= 0.25 * h
+    && [first.b.minX - b.maxX, b.minX - last.b.maxX].some((d) => d >= from && d <= near);
+  const own = new Set(word.flatMap((l) => l.g));
+  // strokes that can belong to a letter there
+  const reach = near + 2 * h;
+  const around = list.filter((s) => {
+    const b = bounds([s]);
+    return b.maxX >= first.b.minX - reach && b.minX <= last.b.maxX + reach && b.maxY >= first.cy - h && b.minY <= first.cy + h;
+  });
+  const others = around.filter((s) => !own.has(s));
+  // letters of two strokes and more, also when a line of another kind crosses them
+  for (const key of [...keys, () => '']) {
+    for (const g of groupStrokes(others, key).flatMap(shapes)) {
+      const b = bounds(g);
+      if (g.length >= 2 && b.maxY - b.minY <= 5 * (b.maxX - b.minX) && beside(b, -0.1 * h)) return true;
+    }
+  }
+  // a single bar (I) only when it stands alone: not the side of a frame or a piece of a letter
+  return shapes(around).some((g) => {
+    if (g.some((s) => own.has(s))) return false;
+    const b = bounds(g);
+    return b.maxX - b.minX <= 0.4 * h && beside(b, 0);
+  });
 }
 
 /**
  * Finds the word among strokes.
  * @param {object[]} list Strokes.
- * @returns {{g: object[], b: object}[][]} Words: the strokes and the box of every letter.
+ * @returns {{g: object[], b: object, h: number, cy: number}[][]} Words: the strokes, the box, the
+ *   height and the middle of every letter.
  */
 function findWords(list) {
   if (list.length < 8 || list.length > MAX_STROKES) return [];
@@ -357,7 +438,6 @@ function findWords(list) {
   for (const first of letters.filter((l) => fits(l, 0))) {
     const word = [first];
     const inLine = (l) => !word.includes(l) && Math.abs(l.cy - first.cy) <= 0.3 * first.h && Math.abs(l.h - first.h) <= 0.25 * first.h;
-    const gaps = [];
     for (let k = 1; k < WORD.length; k++) {
       const prev = word.at(-1);
       const gap = (l) => l.b.minX - prev.b.maxX;
@@ -365,14 +445,9 @@ function findWords(list) {
         .filter((l) => inLine(l) && l.b.minX > prev.b.minX && gap(l) <= first.h && gap(l) >= -0.1 * first.h)
         .sort((a, b) => a.b.minX - b.b.minX)[0];
       if (!next || !fits(next, k)) break;
-      gaps.push(gap(next));
       word.push(next);
     }
-    if (word.length < WORD.length) continue;
-    // A letter right before or after it, whatever it is: another, longer word.
-    const near = Math.max(0.25 * first.h, 2 * Math.max(...gaps));
-    const longer = fit.some((l) => inLine(l) && [first.b.minX - l.b.maxX, l.b.minX - word.at(-1).b.maxX].some((d) => d >= -0.1 * first.h && d <= near));
-    if (!longer) words.push(word);
+    if (word.length === WORD.length) words.push(word);
   }
   return words;
 }

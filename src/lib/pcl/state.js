@@ -100,7 +100,7 @@ export function pageSize(code, custom = null) {
 /** Page size codes for PJL PAPER names. */
 export const PJL_PAPER = Object.freeze({
   LETTER: 2, LEGAL: 3, EXECUTIVE: 1, LEDGER: 6, A5: 25, A4: 26, A3: 27, JISB5: 45, B5: 45, JISB4: 46,
-  MONARCH: 80, COM10: 81, DL: 90, C5: 91,
+  MONARCH: 80, COM10: 81, DL: 90, C5: 91, JPOST: 71, JPOSTD: 72, CUSTOM: 101,
 });
 
 /**
@@ -110,12 +110,14 @@ export const PJL_PAPER = Object.freeze({
  * @returns {object} New state.
  */
 export function createState(defaults = {}) {
+  // {width, length} in U from Esc&f#I / Esc&f#J or PJL PAPERWIDTH / PAPERLENGTH, for the custom
+  // page sizes
+  const customSize = defaults.customSize?.width > 0 && defaults.customSize?.length > 0 ? { ...defaults.customSize } : null;
   const s = {
-    // page format
-    pageSize: defaults.pageSize ?? 26, // printer default when the job sets none: A4 (European printers)
-    // {width, length} in U from Esc&f#I / Esc&f#J or PJL PAPERWIDTH / PAPERLENGTH, for the
-    // custom page sizes
-    customSize: defaults.customSize?.width > 0 && defaults.customSize?.length > 0 ? { ...defaults.customSize } : null,
+    // page format; printer default when the job sets none, or a custom size without its
+    // dimensions: A4 (European printers)
+    pageSize: pageSize(defaults.pageSize ?? 26, customSize) ? defaults.pageSize ?? 26 : 26,
+    customSize,
     orientation: defaults.orientation ?? 0, // 0 portrait, 1 landscape, 2 reverse portrait, 3 reverse landscape
     printDirection: 0, // degrees counter-clockwise (Esc&a#P), relative to the orientation
     paperSource: 1,
@@ -134,6 +136,9 @@ export function createState(defaults = {}) {
     perforationSkip: true,
     // cursor in U, logical page coordinates (y measured from the top of the logical page)
     x: 0, y: 0,
+    // true until printable data or a cursor command arrives: the cursor then follows the margins
+    // and the line spacing (floating CAP, IG 3-8, 8-6)
+    capFloating: true,
     posStack: [],
     // advance of the last printed character and a pending proportional overstrike after a
     // backspace ({prevX, prevAdv, at, y} in U), for BS (TRM 6-9)
@@ -311,17 +316,21 @@ export function setPrintDirection(s, dir) {
   s.topMargin = Math.max(0, Math.min(a[1], b[1]));
   const len = Math.max(a[1], b[1]) - s.topMargin;
   s.textLength = s.vmi > 0 ? Math.max(1, Math.floor(len / s.vmi + 1e-6)) : s.textLength;
+  // a floating cursor stays at the first line of the text area (IG 7-12)
+  if (s.capFloating) homeCursor(s);
 }
 
 /**
  * Moves the cursor to the first line of a new page (IG 8-2: left margin, at the baseline of the
- * first line, 3/4 of the VMI below the top margin).
+ * first line, 3/4 of the VMI below the top margin). From there it floats with the margins and
+ * the line spacing until printable data or a cursor command fixes it (IG 8-6).
  * @param {object} s State.
  * @returns {void}
  */
 export function homeCursor(s) {
   s.x = s.leftMargin;
   s.y = s.topMargin + 0.75 * s.vmi;
+  s.capFloating = true;
 }
 
 /**

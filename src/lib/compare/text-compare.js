@@ -16,21 +16,24 @@ const MAX_CELLS = 16e6;
 /**
  * The words of a page text with the boxes they cover.
  * @param {{text: string, runs: {start: number, text: string, boxes: number[][]}[]}} pt Page text.
- * @returns {{text: string, box: number[]}[]} Words in reading order; box [x0, y0, x1, y1] in
- *   device dots.
+ * @returns {{text: string, box: number[], line: number}[]} Words in reading order; box
+ *   [x0, y0, x1, y1] in device dots, and the number of the text line.
  */
 export function pageWords(pt) {
   const boxes = new Array(pt.text.length);
   for (const run of pt.runs) for (let i = 0; i < run.text.length; i++) boxes[run.start + i] = run.boxes[i];
   const words = [];
+  let line = 0;
+  let from = 0;
   for (const m of pt.text.matchAll(/\S+/gu)) {
+    for (; from < m.index; from++) if (pt.text[from] === '\n') line++;
     let box = null;
     for (let i = m.index; i < m.index + m[0].length; i++) {
       const b = boxes[i];
       if (!b) continue;
       box = box ? [Math.min(box[0], b[0]), Math.min(box[1], b[1]), Math.max(box[2], b[2]), Math.max(box[3], b[3])] : [...b];
     }
-    if (box) words.push({ text: m[0], box });
+    if (box) words.push({ text: m[0], box, line });
   }
   return words;
 }
@@ -116,18 +119,22 @@ export function compareTexts(a, b, o) {
   const wb = b ? keep(pageWords(b)) : [];
   const box = (words) => {
     if (!words.length) return null;
-    const x0 = Math.min(...words.map((x) => x.box[0]));
-    const y0 = Math.min(...words.map((x) => x.box[1]));
-    const x1 = Math.max(...words.map((x) => x.box[2]));
-    const y1 = Math.max(...words.map((x) => x.box[3]));
+    let [x0, y0, x1, y1] = words[0].box;
+    for (const x of words) {
+      x0 = Math.min(x0, x.box[0]);
+      y0 = Math.min(y0, x.box[1]);
+      x1 = Math.max(x1, x.box[2]);
+      y1 = Math.max(y1, x.box[3]);
+    }
     return { x: x0 / o.frame.w, y: y0 / o.frame.h, w: (x1 - x0) / o.frame.w, h: (y1 - y0) / o.frame.h };
   };
   // a change that spans lines is marked per line, so the box does not cover the lines between
+  // (lines of the text: on a landscape page they run along the sheet)
   const lines = (words) => {
     const out = [];
     for (const x of words) {
       const last = out.at(-1);
-      if (last && Math.abs(last.at(-1).box[1] - x.box[1]) < (x.box[3] - x.box[1]) / 2) last.push(x);
+      if (last && last[0].line === x.line) last.push(x);
       else out.push([x]);
     }
     return out.map(box);
@@ -185,9 +192,26 @@ export function compareJobs(a, b) {
   return Object.keys(fa).map((key) => ({ key, left: fa[key] ?? null, right: fb[key] ?? null, same: same(fa[key], fb[key]) }));
 }
 
+/** Smallest difference of two paper sizes in millimetres (half a device dot). */
+const PAPER_STEP = 0.02;
+
 /**
- * Compares the settings of two pages: paper, orientation, duplex, sheet side, tray, copies,
- * language.
+ * The papers of two pages as text; sizes less than a millimetre apart show their decimals.
+ * @param {{name: string, exactMm: number[]}|null} a Left paper size, or null.
+ * @param {{name: string, exactMm: number[]}|null} b Right paper size, or null.
+ * @returns {(string|null)[]} Left and right text; equal only if the papers are.
+ */
+function papers(a, b) {
+  const texts = (digits) => [a, b].map((s) => (s ? `${s.name} (${s.exactMm.map((v) => v.toFixed(digits)).join(' × ')} mm)` : null));
+  const differ = a && b && a.exactMm.some((v, i) => Math.abs(v - b.exactMm[i]) >= PAPER_STEP);
+  let out = texts(0);
+  for (let digits = 1; differ && out[0] === out[1]; digits++) out = texts(digits);
+  return out;
+}
+
+/**
+ * Compares the settings of two pages: paper, orientation, duplex, sheet side, tray, media type and
+ * output bin (PCL XL), copies, language.
  * @param {object|null} a Left page details (Job.pageDetails), or null for a missing page.
  * @param {object|null} b Right page details, or null.
  * @returns {{key: string, left: any, right: any}[]} The settings that differ (none when a page is
@@ -195,16 +219,19 @@ export function compareJobs(a, b) {
  */
 export function comparePageFacts(a, b) {
   if (!a || !b) return [];
-  const facts = (p) => ({
-    paper: p.size ? `${p.size.name} (${p.size.widthMm} × ${p.size.heightMm} mm)` : null,
+  const [paperA, paperB] = papers(a.size, b.size);
+  const facts = (p, paper) => ({
+    paper,
     orientation: p.orientation,
     duplex: p.duplex,
     side: p.side ?? null,
     mediaSource: p.paperSourceName ? `${p.paperSourceName} (${p.paperSource})` : p.paperSource ?? null,
+    mediaType: p.xl?.mediaType || null,
+    mediaDestination: (p.xl?.mediaDestination !== 'eDefaultDestination' && p.xl?.mediaDestination) || null,
     copies: p.copies,
     language: p.xl ? 'pclxl' : p.language ?? 'pcl5',
   });
-  const fa = facts(a);
-  const fb = facts(b);
+  const fa = facts(a, paperA);
+  const fb = facts(b, paperB);
   return Object.keys(fa).filter((key) => !same(fa[key], fb[key])).map((key) => ({ key, left: fa[key], right: fb[key] }));
 }

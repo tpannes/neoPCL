@@ -83,7 +83,8 @@ export function locatePart(text, part) {
 }
 
 /**
- * Finds every occurrence of a normalized part in a piece of original text (see locatePart).
+ * Finds every occurrence of a normalized part in a piece of original text (see locatePart), also
+ * those that overlap the one before ("ana" twice in "banana").
  * @param {string} text Original text.
  * @param {string} part Normalized part.
  * @returns {{start: number, end: number}[]} Offsets (UTF-16 code units) in `text`, in order.
@@ -101,7 +102,9 @@ export function locateParts(text, part) {
     offset += ch.length;
   }
   const out = [];
-  for (let at = normalized.indexOf(part); at >= 0; at = normalized.indexOf(part, at + part.length)) {
+  for (let at = normalized.indexOf(part); at >= 0; at = normalized.indexOf(part, at + 1)) {
+    // a letter that is two when compared ("ß" is "ss") starts one occurrence only
+    if (out.length && out[out.length - 1].start === starts[at]) continue;
     out.push({ start: starts[at], end: ends[at + part.length - 1] });
   }
   return out;

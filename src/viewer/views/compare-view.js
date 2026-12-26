@@ -41,6 +41,7 @@ const FACT_KEYS = {
   duplex: 'details.duplex', resolution: 'details.resolution', paper: 'details.paper', mediaSource: 'details.source',
   orientation: 'details.orientation', jobName: 'compare.fact.jobName', softFonts: 'details.fonts',
   printerFonts: 'compare.fact.printerFonts', macros: 'details.macros', side: 'compare.fact.side',
+  mediaType: 'details.mediaType', mediaDestination: 'compare.fact.mediaDestination',
 };
 
 /**
@@ -75,11 +76,20 @@ export class CompareView {
     this.jobFacts = null;
     /** Index of the text change marked on the pages, or -1. */
     this.focus = -1;
-    /** @type {Map<number, {changed: number, boxes: object[], text: object[], facts: object[]}>} Background results per pair. */
+    /**
+     * Background results per pair; failed: the pages could not be compared.
+     * @type {Map<number, {changed: number, boxes: object[], text: object[], facts: object[], failed?: boolean}>}
+     */
     this.results = new Map();
     /** Counts the comparisons started: an answer for an earlier pair or zoom is out of date. */
     this.gen = 0;
     this.drawGen = 0;
+    /** Whether the pages on screen are drawn. */
+    this.drawn = false;
+    /** @type {(Promise<object> & {requestId: number})|null} The drawing under way. */
+    this.drawReq = null;
+    /** @type {(() => void)|null} Ends drawing an area without keeping it. */
+    this.endPick = null;
     this.#build();
   }
 
@@ -142,8 +152,13 @@ export class CompareView {
     this.changesRail = panelRail('right', 'compare.showChanges', () => this.showChanges(true));
     this.body = el('div', { className: 'compare-body' }, el('div', { className: 'compare-side-list' }, this.summary, this.list), this.pane, this.changesPanel, this.changesRail);
     this.element = el('section', { className: 'compare', attrs: { hidden: '' } }, this.bar, this.body, this.empty);
+    // fitted to the width, the pages follow the pane: once per frame, and only if its width changed
+    let frame = 0;
     new ResizeObserver(() => {
-      if (!this.element.hidden && this.zoom === null) this.#draw();
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (!this.element.hidden && this.zoom === null && this.pane.clientWidth !== this.paneWidth) this.#draw();
+      });
     }).observe(this.pane);
     this.pages.addEventListener('pointerdown', (e) => this.#pickStart(e));
     document.addEventListener('keydown', (e) => {
@@ -227,6 +242,7 @@ export class CompareView {
     this.leftId = leftId;
     this.rightId = rightId;
     this.current = 1;
+    this.pairs = [];
     this.#fillJobs();
     this.invalidate();
     this.pane.scrollTop = 0;
@@ -312,7 +328,7 @@ export class CompareView {
   /**
    * State of a page pair.
    * @param {number} n Position of the pair.
-   * @returns {'pending'|'same'|'changed'|'onlyLeft'|'onlyRight'} State.
+   * @returns {'pending'|'same'|'changed'|'onlyLeft'|'onlyRight'|'failed'} State.
    */
   #state(n) {
     if (!this.matched) return 'pending';
@@ -321,25 +337,41 @@ export class CompareView {
     if (!left) return 'onlyRight';
     const r = this.results.get(n);
     if (!r) return 'pending';
+    if (r.failed) return 'failed';
     return r.changed || r.facts?.length ? 'changed' : 'same';
   }
 
   /**
-   * Matches the pages and compares them again (other jobs, user fonts, hidden test print).
+   * The pages or texts of a job changed (user fonts, code pages).
+   * @param {number} jobId Job id.
+   * @returns {void}
+   */
+  jobChanged(jobId) {
+    if (jobId === this.leftId || jobId === this.rightId) this.invalidate();
+  }
+
+  /**
+   * Matches the pages and compares them again (other jobs, user fonts, code pages, hidden test
+   * print, other areas left out).
    * @returns {void}
    */
   invalidate() {
     this.matched = false;
+    this.pagesRead = 0;
     const left = this.#pageCount(this.leftId);
     const right = this.#pageCount(this.rightId);
-    // by number until the pages are read
-    this.pairs = Array.from({ length: Math.max(left, right) }, (_, i) => ({ left: i < left ? i + 1 : 0, right: i < right ? i + 1 : 0 }));
+    // until the pages are read: the pairs known so far while the jobs have the same pages (so the
+    // page on screen stays), else by number
+    const known = (side) => this.pairs.reduce((n, p) => Math.max(n, p[side]), 0);
+    if (known('left') !== left || known('right') !== right) {
+      this.pairs = Array.from({ length: Math.max(left, right) }, (_, i) => ({ left: i < left ? i + 1 : 0, right: i < right ? i + 1 : 0 }));
+    }
     this.current = Math.max(1, Math.min(this.current, this.pairs.length));
     this.#restart();
   }
 
   /**
-   * Compares the same page pairs again (other basis, other areas left out).
+   * Compares the same page pairs again (other basis).
    * @returns {void}
    */
   #restart() {
@@ -386,14 +418,15 @@ export class CompareView {
 
   /**
    * Leaves the areas out of the comparison on every page (remembered on this device); areas not
-   * given are compared again.
+   * given are compared again. The pages are matched again too: what is left out does not decide
+   * which pages belong together.
    * @param {{x: number, y: number, w: number, h: number}[]} areas Areas (fractions of the frame).
    * @returns {void}
    */
   setIgnore(areas) {
     this.ignore = areas.map((a) => ({ ...a }));
     savePrefs({ compareIgnore: this.ignore });
-    this.#restart();
+    this.invalidate();
   }
 
   /**
@@ -406,11 +439,12 @@ export class CompareView {
   }
 
   /**
-   * Switches drawing an area to leave out on or off.
+   * Switches drawing an area to leave out on or off; off also gives up the area being drawn.
    * @param {boolean} on True to draw one.
    * @returns {void}
    */
   #setPicking(on) {
+    if (!on) this.endPick?.();
     this.picking = on;
     this.pickBtn.setAttribute('aria-pressed', String(on));
     this.pages.classList.toggle('picking', on);
@@ -439,14 +473,22 @@ export class CompareView {
       const a = area(ev);
       for (const b of this.boxes ?? []) this.#strokeArea(b.canvas, a, true);
     };
-    const up = (ev) => {
+    const end = () => {
       canvas.removeEventListener('pointermove', move);
       canvas.removeEventListener('pointerup', up);
       canvas.removeEventListener('pointercancel', up);
+      this.endPick = null;
+    };
+    const up = (ev) => {
+      end();
       this.#setPicking(false);
       const a = area(ev);
       if (ev.type === 'pointerup' && a.w > 0.004 && a.h > 0.004) this.setIgnore([...this.ignore, a]);
       else this.#drawBoxes();
+    };
+    this.endPick = () => {
+      end();
+      this.#drawBoxes();
     };
     canvas.addEventListener('pointermove', move);
     canvas.addEventListener('pointerup', up);
@@ -537,15 +579,15 @@ export class CompareView {
     try {
       for (const id of [this.leftId, this.rightId]) {
         for (let n = 1; n <= this.#pageCount(id); n++) {
-          await this.client.request({ method: 'compare.readPage', args: [id, n], priority: 'low' });
+          await this.client.request({ method: 'compare.readPage', args: [id, n, { ignore: this.ignore }], priority: 'low' });
           if (gen !== this.gen || this.element.hidden) return;
           this.pagesRead++;
           this.#showSummary();
         }
       }
-      pairs = await this.client.request({ method: 'compare.match', args: [this.leftId, this.rightId], priority: 'low' });
+      pairs = await this.client.request({ method: 'compare.match', args: [this.leftId, this.rightId, { ignore: this.ignore }], priority: 'low' });
     } catch {
-      // a page that cannot be read: the pages stay paired by number
+      // a page that cannot be read: the pages stay paired as they are
     }
     if (gen !== this.gen) return;
     const shown = this.#pair();
@@ -566,6 +608,7 @@ export class CompareView {
    */
   async #compareRun(gen) {
     const count = this.#count();
+    if (!count) return;
     const order = [this.current, ...Array.from({ length: count }, (_, i) => i + 1).filter((n) => n !== this.current)];
     for (const n of order) {
       if (gen !== this.gen || this.element.hidden) return;
@@ -577,7 +620,7 @@ export class CompareView {
         r = null;
       }
       if (gen !== this.gen) return;
-      this.results.set(n, r ? { changed: r.changed, boxes: r.boxes, text: r.text ?? [], facts: r.facts ?? [] } : { changed: 1, boxes: [], text: [], facts: [] });
+      this.results.set(n, r ? { changed: r.changed, boxes: r.boxes, text: r.text ?? [], facts: r.facts ?? [] } : { changed: 0, boxes: [], text: [], facts: [], failed: true });
       this.#showState(n);
       this.#showSummary();
       if (n === this.current) {
@@ -585,6 +628,21 @@ export class CompareView {
         this.#fillChanges();
       }
     }
+  }
+
+  /**
+   * Compares the pages again that could not be compared.
+   * @returns {void}
+   */
+  #retry() {
+    for (const [n, r] of [...this.results]) if (r.failed) this.results.delete(n);
+    // a run under way may be past them: it ends, and a new one starts with the page on screen
+    this.gen++;
+    this.#fillList();
+    this.#draw();
+    this.#fillChanges();
+    this.#compareAll();
+    if (!this.jobFacts) this.#compareJobs();
   }
 
   /**
@@ -601,12 +659,19 @@ export class CompareView {
     const count = this.#count();
     let done = 0;
     let differ = 0;
+    let failed = 0;
     for (let n = 1; n <= count; n++) {
       const s = this.#state(n);
       if (s !== 'pending') done++;
-      if (s !== 'same' && s !== 'pending') differ++;
+      if (s === 'failed') failed++;
+      else if (s !== 'same' && s !== 'pending') differ++;
     }
-    this.summary.textContent = done < count ? t('compare.checking', { done, count }) : differ ? t('compare.differ', { differ, count }) : t('compare.allSame', { count });
+    if (!count) this.summary.textContent = t('compare.noPages');
+    else if (done < count) this.summary.textContent = t('compare.checking', { done, count });
+    else {
+      const result = differ ? t('compare.differ', { differ, count }) : failed ? '' : t('compare.allSame', { count });
+      this.summary.textContent = [result, failed ? t('compare.failed', { count: failed }) : ''].filter(Boolean).join(' · ');
+    }
   }
 
   /**
@@ -639,6 +704,11 @@ export class CompareView {
    * @returns {void}
    */
   #goToPage(page) {
+    // 0 stands for a missing page in the pairs
+    if (!Number.isInteger(page) || page < 1) {
+      this.#showCurrent();
+      return;
+    }
     const at = this.pairs.findIndex((p) => p.left === page);
     const i = at < 0 ? this.pairs.findIndex((p) => p.right === page) : at;
     if (i >= 0) this.goTo(i + 1);
@@ -747,19 +817,34 @@ export class CompareView {
   }
 
   /**
+   * Gives up the drawing under way and the pages drawn.
+   * @returns {void}
+   */
+  #endDraw() {
+    this.endPick?.();
+    if (this.drawReq) this.client.cancel(this.drawReq.requestId).catch(() => {});
+    this.drawReq = null;
+    this.drawGen++;
+    this.drawn = false;
+    this.boxes = null;
+  }
+
+  /**
    * Draws the page pair on screen.
    * @returns {void}
    */
   #draw() {
+    this.#endDraw();
     if (this.element.hidden || this.leftId === null || this.rightId === null || !this.#count()) {
       this.pages.replaceChildren();
       return;
     }
-    const gen = ++this.drawGen;
+    const gen = this.drawGen;
     const pair = this.#pair();
     const frame = this.#frame();
     const columns = this.mode === 'side' ? 2 : 1;
-    const avail = Math.max(100, (this.pane.clientWidth - GAP * (columns + 1)) / columns);
+    this.paneWidth = this.pane.clientWidth;
+    const avail = Math.max(100, (this.paneWidth - GAP * (columns + 1)) / columns);
     this.cssPerDot = this.zoom === null ? avail / frame.w : (this.zoom / 100) * (CSS_DPI / DEVICE_DPI);
     const cssW = Math.round(frame.w * this.cssPerDot);
     const cssH = Math.round(frame.h * this.cssPerDot);
@@ -783,10 +868,12 @@ export class CompareView {
     this.boxes = this.mode === 'side' ? [box('left'), box('right')] : [box('overlay')];
     this.pages.replaceChildren(...this.boxes.map((b) => b.element));
     this.pages.classList.toggle('overlay', this.mode === 'overlay');
-    const req = this.client.request({ method: 'compare.pages', args: [this.leftId, pair.left, this.rightId, pair.right, { scale, images: true, ignore: this.ignore }], priority: 'high' });
+    const req = this.client.request({ method: 'compare.pages', args: [this.leftId, pair.left, this.rightId, pair.right, { scale, images: this.mode === 'side' ? 'sides' : 'overlay', ignore: this.ignore }], priority: 'high' });
+    this.drawReq = req;
     req.then((r) => {
       if (gen !== this.drawGen) return;
-      this.drawn = r;
+      this.drawReq = null;
+      this.drawn = true;
       for (const b of this.boxes) {
         b.canvas.width = r.width;
         b.canvas.height = r.height;
@@ -884,7 +971,9 @@ export class CompareView {
     for (const x of this.changes.querySelectorAll('.compare-change')) x.setAttribute('aria-current', String(Number(x.dataset.index) === i));
     const c = this.results.get(this.current)?.text[i];
     const box = c?.left ?? c?.right;
-    const canvas = this.boxes?.[0]?.canvas;
+    // an added text is only on the right page
+    const side = c?.left ? 'left' : 'right';
+    const canvas = (this.boxes?.find((b) => b.side === side) ?? this.boxes?.[0])?.canvas;
     if (!box || !canvas) return;
     const rect = canvas.getBoundingClientRect();
     const offset = this.#offset(canvas);
@@ -922,11 +1011,14 @@ export class CompareView {
       return;
     }
     const n = this.current;
-    if (!this.pairs.length) return;
-    const state = this.#state(n);
+    const none = !this.pairs.length;
+    const state = none ? null : this.#state(n);
     const r = this.results.get(n);
-    const page = [el('h3', { text: this.#pairName(n) })];
-    if (state === 'pending') page.push(el('p', { className: 'muted', i18n: 'compare.state.pending' }));
+    const page = none ? [el('p', { className: 'muted', i18n: 'compare.noPages' })] : [el('h3', { text: this.#pairName(n) })];
+    if (state === 'failed') {
+      page.push(el('p', { className: 'muted', i18n: 'compare.failedPage' }),
+        el('button', { className: 'btn', i18n: 'compare.retry', attrs: { type: 'button' }, on: { click: () => this.#retry() } }));
+    } else if (state === 'pending') page.push(el('p', { className: 'muted', i18n: 'compare.state.pending' }));
     else if (state === 'onlyLeft' || state === 'onlyRight') page.push(el('p', { className: 'muted', i18n: `compare.missing.${state}` }));
     else if (state === 'same') page.push(el('p', { className: 'muted', i18n: 'compare.noChanges' }));
     if (r?.facts?.length) {
@@ -973,6 +1065,7 @@ export class CompareView {
     this.element.hidden = !show;
     if (show) this.open(currentId);
     else {
+      this.#endDraw();
       this.pages.replaceChildren();
       this.#setPicking(false);
     }

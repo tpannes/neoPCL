@@ -84,6 +84,7 @@ export class ScalableTextFont {
    * @param {TrueTypeFont|null} o.ttf Font (null while a substitute is not loaded: index mode).
    * @param {'soft'|'user'|'substitute'} o.source Where the font comes from.
    * @param {number|null} o.id Soft font ID.
+   * @param {number} [o.definedAt] Offset at which the soft font was downloaded.
    * @param {boolean} o.fixed Fixed pitch.
    * @param {number} o.height Point size (proportional fonts).
    * @param {number} o.pitch Characters per inch (fixed-pitch fonts).
@@ -105,6 +106,7 @@ export class ScalableTextFont {
     this.ttf = o.ttf;
     this.source = o.source;
     this.id = o.id;
+    this.definedAt = o.definedAt;
     this.fixed = o.fixed;
     this.unicode = o.unicode;
     /** Characters downloaded by code: the symbol set does not say which codes the font has. */
@@ -169,6 +171,8 @@ export class ScalableTextFont {
     // a downloaded symbol set or bound font says by its type which codes print (IG 10-11, 12-7);
     // types 0 to 2 have no codes above 255
     if (this.printType !== undefined) return isPrintable(this.printType, code);
+    // nor has a built-in 8-bit symbol set: such a code is out of range and nothing happens (IG 5-18)
+    if (code > 0xff && this.unicode && this.unicode.length <= 256) return false;
     const control = code < 0x20 || code === 0x7f || (code >= 0x80 && code < 0xa0 && !!this.unicode && !this.bound);
     if (!control) return true;
     return !!this.unicode && this.unicode[code] !== 0xffff;

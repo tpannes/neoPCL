@@ -49,6 +49,23 @@ const BLANK_CHECK_DPI = 100;
 /** Lowest channel value blankPages() takes as white: the edges of white fills round to 254. */
 const BLANK_WHITE = 252;
 
+/**
+ * True if a picture, or a part of it, has a pixel darker than a level.
+ * @param {{width: number, height: number, pixels: Uint8ClampedArray}} img Picture (RGBA).
+ * @param {number} level Lowest channel value that is not ink.
+ * @param {{x: number, y: number, width: number, height: number}} [part] Part (default: all).
+ * @returns {boolean} Result.
+ */
+function hasInk(img, level, part = { x: 0, y: 0, width: img.width, height: img.height }) {
+  const { pixels } = img;
+  for (let y = part.y; y < part.y + part.height; y++) {
+    for (let i = (y * img.width + part.x) * 4, end = i + part.width * 4; i < end; i += 4) {
+      if (pixels[i] < level || pixels[i + 1] < level || pixels[i + 2] < level) return true;
+    }
+  }
+  return false;
+}
+
 /** Pages marksOf() checks for marks once it has found some (see marksOf). */
 const MARKS_PAGES = 64;
 /** Bytes of a resource block decoded for the inspector, at most (PCL 5 blocks have up to 64 KB). */
@@ -131,6 +148,31 @@ export class Job {
    */
   pages() {
     return this.ix.pages.map((p) => pageInfo(p));
+  }
+
+  /**
+   * One page entry without its state snapshot.
+   * @param {number} n Page number.
+   * @returns {object} Page (as in pages()).
+   */
+  page(n) {
+    return pageInfo(this.#page(n));
+  }
+
+  /**
+   * The sheet a page is printed on. The sheets are grouped once per page list, not per page.
+   * @param {number} n Page number.
+   * @returns {{number: number, front: number|null, back: number|null, duplex: number}|undefined}
+   *   Sheet.
+   */
+  sheetOf(n) {
+    const { pages } = this.ix;
+    if (this.sheetMap?.pages !== pages || this.sheetMap.count !== pages.length) {
+      const byPage = new Map();
+      for (const s of this.sheets()) for (const p of [s.front, s.back]) if (p !== null) byPage.set(p, s);
+      this.sheetMap = { pages, count: pages.length, byPage };
+    }
+    return this.sheetMap.byPage.get(n);
   }
 
   /**
@@ -261,7 +303,7 @@ export class Job {
     });
     interp.page = n;
     // registration offsets turn round on the back of a duplex sheet (TRM 4-7, 4-8)
-    interp.backSide = this.#backSides().has(n);
+    interp.backSide = this.sheetOf(n)?.back === n;
     let row = Math.max(0, ix.commands.rowAt(page.start));
     // HP-GL/2 data has no row of its own: it belongs to the block command that follows it; other
     // tokens take the row of their offset, since the index may split text that is read here in
@@ -276,17 +318,6 @@ export class Job {
     tk.finish(page.end);
     interp.finish(page.end);
     return interp;
-  }
-
-  /**
-   * The pages printed on the back of a duplex sheet (computed once the index is complete).
-   * @returns {Set<number>} Page numbers.
-   */
-  #backSides() {
-    if (!this.backPages || this.backPages.count !== this.ix.pages.length) {
-      this.backPages = { count: this.ix.pages.length, set: new Set(this.sheets().map((x) => x.back).filter((b) => b !== null)) };
-    }
-    return this.backPages.set;
   }
 
   /**
@@ -464,7 +495,7 @@ export class Job {
     if (hide === this.hideTestPrint) return { pagesInvalidated: [] };
     this.hideTestPrint = hide;
     const pagesInvalidated = [];
-    for (const [n, dl] of this.markCache) if (this.#testPrintOf(dl).size) pagesInvalidated.push(n);
+    for (const [n, dl] of this.markCache) if (this.#testPrintOf(n, dl).size) pagesInvalidated.push(n);
     return { pagesInvalidated: pagesInvalidated.sort((a, b) => a - b) };
   }
 
@@ -474,16 +505,20 @@ export class Job {
    * @returns {Promise<boolean>} True if it has one.
    */
   async hasTestPrint(n) {
-    return this.#testPrintOf(await this.displayList(n)).size > 0;
+    return this.#testPrintOf(n, await this.displayList(n)).size > 0;
   }
 
   /**
    * The marks of a display list that draw the test print, found once per display list.
+   * @param {number} n Page number.
    * @param {{marks: object[], testPrint?: Set<number>}} dl Display list.
    * @returns {Set<number>} Mark indexes.
    */
-  #testPrintOf(dl) {
-    if (!dl.testPrint) Object.defineProperty(dl, 'testPrint', { value: findTestPrint(dl.marks), enumerable: false });
+  #testPrintOf(n, dl) {
+    if (!dl.testPrint) {
+      const value = findTestPrint(dl.marks, this.#page(n).orientation);
+      Object.defineProperty(dl, 'testPrint', { value, enumerable: false });
+    }
     return dl.testPrint;
   }
 
@@ -495,7 +530,7 @@ export class Job {
   async #shownList(n) {
     const dl = await this.displayList(n);
     if (!this.hideTestPrint) return dl;
-    const hidden = this.#testPrintOf(dl);
+    const hidden = this.#testPrintOf(n, dl);
     if (!hidden.size) return dl;
     return { marks: dl.marks.filter((_, i) => !hidden.has(i)), width: dl.width, height: dl.height };
   }
@@ -561,15 +596,16 @@ export class Job {
   /**
    * Draws a page.
    * @param {number} n Page number (1-based).
-   * @param {{scale?: number, dpi?: number, region?: object}} [o] Scale in output pixels per device
-   *   dot (or `dpi`), optional region in output pixels.
+   * @param {{scale?: number, dpi?: number, region?: object, quick?: boolean}} [o] Scale in output
+   *   pixels per device dot (or `dpi`), optional region in output pixels, and `quick` for small
+   *   pictures (thumbnails): pixels several objects share are then estimated.
    * @returns {Promise<{width: number, height: number, pixels: Uint8ClampedArray, pageWidth: number,
    *   pageHeight: number, deviceDpi: number}>} RGBA image.
    */
   async renderPage(n, o = {}) {
     const dl = await this.#shownList(n);
     const scale = o.dpi ? o.dpi / DEVICE_DPI : o.scale ?? 96 / DEVICE_DPI;
-    const img = renderMarks(dl.marks, { width: dl.width, height: dl.height }, { scale, region: o.region });
+    const img = renderMarks(dl.marks, { width: dl.width, height: dl.height }, { scale, region: o.region, quick: o.quick });
     return { ...img, pageWidth: dl.width, pageHeight: dl.height, deviceDpi: DEVICE_DPI };
   }
 
@@ -577,23 +613,46 @@ export class Job {
    * The pages among the given ones that print nothing: pages without marks, and pages whose
    * marks leave the paper white (a white fill, text outside the page). Drivers add such pages
    * as the back sides of duplex sheets. Pages with marks are drawn at a low resolution: any dot
-   * that is darker than almost white makes the page not blank.
+   * that is darker than almost white makes the page not blank. Where something fainter shows
+   * there, the device dots decide (a few pale dots are lost in the low resolution).
    * @param {number[]} pages Page numbers.
+   * @param {{signal?: AbortSignal}} [o] Signal that ends the work before the next page.
    * @returns {Promise<number[]>} The blank ones, in the given order.
    */
-  async blankPages(pages) {
+  async blankPages(pages, o = {}) {
     const out = [];
     for (const n of pages) {
+      await betweenPages(o.signal);
       const { marks } = await this.#shownList(n);
       if (marks.length) {
-        const { pixels } = await this.renderPage(n, { dpi: BLANK_CHECK_DPI });
-        let white = true;
-        for (let i = 0; i < pixels.length && white; i += 4) white = pixels[i] >= BLANK_WHITE && pixels[i + 1] >= BLANK_WHITE && pixels[i + 2] >= BLANK_WHITE;
-        if (!white) continue;
+        const img = await this.renderPage(n, { dpi: BLANK_CHECK_DPI });
+        if (hasInk(img, BLANK_WHITE)) continue;
+        if (await this.#hasFaintInk(n, img)) continue;
       }
       out.push(n);
     }
     return out;
+  }
+
+  /**
+   * Looks at a page dot by dot where its picture in low resolution is not quite white.
+   * @param {number} n Page number.
+   * @param {{width: number, height: number, pixels: Uint8ClampedArray}} img Picture drawn with
+   *   BLANK_CHECK_DPI.
+   * @returns {Promise<boolean>} True if there is a dot that counts as printed.
+   */
+  async #hasFaintInk(n, img) {
+    const side = 100;
+    const dots = DEVICE_DPI / BLANK_CHECK_DPI;
+    for (let y = 0; y < img.height; y += side) {
+      for (let x = 0; x < img.width; x += side) {
+        const part = { x, y, width: Math.min(side, img.width - x), height: Math.min(side, img.height - y) };
+        if (!hasInk(img, 255, part)) continue;
+        const region = { x: x * dots, y: y * dots, width: part.width * dots, height: part.height * dots };
+        if (hasInk(await this.renderPage(n, { scale: 1, region }), BLANK_WHITE)) return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -616,7 +675,7 @@ export class Job {
       soft.push({
         id, name: h.name, format: h.format, bitmap: h.bitmap, scalable: h.scalable, symbolSet: symbolSetName(h.symbolSet),
         spacing: h.spacing === 0 ? 'fixed' : 'proportional', typeface: h.typeface, typefaceName: typefaceInfo(h.typeface).name,
-        height: h.bitmap ? (h.height / 4) * (72 / h.yResolution) : null, characters: f.charCount, definedAt: version.definedAt,
+        height: h.bitmap ? (h.height / 4) * (72 / h.yResolution) : null, characters: f.charCount, definedAt: Math.floor(version.definedAt),
         pages: versionPages(pagesOf.get(id) ?? [], this.ix.pages, version),
       });
     }
@@ -739,8 +798,8 @@ export class Job {
   /**
    * Exports pages as one PDF document, each page an image at its physical size (FR-032).
    * @param {number[]} pages Page numbers.
-   * @param {{dpi?: number}} [o] Resolution of the page images (default 300, at most the device
-   *   resolution).
+   * @param {{dpi?: number, signal?: AbortSignal}} [o] Resolution of the page images (default 300,
+   *   at most the device resolution), and a signal that ends the export before the next page.
    * @returns {Promise<Uint8Array>} PDF bytes.
    */
   async exportPdf(pages, o = {}) {
@@ -748,6 +807,7 @@ export class Job {
     const job = this;
     async function* images() {
       for (const n of pages) {
+        await betweenPages(o.signal);
         const img = await job.renderPage(n, { dpi });
         yield { ...img, widthPt: (img.pageWidth * 72) / DEVICE_DPI, heightPt: (img.pageHeight * 72) / DEVICE_DPI };
       }
@@ -1124,6 +1184,18 @@ export class Job {
     if (!p) throw new RangeError(`page ${n} does not exist`);
     return p;
   }
+}
+
+/**
+ * Lets long work on many pages be cancelled between two of them.
+ * @param {AbortSignal} [signal] Signal; without one nothing happens.
+ * @returns {Promise<void>} Resolves to go on; rejects with an AbortError once cancelled.
+ */
+async function betweenPages(signal) {
+  if (!signal) return;
+  // in a worker, the message that cancels the work can arrive now
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  if (signal.aborted) throw new DOMException('cancelled', 'AbortError');
 }
 
 /**

@@ -188,3 +188,90 @@ test('longer words that hold TEST are left alone, two words apart are both found
   const pages = await findOnPages(word('TESTE', 300, 300), '\f', word('ETEST', 300, 300), '\f', word('TEST', 300, 300), word('TEST', 1200, 300));
   assert.deepEqual(pages.map((p) => p.found.size), [0, 0, 26]);
 });
+
+test('the word is found on landscape and reversed pages, in the reading direction only', async () => {
+  for (const orientation of [0, 1, 2, 3]) {
+    const j = await openJob(fromBytes(job(cmd('&l', orientation, 'O'), word('TEST', 300, 300), '\f', word('TESTE', 300, 300))));
+    try {
+      assert.equal(await j.hasTestPrint(1), true, `orientation ${orientation}`);
+      assert.equal(await j.hasTestPrint(2), false, `orientation ${orientation}`);
+      const { marks } = await j.displayList(1);
+      assert.equal(findTestPrint(marks, orientation).size, 13);
+      assert.equal(findTestPrint(marks, (orientation + 1) & 3).size, 0);
+      assert.deepEqual(await j.blankPages([1]), []);
+      j.setHideTestPrint(true);
+      assert.deepEqual(await j.blankPages([1]), [1]);
+    } finally {
+      await j.close();
+    }
+  }
+});
+
+test('large letters drawn with a thin pen are found', async () => {
+  const glWord = (H, pen) => {
+    const W = H * 0.75;
+    const top = 2000 + H;
+    const T = (x) => `PU${x},${top};PD${x + W},${top};PU${x + W / 2},${top};PD${x + W / 2},2000;`;
+    const E = (x) => `PU${x + W},${top};PD${x},${top},${x},2000,${x + W},2000;PU${x},${2000 + H / 2};PD${x + W},${2000 + H / 2};`;
+    const S = (x) => `PU${x + W},${top};PD${x},${top},${x},${2000 + H / 2},${x + W},${2000 + H / 2},${x + W},2000,${x},2000;`;
+    return `IN;SP1;PW${pen};${T(300)}${E(300 + W * 1.3)}${S(300 + W * 2.6)}${T(300 + W * 3.9)}`;
+  };
+  for (const [height, pen] of [[400, 0.5], [1600, 0.5], [1200, 0.35]]) {
+    const j = await openJob(fromBytes(job(cmd('%', 0, 'B'), glWord(height, pen), cmd('%', 0, 'A'))));
+    try {
+      assert.equal(await j.hasTestPrint(1), true, `${height / 40} mm high, pen ${pen} mm`);
+    } finally {
+      await j.close();
+    }
+  }
+});
+
+test('a thin line elsewhere on the page does not take the word apart', () => {
+  // the bars stand off the thinner stem of the E by 2 dots, which only their width bridges
+  const rect = (x, y, w, h) => ({ t: 'rect', x, y, w, h, paint: { color: 0 }, callRow: null });
+  const T = (x) => [rect(x, 300, 144, 20), rect(x + 62, 300, 20, 200)];
+  const E = (x) => [rect(x, 300, 10, 200), rect(x + 12, 300, 132, 20), rect(x + 12, 390, 132, 20), rect(x + 12, 480, 132, 20)];
+  const S = (x) => [rect(x, 300, 144, 20), rect(x, 300, 20, 100), rect(x, 390, 144, 20), rect(x + 124, 400, 20, 100), rect(x, 480, 144, 20)];
+  const marks = [...T(300), ...E(490), ...S(680), ...T(870)];
+  assert.equal(findTestPrint(marks).size, 13);
+  assert.equal(findTestPrint([...marks, rect(501, 2000, 4, 90)]).size, 13);
+});
+
+/** The letter E with thinner strokes than the others. */
+const thinE = (x, y) => box(x, y, 12, 100) + box(x, y, 72, 12) + box(x, y + 44, 72, 12) + box(x, y + 88, 72, 12);
+/** Runs commands from a macro. */
+const fromMacro = (s) => cmd('&f', 1, 'y', 0, 'X') + s + cmd('&f', 1, 'X') + cmd('&f', 1, 'y', 3, 'X');
+
+test('longer words are left alone also when their other letters are drawn in another way', async () => {
+  const TEST = word('TEST', 300, 300);
+  const cases = {
+    'thinner E after it': TEST + thinE(668, 300),
+    'thinner E before it': thinE(208, 300) + TEST,
+    'E outside of the macro': fromMacro(TEST) + letter('E', 668, 300),
+    'E before the macro': letter('E', 208, 300) + fromMacro(TEST),
+    'E crossed by a line': TEST + thinE(668, 300) + box(100, 370, 1500, 3),
+    'I after it': TEST + box(668, 300, 16, 100),
+    'I before it': box(264, 300, 16, 100) + TEST,
+    'L after it': TEST + box(668, 300, 16, 100) + box(668, 384, 72, 16),
+  };
+  const pages = await findOnPages(Object.values(cases).join('\f'));
+  Object.keys(cases).forEach((name, i) => assert.equal(pages[i].found.size, 0, name));
+});
+
+test('a frame of thin and thick lines around the word is no letter', async () => {
+  const frame = box(284, 284, 380, 3) + box(284, 413, 380, 3) + box(284, 284, 6, 132) + box(658, 284, 6, 132);
+  const [{ found }] = await findOnPages(word('TEST', 300, 300) + frame);
+  assert.equal(found.size, 13);
+});
+
+test('a second word drawn with other strokes is found too, also beside a longer word', async () => {
+  const mixed = letter('T', 300, 700) + thinE(392, 700) + letter('S', 484, 700) + letter('T', 576, 700);
+  const pages = await findOnPages(
+    word('TEST', 300, 300) + mixed, '\f',
+    word('TEST', 300, 300) + thinE(668, 300) + word('TEST', 300, 700), '\f',
+    // the line that crosses the first word stays
+    word('TEST', 300, 300) + mixed + box(100, 370, 1500, 3),
+  );
+  assert.deepEqual(pages.map((p) => p.found.size), [26, 13, 26]);
+  assert.ok(![13, 14, 15, 16].some((i) => pages[1].found.has(i)), 'the E stays');
+});

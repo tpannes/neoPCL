@@ -355,10 +355,10 @@ function transferAt(c, row, store) {
   const at = c.offset[row];
   const mark = block?.marks.findLast((m) => m.at <= at);
   if (!mark) return null;
-  // the transfers after the mark go on one row each
+  // the transfers after the mark take the same number of rows each
   let k = 0;
   for (let r = c.rowAt(mark.at); r >= 0 && r < row; r++) if (c.registryId[r] === ID['*bW']) k++;
-  return { method: mark.method, row: mark.row + k + 1 };
+  return { method: mark.method, row: mark.row + k * mark.step + 1 };
 }
 
 /**

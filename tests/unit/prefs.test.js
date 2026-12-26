@@ -20,8 +20,11 @@ test('the compare basis and the areas left out are remembered', () => {
     assert.equal(loadPrefs().compareChanges, false);
     assert.equal(loadPrefs().compareBasis, 'text');
     assert.deepEqual(loadPrefs().compareIgnore, [area]);
-    savePrefs({ compareIgnore: [area, null, { x: 0.1 }, { x: 2, y: 0, w: 1, h: 1 }, { x: 0, y: 0, w: 0, h: 1 }] });
+    savePrefs({ compareIgnore: [area, null, { x: 0.1 }, { x: 2, y: 0, w: 1, h: 1 }, { x: 0, y: 0, w: 0, h: 1 }, { x: 0.9, y: 0.9, w: 0.8, h: 0.1 }, { x: 0, y: 0.5, w: 0.1, h: 0.6 }] });
     assert.deepEqual(loadPrefs().compareIgnore, [area]);
+    const corner = { x: 0.7, y: 0.9, w: 0.3, h: 0.1 };
+    savePrefs({ compareIgnore: [corner] });
+    assert.deepEqual(loadPrefs().compareIgnore, [corner]);
     savePrefs({ compareIgnore: [] });
     assert.deepEqual(loadPrefs().compareIgnore, []);
   } finally {

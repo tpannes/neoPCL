@@ -89,6 +89,12 @@ export function parseFontHeader(d) {
     else {
       try {
         h.tables = tableDirectory(gt);
+        // without it the size of the font is not known: characters are drawn as with 2048 units
+        // per em (IllegalGlobalTrueTypeSegment, XL20 App. K)
+        if ((h.tables.get('head')?.length ?? 0) < HEAD_BYTES) {
+          h.error ??= 'GT segment: the head table is missing or too short';
+          h.tables.set('head', defaultHead());
+        }
       } catch (e) {
         h.error ??= `GT segment: ${e.message}`;
       }
@@ -96,6 +102,9 @@ export function parseFontHeader(d) {
   } else if (!br) h.error ??= 'the bitmap font header has no BR segment';
   return h;
 }
+
+/** Length of a TrueType `head` table. */
+const HEAD_BYTES = 54;
 
 /**
  * Reads the TrueType table directory of a GT segment (offsets relative to the segment).
@@ -213,7 +222,7 @@ export class XlTrueType {
  * @returns {Uint8Array} Table.
  */
 function defaultHead() {
-  const h = new Uint8Array(54);
+  const h = new Uint8Array(HEAD_BYTES);
   h[18] = 0x08;
   return h;
 }

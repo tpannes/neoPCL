@@ -104,7 +104,7 @@ export function diffImages(a, b, o = {}) {
  * @param {number} height Frame height in pixels.
  * @returns {Uint8Array|null} 1 for a pixel left out, or null if there are no areas.
  */
-function ignoreMask(areas, width, height) {
+export function ignoreMask(areas, width, height) {
   if (!areas?.length) return null;
   const mask = new Uint8Array(width * height);
   for (const r of areas) {
@@ -172,10 +172,10 @@ function changedBoxes(blocks, bw, bh) {
  * @param {{job: import('../job.js').Job, page: number}|null} left Left page, or null if the left
  *   job has no such page.
  * @param {{job: import('../job.js').Job, page: number}|null} right Right page, or null.
- * @param {{dpi?: number, scale?: number, images?: boolean, details?: boolean,
+ * @param {{dpi?: number, scale?: number, images?: boolean|'sides'|'overlay', details?: boolean,
  *   basis?: 'pixels'|'text', ignore?: {x: number, y: number, w: number, h: number}[]}} [o]
  *   Resolution (dpi, or output pixels per device dot; default COMPARE_DPI), whether to return the
- *   drawn pages and the overlay, whether to compare texts and page settings too (always with the
+ *   drawn pages and the overlay (or only one of the two), whether to compare texts and page settings too (always with the
  *   text basis), what counts as a change (default the pixels), and the areas left out.
  * @returns {Promise<{width: number, height: number, changed: number, total: number,
  *   boxes: {x: number, y: number, w: number, h: number}[], text?: object[], facts?: object[],
@@ -198,11 +198,11 @@ export async function comparePages(left, right, o = {}) {
     const opts = o.scale ? { scale: o.scale } : { dpi: o.dpi ?? COMPARE_DPI };
     a = left ? await left.job.renderPage(left.page, opts) : null;
     b = right ? await right.job.renderPage(right.page, opts) : null;
-    d = diffImages(a, b, { overlay: o.images, ignore: o.ignore });
+    d = diffImages(a, b, { overlay: Boolean(o.images) && o.images !== 'sides', ignore: o.ignore });
     res = { width: d.width, height: d.height, changed: d.changed, total: d.total, boxes: d.boxes };
   }
   if (o.details || textBasis) {
-    const info = (side) => side?.job.pages()[side.page - 1];
+    const info = (side) => side?.job.page(side.page);
     const ia = info(left);
     const ib = info(right);
     const frame = { w: Math.max(ia?.widthDots ?? 0, ib?.widthDots ?? 0, 1), h: Math.max(ia?.heightDots ?? 0, ib?.heightDots ?? 0, 1) };
@@ -214,10 +214,12 @@ export async function comparePages(left, right, o = {}) {
       res.boxes = [];
     }
   }
-  if (o.images) {
+  if (o.images && o.images !== 'overlay') {
     const strip = (img) => (img ? { width: img.width, height: img.height, pixels: img.pixels } : null);
     res.left = strip(a);
     res.right = strip(b);
+  }
+  if (o.images && o.images !== 'sides') {
     res.overlay = { width: d.width, height: d.height, pixels: d.overlay };
   }
   return res;

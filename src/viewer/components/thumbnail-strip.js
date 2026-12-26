@@ -367,7 +367,7 @@ export class ThumbnailStrip {
     const version = v.version;
     const scale = this.#scale(v.page);
     try {
-      const img = await this.client.request({ method: 'job.renderPage', args: [this.jobId, n, { scale }], priority: 'low' });
+      const img = await this.client.request({ method: 'job.renderPage', args: [this.jobId, n, { scale, quick: true }], priority: 'low' });
       // the list was built again or the fonts changed meanwhile
       if (this.cells.get(n) !== v || v.version !== version) return;
       v.scale = scale;

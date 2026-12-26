@@ -177,6 +177,7 @@ export class Passthrough {
     const [lx, ly] = this.#toLogical(cur[0], cur[1]);
     s.x = lx;
     s.y = ly;
+    s.capFloating = false;
   }
 
   /**
@@ -266,6 +267,7 @@ export class Passthrough {
       if (t.kind === 'param' && PAGE_CONTROL.has(t.entry?.key)) return;
       if (t.kind === 'control' && t.byte === 0x0c) {
         homeCursor(it.s); // a form feed does not eject the XL page
+        it.s.capFloating = false;
         return;
       }
       it.done = false;
@@ -439,12 +441,15 @@ export class Passthrough {
       const wide = codes[i] > 0xff;
       const { s } = this.interp;
       const method = s.textParsing;
+      const { display } = s;
       s.textParsing = wide ? 2 : 0;
+      s.display = false; // display functions mode would print the command itself (IG 18-3)
       const b = wide
         ? Uint8Array.of(0, 0x1b, 0x26, 0x70, 0x32, 0x58, (codes[i] >> 8) & 0xff, codes[i] & 0xff)
         : Uint8Array.of(0x1b, 0x26, 0x70, 0x31, 0x58, codes[i] & 0xff);
       marks.push(...this.#feed(b, offset, row, true));
       s.textParsing = method;
+      s.display = display;
       p = next(i, p, this.cursor());
     }
     return { marks, cursor: p };

@@ -42,7 +42,29 @@ export class ExportDialog {
       el('div', { className: 'actions' }, cancel, this.startBtn));
     // closing the dialog (Cancel, Escape or a finished export) ends the running export
     this.runId = 0;
-    this.element.addEventListener('close', () => { this.runId++; });
+    /** @type {number|null} Id of the worker request the export waits for. */
+    this.requestId = null;
+    this.element.addEventListener('close', () => {
+      this.runId++;
+      if (this.requestId !== null) this.client.cancel(this.requestId).catch(() => {});
+      this.requestId = null;
+    });
+  }
+
+  /**
+   * Calls a job method for the export; closing the dialog cancels it.
+   * @param {string} method Method.
+   * @param {...any} args Arguments.
+   * @returns {Promise<any>} The result.
+   */
+  async #call(method, ...args) {
+    const request = this.client.request({ method, args, priority: 'normal' });
+    this.requestId = request.requestId;
+    try {
+      return await request;
+    } finally {
+      if (this.requestId === request.requestId) this.requestId = null;
+    }
   }
 
   /**
@@ -101,7 +123,7 @@ export class ExportDialog {
     try {
       if (this.skipBlank.checked) {
         this.progress.textContent = t('export.checking');
-        const blank = new Set(await this.client.request({ method: 'job.blankPages', args: [this.jobId, pages], priority: 'normal' }));
+        const blank = new Set(await this.#call('job.blankPages', this.jobId, pages));
         if (!live()) return;
         pages = pages.filter((n) => !blank.has(n));
         if (!pages.length) {
@@ -111,14 +133,14 @@ export class ExportDialog {
       }
       if (this.format.value === 'pdf') {
         this.progress.textContent = t('export.progress', { page: 1, count: pages.length });
-        const bytes = await this.client.request({ method: 'job.exportPdf', args: [this.jobId, pages, { dpi }], priority: 'normal' });
+        const bytes = await this.#call('job.exportPdf', this.jobId, pages, { dpi });
         if (!live()) return;
         download(new Blob([bytes], { type: 'application/pdf' }), `${base}.pdf`);
       } else {
         for (let i = 0; i < pages.length; i++) {
           if (!live()) return;
           this.progress.textContent = t('export.progress', { page: i + 1, count: pages.length });
-          const img = await this.client.request({ method: 'job.renderPage', args: [this.jobId, pages[i], { dpi }], priority: 'normal' });
+          const img = await this.#call('job.renderPage', this.jobId, pages[i], { dpi });
           if (!live()) return;
           const canvas = new OffscreenCanvas(img.width, img.height);
           canvas.getContext('2d').putImageData(new ImageData(img.pixels, img.width, img.height), 0, 0);

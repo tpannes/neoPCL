@@ -144,12 +144,15 @@ export class MeasureLayer {
   /**
    * Shows the measurements of a job; those of the others are kept.
    * @param {number} jobId Job id.
+   * @param {number} pages Number of pages: measurements on pages the job no longer has go (user
+   *   fonts can move the page breaks).
    * @returns {void}
    */
-  setJob(jobId) {
+  setJob(jobId, pages) {
     this.#cancel();
     if (!this.jobs.has(jobId)) this.jobs.set(jobId, new Map());
     this.byPage = this.jobs.get(jobId);
+    for (const n of [...this.byPage.keys()]) if (n > pages) this.byPage.delete(n);
     this.nodes.clear();
     this.o.onChange?.();
   }
@@ -345,8 +348,12 @@ export class MeasureLayer {
       if (!d.rect) {
         if (Math.max(r.w, r.h) * this.o.scale() < MIN_DRAG) return;
         d.rect = r;
-        this.byPage.set(d.n, [...this.byPage.get(d.n) ?? [], r]);
+        const list = [...this.byPage.get(d.n) ?? [], r];
+        this.byPage.set(d.n, list);
         this.#add(d.n, r);
+        // over the others until it is done
+        const node = this.nodes.get(r);
+        if (node) node.style.zIndex = String(3 + list.length);
       } else Object.assign(d.rect, r);
     }
     this.#place(d.n, d.rect);

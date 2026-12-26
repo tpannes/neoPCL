@@ -16,15 +16,36 @@
  * (research R7); cross-hatch and user patterns show their dots when an output pixel spans at
  * most a few device dots, and their average color in smaller views.
  *
+ * The share a mark covers does not tell which part of an output pixel it covers: a white area laid
+ * exactly over a black one would leave a gray edge, two areas side by side a light seam. Output
+ * pixels where a mark meets something that covers a part of the pixel only are therefore drawn
+ * again in device dots and reduced as a whole (refine()).
+ *
  * PCL XL additions (feature 002, research X6, X7): any mark may carry a clip `region`
  * (ClipRegion) besides its clip rectangle; `image` marks are images under an arbitrary affine
- * matrix, sampled once per output pixel.
+ * matrix, sampled once per device dot.
  */
 
 import { clipDepositor } from './clip-region.js';
 
 /** Output pixels per accumulation band (limits memory for large marks). */
 const BAND_PIXELS = 1 << 22;
+
+/** What is known of an output pixel: one color all over, several colors, or several that a later
+ * mark covered in part, so that their mixture is only an estimate. */
+const EVEN = 0;
+const MIXED = 1;
+const ESTIMATED = 2;
+
+/** Side of the squares that are drawn again in device dots. */
+const REFINE_DOTS = 256;
+
+/**
+ * Rounds a channel value; halves go up also when they come out a little lower.
+ * @param {number} v Value.
+ * @returns {number} Value for a byte array (which cuts the fraction).
+ */
+const toByte = (v) => v + 0.501;
 
 /**
  * Applies a ROP3 code to one channel value (Microsoft/HP ternary raster operation numbering:
@@ -90,8 +111,9 @@ function independentOfD(code) {
  * Renders a page.
  * @param {object[]} marks Display list (interpreter marks).
  * @param {{width: number, height: number}} page Physical page size in device dots.
- * @param {{scale: number, region?: {x: number, y: number, width: number, height: number}}} o
- *   Scale (output pixels per device dot, at most 1) and an optional region in output pixels.
+ * @param {{scale: number, region?: {x: number, y: number, width: number, height: number},
+ *   quick?: boolean}} o Scale (output pixels per device dot, at most 1), an optional region in
+ *   output pixels, and whether pixels shared by several marks may stay estimates (thumbnails).
  * @returns {{width: number, height: number, pixels: Uint8ClampedArray}} RGBA image.
  */
 export function renderMarks(marks, page, o) {
@@ -102,8 +124,10 @@ export function renderMarks(marks, page, o) {
   const W = Math.max(1, Math.round(region.width));
   const H = Math.max(1, Math.round(region.height));
   const rgb = new Uint8Array(W * H * 3).fill(255);
-  const ctx = { rgb, W, H, ox: region.x, oy: region.y, scale };
+  const state = scale < 1 && !o.quick ? new Uint8Array(W * H) : null;
+  const ctx = { rgb, W, H, ox: region.x, oy: region.y, scale, view: scale, state };
   for (const m of marks) drawMark(ctx, m);
+  if (state) refine(ctx, marks);
   const pixels = new Uint8ClampedArray(W * H * 4);
   for (let i = 0, j = 0; i < W * H; i++, j += 3) {
     pixels[i * 4] = rgb[j];
@@ -112,6 +136,82 @@ export function renderMarks(marks, page, o) {
     pixels[i * 4 + 3] = 255;
   }
   return { width: W, height: H, pixels };
+}
+
+/**
+ * Draws the output pixels again whose color is an estimate: their surroundings are drawn in
+ * device dots, square by square, and every such pixel becomes the average of the dots under it.
+ * @param {object} ctx Render context with the state of every pixel.
+ * @param {object[]} marks Display list.
+ * @returns {void}
+ */
+function refine(ctx, marks) {
+  const { rgb, W, H, ox, oy, scale, state } = ctx;
+  if (!state.includes(ESTIMATED)) return;
+  const side = Math.max(1, Math.floor(REFINE_DOTS * scale));
+  const bounds = marks.map(markBounds);
+  const all = marks.map((_, i) => i);
+  for (let ty = 0; ty < H; ty += side) {
+    const yEnd = Math.min(H, ty + side);
+    if (!state.subarray(ty * W, yEnd * W).includes(ESTIMATED)) continue;
+    const [top, bottom] = [(ty + oy) / scale, (yEnd + oy) / scale];
+    const inRow = all.filter((i) => bounds[i][1] < bottom && bounds[i][3] > top);
+    for (let tx = 0; tx < W; tx += side) {
+      // the box of the pixels to draw again
+      let [x0, y0, x1, y1] = [Infinity, Infinity, -1, -1];
+      for (let y = ty; y < yEnd; y++) {
+        for (let x = tx, i = y * W + tx; x < Math.min(W, tx + side); x++, i++) {
+          if (state[i] !== ESTIMATED) continue;
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          y1 = y;
+        }
+      }
+      if (y1 < 0) continue;
+      const dx = Math.floor((x0 + ox) / scale + 1e-6);
+      const dy = Math.floor((y0 + oy) / scale + 1e-6);
+      const w = Math.ceil((x1 + 1 + ox) / scale - 1e-6) - dx;
+      const h = Math.ceil((y1 + 1 + oy) / scale - 1e-6) - dy;
+      const dots = { rgb: new Uint8Array(w * h * 3).fill(255), W: w, H: h, ox: dx, oy: dy, scale: 1, view: scale, state: null };
+      for (const i of inRow) if (bounds[i][0] < dx + w && bounds[i][2] > dx) drawMark(dots, marks[i]);
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0, i = y * W + x0; x <= x1; x++, i++) {
+          if (state[i] === ESTIMATED) average(dots, (x + ox) / scale - dx, (y + oy) / scale - dy, 1 / scale, rgb, i * 3);
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Writes the average color of a square of device dots to an output pixel; dots at the border
+ * count by the share inside.
+ * @param {{rgb: Uint8Array, W: number, H: number}} dots Drawn dots.
+ * @param {number} x0 Left edge of the square in the dots.
+ * @param {number} y0 Upper edge.
+ * @param {number} side Side of the square.
+ * @param {Uint8Array} out Output colors.
+ * @param {number} o Offset of the output pixel.
+ * @returns {void}
+ */
+function average(dots, x0, y0, side, out, o) {
+  const [x1, y1] = [x0 + side, y0 + side];
+  let [r, g, b, sum] = [0, 0, 0, 0];
+  for (let y = Math.max(0, Math.floor(y0 + 1e-6)); y < Math.min(dots.H, y1 - 1e-6); y++) {
+    const wy = Math.min(y1, y + 1) - Math.max(y0, y);
+    const from = Math.max(0, Math.floor(x0 + 1e-6));
+    for (let x = from, i = (y * dots.W + from) * 3; x < Math.min(dots.W, x1 - 1e-6); x++, i += 3) {
+      const w = (Math.min(x1, x + 1) - Math.max(x0, x)) * wy;
+      r += dots.rgb[i] * w;
+      g += dots.rgb[i + 1] * w;
+      b += dots.rgb[i + 2] * w;
+      sum += w;
+    }
+  }
+  out[o] = toByte(r / sum);
+  out[o + 1] = toByte(g / sum);
+  out[o + 2] = toByte(b / sum);
 }
 
 /**
@@ -205,13 +305,70 @@ function drawMark(ctx, m) {
 function drawBand(ctx, m, band) {
   const bw = band.x1 - band.x0;
   const bh = band.y1 - band.y0;
-  const acc = new Float32Array(bw * bh * 4); // r, g, b, coverage
   const p = m.paint;
+  const direct = directDepositor(ctx, m, band);
+  if (direct) {
+    drawShape(ctx, m, band, m.clip ? rectDepositor(m.clip, direct) : direct);
+    return;
+  }
+  const acc = new Float32Array(bw * bh * 4); // r, g, b, coverage
   const tex = textureOf(p);
-  let depositor = makeDepositor(ctx, band, acc, bw, p, tex);
+  const dots = patternTexels(ctx, p) ?? patternShare(ctx, p);
+  let depositor = makeDepositor(ctx, band, acc, bw, p, tex, dots);
   if (m.region) depositor = clipDepositor(m.region, 1 / (4 * ctx.scale), depositor);
   // the clip rectangle (PCL XL): paths cut their spans themselves, other marks are cut here
   if (m.clip && m.t !== 'path') depositor = rectDepositor(m.clip, depositor);
+  drawShape(ctx, m, band, depositor);
+  // composite
+  const { rgb, W, state } = ctx;
+  const indep = independentOfD(p.rop);
+  // a mark of one color covers a pixel evenly when its share is the most it can be
+  const plain = !dots && (m.t === 'rect' || m.t === 'path' || (m.t === 'glyph' && p.st));
+  const most = 0.999 * (p.pt && tex.density < 1 ? Math.max(0, tex.density) : 1);
+  for (let y = 0; y < bh; y++) {
+    let a = y * bw * 4;
+    let i = (band.y0 + y) * W + band.x0;
+    let o = i * 3;
+    for (let x = 0; x < bw; x++, a += 4, i++, o += 3) {
+      const cov = acc[a + 3];
+      if (cov <= 0) continue;
+      const full = cov >= 0.999;
+      if (state) {
+        const even = plain ? cov >= most : full && isPure(acc[a] / cov) && isPure(acc[a + 1] / cov) && isPure(acc[a + 2] / cov);
+        if (full && indep) state[i] = even ? EVEN : MIXED;
+        else if (!(even && indep)) {
+          if (state[i] !== EVEN) state[i] = ESTIMATED;
+          else if (!even) state[i] = MIXED;
+        }
+      }
+      const k = full ? 0 : 1 - cov;
+      const n = full ? 1 / cov : 1;
+      rgb[o] = toByte(acc[a] * n + rgb[o] * k);
+      rgb[o + 1] = toByte(acc[a + 1] * n + rgb[o + 1] * k);
+      rgb[o + 2] = toByte(acc[a + 2] * n + rgb[o + 2] * k);
+    }
+  }
+}
+
+/**
+ * True for a channel average that only equal values can give: the lowest or highest value.
+ * @param {number} v Average.
+ * @returns {boolean} Result.
+ */
+function isPure(v) {
+  return v < 0.01 || v > 254.99;
+}
+
+/**
+ * Deposits the shape of a mark: its rectangle, dots, polygons or image pixels.
+ * @param {object} ctx Render context.
+ * @param {object} m Mark.
+ * @param {object} band Band.
+ * @param {Function} depositor Depositor.
+ * @returns {void}
+ */
+function drawShape(ctx, m, band, depositor) {
+  const p = m.paint;
   if (m.t === 'rect') {
     depositor(m.x, m.y, m.x + m.w, m.y + m.h, 0, 0, 0);
   } else if (m.t === 'glyph') {
@@ -224,27 +381,44 @@ function drawBand(ctx, m, band) {
   } else if (m.t === 'image') {
     drawImage(m, depositor, ctx, band);
   }
-  // composite
-  const rgb = ctx.rgb;
-  const W = ctx.W;
-  for (let y = 0; y < bh; y++) {
-    let a = y * bw * 4;
-    let o = ((band.y0 + y) * W + band.x0) * 3;
-    for (let x = 0; x < bw; x++, a += 4, o += 3) {
-      const cov = acc[a + 3];
-      if (cov <= 0) continue;
-      if (cov >= 0.999) {
-        rgb[o] = acc[a] / cov;
-        rgb[o + 1] = acc[a + 1] / cov;
-        rgb[o + 2] = acc[a + 2] / cov;
-      } else {
-        const k = 1 - cov;
-        rgb[o] = acc[a] + rgb[o] * k;
-        rgb[o + 1] = acc[a + 1] + rgb[o + 1] * k;
-        rgb[o + 2] = acc[a + 2] + rgb[o + 2] * k;
+}
+
+/**
+ * Depositor that writes the colors straight to the page: for marks in one opaque color, or images,
+ * whose dots are whole device dots when the page is drawn dot by dot.
+ * @param {object} ctx Render context.
+ * @param {object} m Mark.
+ * @param {object} band Band.
+ * @returns {Function|null} Depositor, or null when shares have to be accumulated.
+ */
+function directDepositor(ctx, m, band) {
+  const p = m.paint;
+  if (ctx.scale !== 1 || m.region || p.texels || p.image || !(p.density >= 1) || !independentOfD(p.rop)) return null;
+  const whole = [ctx.ox, ctx.oy, m.x, m.y, ...(m.clip ?? [])];
+  if (m.t === 'rect') whole.push(m.w, m.h);
+  else if (m.t === 'glyph') whole.push(m.f, m.fy ?? m.f, m.g.left, m.g.top);
+  else if (m.t === 'raster') whole.push(m.fx, m.fy);
+  else return null;
+  if (!whole.every(Number.isInteger)) return null;
+  const { rgb, W, ox, oy } = ctx;
+  const [tr, tg, tb] = p.color;
+  const { rop } = p;
+  return (x0, y0, x1, y1, sr, sg, sb) => {
+    const xa = Math.max(band.x0, x0 - ox);
+    const xb = Math.min(band.x1, x1 - ox);
+    const yb = Math.min(band.y1, y1 - oy);
+    if (xb <= xa) return;
+    const r = rop3(rop, sr, tr, 0);
+    const g = rop3(rop, sg, tg, 0);
+    const b = rop3(rop, sb, tb, 0);
+    for (let y = Math.max(band.y0, y0 - oy); y < yb; y++) {
+      for (let o = (y * W + xa) * 3, end = (y * W + xb) * 3; o < end; o += 3) {
+        rgb[o] = r;
+        rgb[o + 1] = g;
+        rgb[o + 2] = b;
       }
     }
-  }
+  };
 }
 
 /**
@@ -409,8 +583,8 @@ const PATTERN_DOTS = 4;
 function patternShare(ctx, p) {
   const img = p.image;
   if (!img || img.colored || !p.ref || !(p.dots > 0)) return null;
+  if (1 / ctx.view > PATTERN_DOTS) return null;
   const per = 1 / ctx.scale; // device dots per output pixel
-  if (per > PATTERN_DOTS) return null;
   const n = Math.max(1, Math.ceil(per));
   const step = per / n;
   const [rx, ry] = p.ref;
@@ -457,7 +631,7 @@ function patternTexels(ctx, p) {
   // stripe), sampled at most four times each way
   const [a0, a1, a2, a3] = p.axes;
   const side = Math.max(Math.hypot(a0, a1), Math.hypot(a2, a3));
-  if (per > PATTERN_DOTS && !(side >= per)) return null;
+  if (1 / ctx.view > PATTERN_DOTS && !(side >= 1 / ctx.view)) return null;
   const m = Math.min(4, Math.max(1, Math.ceil(per))); // samples each way
   const step = per / m;
   const [rx, ry] = p.ref;
@@ -538,10 +712,12 @@ function texelDepositor(ctx, band, acc, bw, p, texels) {
  * @param {number} bw Band width.
  * @param {object} p Paint.
  * @param {object} tex Texture.
+ * @param {object|Function|null} dots Sampler of the pattern's dots (patternTexels() or
+ *   patternShare()), null where the pattern is drawn as an even mix.
  * @returns {(x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => void}
  *   Depositor taking device coordinates and the source color.
  */
-function makeDepositor(ctx, band, acc, bw, p, tex) {
+function makeDepositor(ctx, band, acc, bw, p, tex, dots) {
   const s = ctx.scale;
   const ox = ctx.ox;
   const oy = ctx.oy;
@@ -559,10 +735,8 @@ function makeDepositor(ctx, band, acc, bw, p, tex) {
     parts.push([1 - dens, tex.off, p.pt]);
   }
   const res = [0, 0, 0];
-  const texels = patternTexels(ctx, p);
-  if (texels) return texelDepositor(ctx, band, acc, bw, p, texels);
-  const share = patternShare(ctx, p);
-  if (share) return patternDepositor(ctx, band, acc, bw, p, tex, share);
+  if (typeof dots === 'function') return patternDepositor(ctx, band, acc, bw, p, tex, dots);
+  if (dots) return texelDepositor(ctx, band, acc, bw, p, dots);
   return (x0, y0, x1, y1, sr, sg, sb) => {
     const fx0 = x0 * s - ox;
     const fy0 = y0 * s - oy;
@@ -681,13 +855,13 @@ function drawBitmapRuns(m, bits, stride, w, h, u0, v0, fx, fy, palette, sourceTr
   const c1 = palette ? palette[1] ?? [0, 0, 0] : [0, 0, 0];
   const skip0 = sourceTransparent && isWhite(c0);
   const skip1 = sourceTransparent && isWhite(c1);
-  const [j0, j1] = rowRange(m, v0, fy, h, ctx, band);
+  const [j0, j1, from, to] = cellRange(m, { u0, v0, fx, fy, w, h }, ctx, band);
   for (let j = j0; j < j1; j++) {
     const row = j * stride;
     const va = v0 + j * fy;
     const vb = va + fy;
-    let i = 0;
-    while (i < w) {
+    let i = from & ~7;
+    while (i < to) {
       const bit = (bits[row + (i >> 3)] >> (7 - (i & 7))) & 1;
       // fast skip of whole zero bytes
       if (bit === 0 && (i & 7) === 0 && bits[row + (i >> 3)] === 0 && skip0) {
@@ -695,7 +869,7 @@ function drawBitmapRuns(m, bits, stride, w, h, u0, v0, fx, fy, palette, sourceTr
         continue;
       }
       let k = i + 1;
-      while (k < w && ((bits[row + (k >> 3)] >> (7 - (k & 7))) & 1) === bit) k++;
+      while (k < to && ((bits[row + (k >> 3)] >> (7 - (k & 7))) & 1) === bit) k++;
       if (!(bit ? skip1 : skip0)) {
         const c = bit ? c1 : c0;
         depositLocal(m, deposit, u0 + i * fx, va, u0 + k * fx, vb, c);
@@ -723,32 +897,26 @@ function depositLocal(m, deposit, ua, va, ub, vb, c) {
 }
 
 /**
- * Rows of an image that can touch a band (all rows when rows run sideways).
+ * Rows and columns of an image that can touch a band.
  * @param {object} m Mark.
- * @param {number} v0 Local v of row 0.
- * @param {number} fy Device dots per row.
- * @param {number} h Number of rows.
+ * @param {{u0: number, v0: number, fx: number, fy: number, w: number, h: number}} g Local u and v
+ *   of the first column and row, device dots per column and row, and their numbers.
  * @param {object} ctx Render context.
  * @param {object} band Band.
- * @returns {[number, number]} First row and end row.
+ * @returns {[number, number, number, number]} First row, end row, first column and end column.
  */
-function rowRange(m, v0, fy, h, ctx, band) {
-  const q = m.q & 3;
-  if (q === 1 || q === 3) return [0, h];
-  const ya = (band.y0 + ctx.oy) / ctx.scale;
-  const yb = (band.y1 + ctx.oy) / ctx.scale;
-  let vA;
-  let vB;
-  if (q === 0) {
-    vA = ya - m.y;
-    vB = yb - m.y;
-  } else {
-    vA = m.y - yb;
-    vB = m.y - ya;
-  }
-  const j0 = Math.max(0, Math.floor((vA - v0) / fy) - 1);
-  const j1 = Math.min(h, Math.ceil((vB - v0) / fy) + 1);
-  return [j0, j1];
+function cellRange(m, g, ctx, band) {
+  // the band relative to the mark's anchor
+  const xa = (band.x0 + ctx.ox) / ctx.scale - m.x;
+  const xb = (band.x1 + ctx.ox) / ctx.scale - m.x;
+  const ya = (band.y0 + ctx.oy) / ctx.scale - m.y;
+  const yb = (band.y1 + ctx.oy) / ctx.scale - m.y;
+  // the inverse of local()
+  const [ua, ub, va, vb] = [[xa, xb, ya, yb], [-yb, -ya, xa, xb], [-xb, -xa, -yb, -ya], [ya, yb, -xb, -xa]][m.q & 3];
+  return [
+    Math.max(0, Math.floor((va - g.v0) / g.fy) - 1), Math.min(g.h, Math.ceil((vb - g.v0) / g.fy) + 1),
+    Math.max(0, Math.floor((ua - g.u0) / g.fx) - 1), Math.min(g.w, Math.ceil((ub - g.u0) / g.fx) + 1),
+  ];
 }
 
 /**
@@ -774,25 +942,25 @@ function drawRaster(m, deposit, ctx, band) {
     drawBitmapRuns(m, m.data, m.stride, m.width, m.height, 0, 0, m.fx, m.fy, m.palette, st, deposit, ctx, band);
     return;
   }
-  const [j0, j1] = rowRange(m, 0, m.fy, m.height, ctx, band);
+  const [j0, j1, from, to] = cellRange(m, { u0: 0, v0: 0, fx: m.fx, fy: m.fy, w: m.width, h: m.height }, ctx, band);
   const pal = m.palette;
   for (let j = j0; j < j1; j++) {
     const va = j * m.fy;
     const vb = va + m.fy;
-    let i = 0;
-    while (i < m.width) {
+    let i = from;
+    while (i < to) {
       let c;
       let k = i + 1;
       if (m.kind === 'index') {
         const v = m.data[j * m.stride + i];
-        while (k < m.width && m.data[j * m.stride + k] === v) k++;
+        while (k < to && m.data[j * m.stride + k] === v) k++;
         c = pal[v % pal.length];
       } else {
         const o = j * m.stride + i * 3;
         const r = m.data[o];
         const g = m.data[o + 1];
         const b = m.data[o + 2];
-        while (k < m.width) {
+        while (k < to) {
           const q = j * m.stride + k * 3;
           if (m.data[q] !== r || m.data[q + 1] !== g || m.data[q + 2] !== b) break;
           k++;
@@ -826,9 +994,14 @@ export function pixelOf(m, u, v) {
   return [m.data[o], m.data[o + 1], m.data[o + 2]];
 }
 
+/** Most samples of an image per output pixel, each way. */
+const IMAGE_SAMPLES = 8;
+
 /**
- * Deposits an image under an arbitrary matrix (rotated, sheared or mirrored): every output pixel
- * whose centre falls inside the image takes the color of the source pixel there.
+ * Deposits an image under an arbitrary matrix (rotated, sheared or mirrored): every device dot
+ * whose centre falls inside the image takes the color of the source pixel there. Smaller views
+ * sample as many dots of an output pixel as its source pixels need, so that no part of the image
+ * is passed over.
  * @param {object} m Image mark: `matrix` maps source pixel coordinates (column, row) to device dots.
  * @param {Function} deposit Depositor.
  * @param {object} ctx Render context.
@@ -847,20 +1020,56 @@ function drawImage(m, deposit, ctx, band) {
   const s = ctx.scale;
   const st = m.paint.st;
   const px = 1 / s;
+  // source pixels per device dot, and samples of an output pixel each way: one per dot (more for
+  // an image finer than the dots), but no more than two per source pixel
+  const fine = Math.max(Math.abs(ia), Math.abs(ib), Math.abs(ic), Math.abs(id));
+  const n = Math.max(1, Math.min(IMAGE_SAMPLES, Math.ceil(px - 1e-6) * Math.max(1, Math.ceil(fine - 1e-6)), Math.ceil(2 * fine * px)));
+  const step = px / n;
+  const mixes = !m.region && !m.clip && keepsSource(m.paint);
+  const cols = new Array(n * n);
   for (let y = band.y0; y < band.y1; y++) {
-    const dy = (y + 0.5 + ctx.oy) / s;
+    const y0 = (y + ctx.oy) / s;
     for (let x = band.x0; x < band.x1; x++) {
-      const dx = (x + 0.5 + ctx.ox) / s;
-      const rx = dx - e;
-      const ry = dy - f;
-      const u = Math.floor(ia * rx + ic * ry);
-      const v = Math.floor(ib * rx + id * ry);
-      if (u < 0 || v < 0 || u >= m.width || v >= m.height) continue;
-      const col = pixelOf(m, u, v);
-      if (st && isWhite(col)) continue;
       const x0 = (x + ctx.ox) / s;
-      const y0 = (y + ctx.oy) / s;
-      deposit(x0, y0, x0 + px, y0 + px, col[0], col[1], col[2]);
+      let hits = 0;
+      let same = true;
+      for (let i = 0; i < n * n; i++) {
+        const rx = x0 + ((i % n) + 0.5) * step - e;
+        const ry = y0 + (Math.floor(i / n) + 0.5) * step - f;
+        const u = Math.floor(ia * rx + ic * ry);
+        const v = Math.floor(ib * rx + id * ry);
+        const col = u < 0 || v < 0 || u >= m.width || v >= m.height ? null : pixelOf(m, u, v);
+        cols[i] = col && !(st && isWhite(col)) ? col : null;
+        if (cols[i]) hits++;
+        const first = cols[0];
+        if (same && i && (!first || !cols[i] || cols[i][0] !== first[0] || cols[i][1] !== first[1] || cols[i][2] !== first[2])) same = false;
+      }
+      if (!hits) continue;
+      if (same) deposit(x0, y0, x0 + px, y0 + px, cols[0][0], cols[0][1], cols[0][2]);
+      else if (mixes) {
+        // the average color on the share of the pixel that is covered
+        const sum = [0, 0, 0];
+        for (const col of cols) if (col) for (let c = 0; c < 3; c++) sum[c] += col[c];
+        deposit(x0, y0, x0 + px, y0 + (px * hits) / (n * n), Math.round(sum[0] / hits), Math.round(sum[1] / hits), Math.round(sum[2] / hits));
+      } else {
+        cols.forEach((col, i) => {
+          if (!col) return;
+          const xa = x0 + (i % n) * step;
+          const ya = y0 + Math.floor(i / n) * step;
+          deposit(xa, ya, xa + step, ya + step, col[0], col[1], col[2]);
+        });
+      }
     }
   }
+}
+
+/**
+ * True if a paint prints the source colors as they are (a copy, or black paint with TSo), so that
+ * their average can be printed instead of one after the other.
+ * @param {object} p Paint.
+ * @returns {boolean} Result.
+ */
+function keepsSource(p) {
+  if (p.rop === 204) return true;
+  return p.rop === 252 && p.density >= 1 && !p.texels && !p.image && p.color[0] === 0 && p.color[1] === 0 && p.color[2] === 0;
 }

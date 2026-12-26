@@ -1897,6 +1897,7 @@ dialog .about-title {
 
 .measure {
   position: absolute;
+  z-index: 3; /* over search hits, traces and the grid; measure.js orders them */
   background: rgba(125, 20, 173, 0.08);
   box-shadow: 0 0 0 1px #7d14ad, 0 0 0 2px rgba(255, 255, 255, 0.75);
   cursor: move;
@@ -2143,6 +2144,10 @@ dialog .about-title {
   margin: 4px 0;
 }
 
+.compare-changes section > .btn {
+  margin: 4px 0 12px;
+}
+
 .compare-changes del {
   color: #c42020;
   background: rgba(218, 38, 38, 0.1);
@@ -2282,6 +2287,7 @@ dialog .about-title {
 }
 
 .compare-item[data-state="changed"] .compare-state { color: #b45309; font-weight: 600; }
+.compare-item[data-state="failed"] .compare-state { font-style: italic; }
 .compare-item[data-state="onlyLeft"] .compare-state { color: #c42020; font-weight: 600; }
 .compare-item[data-state="onlyRight"] .compare-state { color: #138a3f; font-weight: 600; }
 

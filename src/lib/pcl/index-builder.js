@@ -128,6 +128,16 @@ export async function buildIndex(source, o = {}) {
   };
 
   let afterXl = false;
+  /**
+   * Goes on behind a PCL XL page: the next PCL 5 page (if any) starts at the first byte that is
+   * not PCL XL (the rest of the XL session would be read as PCL 5 text when drawing).
+   * @param {number} end End offset of the PCL XL page.
+   * @returns {void}
+   */
+  const behindXl = (end) => {
+    startPage(end);
+    afterXl = true;
+  };
   // PCL XL parts: rows, pages and session resources (research X3)
   const xl = new XlIndexer({
     commands, store, diagnostics, pages,
@@ -136,11 +146,9 @@ export async function buildIndex(source, o = {}) {
     pageDone: (page) => {
       pages.push(page);
       o.onPage?.(page);
-      // the next PCL 5 page (if any) starts after the PCL XL page, at the first byte that is
-      // not PCL XL (the rest of the XL session would be read as PCL 5 text when drawing)
-      startPage(page.end);
-      afterXl = true;
+      behindXl(page.end);
     },
+    pageDropped: behindXl,
   });
   result.xlStreams = xl.streams;
   result.xlFontRequests = xl.fontRequests;
@@ -179,8 +187,9 @@ export async function buildIndex(source, o = {}) {
   let carry = new Uint8Array(0);
   const size = source.size;
   while (true) {
-    if (o.signal?.aborted) throw new DOMException('Indexing cancelled', 'AbortError');
     const chunk = pos < size ? await source.read(pos, sliceSize) : new Uint8Array(0);
+    // looked at after reading: nothing of a cancelled job is reported any more
+    if (o.signal?.aborted) throw new DOMException('Indexing cancelled', 'AbortError');
     base = pos - carry.length;
     if (carry.length) {
       buf = new Uint8Array(carry.length + chunk.length);

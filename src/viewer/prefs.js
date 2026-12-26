@@ -27,10 +27,11 @@ export const DEFAULT_PREFS = Object.freeze({
 /**
  * True for an area on a page.
  * @param {any} a Stored value.
- * @returns {boolean} Whether it is {x, y, w, h} in fractions of the page.
+ * @returns {boolean} Whether it is {x, y, w, h} in fractions of the page and lies on it.
  */
 function validArea(a) {
-  return [a?.x, a?.y, a?.w, a?.h].every((v) => Number.isFinite(v) && v >= 0 && v <= 1) && a.w > 0 && a.h > 0;
+  return [a?.x, a?.y, a?.w, a?.h].every((v) => Number.isFinite(v) && v >= 0 && v <= 1) && a.w > 0 && a.h > 0
+    && a.x + a.w <= 1 + 1e-6 && a.y + a.h <= 1 + 1e-6;
 }
 
 /**

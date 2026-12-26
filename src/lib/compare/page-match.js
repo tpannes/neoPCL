@@ -6,19 +6,27 @@
  * a coarse grid. The page lists are aligned in order (pages never cross) so that the sum of the
  * similarities is largest. Pages without a counterpart between two matches are paired one by one
  * as far as they go (a page whose text changed completely); the rest is in one job only.
+ *
+ * Areas left out of the comparison (a header with a running number) do not count here either.
  */
+
+import { ignoreMask } from './page-compare.js';
+import { pageWords, insideAreas } from './text-compare.js';
 
 /** Similarity from which two pages can be the same page, in thousandths. */
 const MIN_SIMILAR = 400;
 /** Extra room beside the diagonal of the alignment: pages may shift by this much and back. */
 const BAND = 64;
-/** Page pairs looked at when aligning at most; beyond, pages are paired in order. */
-const MAX_PAIRS = 2e6;
+/** Cells of the alignment table at most; beyond, pages are paired in order. */
+const MAX_CELLS = 2e6;
 /** Resolution and block size (pixels) of the ink grid of pages without text. */
 const INK_DPI = 10;
 const INK_BLOCK = 4;
 
-/** Signatures by page text: the job makes a new text object when the text changes. */
+/**
+ * Signatures by page text (the job makes a new text object when the text changes), each with a
+ * key of what else it depends on.
+ */
 const cache = new WeakMap();
 
 /**
@@ -29,14 +37,17 @@ const cache = new WeakMap();
 /**
  * Mean ink per block of a drawn page.
  * @param {{width: number, height: number, pixels: Uint8ClampedArray}} img Page (RGBA).
+ * @param {{x: number, y: number, w: number, h: number}[]} ignore Areas left out.
  * @returns {{ink: Uint8Array, columns: number}} Signature.
  */
-function inkGrid(img) {
+function inkGrid(img, ignore) {
+  const skip = ignoreMask(ignore, img.width, img.height);
   const columns = Math.ceil(img.width / INK_BLOCK);
   const rows = Math.ceil(img.height / INK_BLOCK);
   const sum = new Float64Array(columns * rows);
   for (let y = 0; y < img.height; y++) {
     for (let x = 0; x < img.width; x++) {
+      if (skip?.[y * img.width + x]) continue;
       const p = (y * img.width + x) * 4;
       sum[Math.floor(y / INK_BLOCK) * columns + Math.floor(x / INK_BLOCK)] += 255 - (img.pixels[p] * 0.3 + img.pixels[p + 1] * 0.59 + img.pixels[p + 2] * 0.11);
     }
@@ -45,20 +56,29 @@ function inkGrid(img) {
 }
 
 /**
- * The signature of a page (kept until the page text changes).
+ * The signature of a page (kept until the page text, the areas left out or the hiding of the test
+ * print change).
  * @param {import('../job.js').Job} job Job.
  * @param {number} n Page number.
+ * @param {{ignore?: {x: number, y: number, w: number, h: number}[]}} [o] Areas left out
+ *   (fractions of the page).
  * @returns {Promise<PageSignature>} Signature.
  */
-export async function pageSignature(job, n) {
+export async function pageSignature(job, n, o = {}) {
   const pt = await job.pageText(n);
-  let s = cache.get(pt);
-  if (!s) {
-    const words = pt.text.match(/\S+/gu);
-    s = words ? { words: words.sort() } : inkGrid(await job.renderPage(n, { dpi: INK_DPI }));
-    cache.set(pt, s);
+  const ignore = o.ignore ?? [];
+  const key = JSON.stringify([job.hideTestPrint === true, ignore]);
+  const known = cache.get(pt);
+  if (known?.key === key) return known.signature;
+  let words = pt.text.match(/\S+/gu) ?? [];
+  if (words.length && ignore.length) {
+    const page = job.page(n);
+    const frame = { w: page.widthDots, h: page.heightDots };
+    words = pageWords(pt).filter((x) => !insideAreas(x.box, ignore, frame)).map((x) => x.text);
   }
-  return s;
+  const signature = words.length ? { words: words.sort() } : inkGrid(await job.renderPage(n, { dpi: INK_DPI, quick: true }), ignore);
+  cache.set(pt, { key, signature });
+  return signature;
 }
 
 /**
@@ -78,7 +98,8 @@ export function similarity(a, b) {
       } else if (a.words[i] < b.words[j]) i++;
       else j++;
     }
-    return Math.round((2000 * common) / (a.words.length + b.words.length));
+    const all = a.words.length + b.words.length;
+    return all ? Math.round((2000 * common) / all) : 1000;
   }
   if (!a.ink || !b.ink || a.columns !== b.columns || a.ink.length !== b.ink.length) return 0;
   let differ = 0;
@@ -95,9 +116,11 @@ export function similarity(a, b) {
  * @param {PageSignature[]} a Pages of the left job.
  * @param {PageSignature[]} b Pages of the right job.
  * @returns {{left: number, right: number}[]} Page pairs in order; page number 0: the page is
- *   only in the other job.
+ *   only in the other job. Swapped jobs give the same pairs the other way round.
  */
 export function matchPages(a, b) {
+  // the shorter list gives the rows of the table, which keeps it small
+  if (a.length > b.length) return matchPages(b, a).map(({ left, right }) => ({ left: right, right: left }));
   const pairs = [];
   let i = 0;
   let j = 0;
@@ -113,19 +136,21 @@ export function matchPages(a, b) {
   const n = a.length;
   const m = b.length;
   // offsets j - i that can be reached: from the first pages to the last ones, with some room
-  const low = Math.min(0, m - n) - BAND;
-  const w = Math.max(0, m - n) + BAND - low + 1;
-  if (n * Math.min(w, m) <= MAX_PAIRS) {
+  const low = -BAND;
+  const high = m - n + BAND;
+  // columns of a row: those of the band that exist
+  const w = Math.min(high - low, m) + 1;
+  if (n && (n + 1) * w <= MAX_CELLS) {
     // best sums of similarities of the page tails; -1: outside the band
     const best = new Int32Array((n + 1) * w).fill(-1);
     const similar = new Int16Array((n + 1) * w);
-    const at = (p, q) => (q - p < low || q - p >= low + w ? -1 : p * w + q - p - low);
+    const at = (p, q) => (q - p < low || q - p > high || q > m ? -1 : p * w + q - Math.max(0, p + low));
     const get = (p, q) => {
       const k = at(p, q);
       return k < 0 ? -1 : best[k];
     };
     for (let p = n; p >= 0; p--) {
-      for (let q = Math.min(m, p + low + w - 1); q >= Math.max(0, p + low); q--) {
+      for (let q = Math.min(m, p + high); q >= Math.max(0, p + low); q--) {
         const k = at(p, q);
         let v = p === n || q === m ? 0 : Math.max(get(p + 1, q), get(p, q + 1));
         if (p < n && q < m) {

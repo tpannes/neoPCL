@@ -401,8 +401,7 @@ export class XlInterpreter {
         const sign = outer.length ? Math.sign(signedArea(outer[0])) || 1 : 1;
         const turned = [...outer.map((p) => [p, sign]), ...holes.map((p) => [p, -sign])]
           .map(([p, want]) => (Math.sign(signedArea(p)) === -want ? reversed(p) : p));
-        gs.path = turned.map((pts) => ({ pts, closed: true }));
-        gs.cur = null;
+        gs.path = turned.map((pts) => ({ pts, closed: true })); // the cursor stays where it is
         gs.pathClip = { clip: gs.clip, path: gs.path, sig: pathSignature(gs.path) };
         break;
       }

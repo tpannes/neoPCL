@@ -61,7 +61,7 @@ export class AppShell extends HTMLElement {
         this.pageView.invalidate();
         this.thumbs.invalidate();
       }
-      if (!e.textOnly) this.compare.invalidate();
+      this.compare.jobChanged(e.jobId);
     });
     client.on('pagesChanged', (e) => this.#onPagesChanged(e));
     client.on('error', ({ message }) => this.#status(() => t('error.workerFailed', { message })));
@@ -175,7 +175,7 @@ export class AppShell extends HTMLElement {
     this.simplexBtn.setAttribute('aria-pressed', String(this.prefs.pageView === 'simplex'));
     this.duplexBtn.setAttribute('aria-pressed', String(this.prefs.pageView !== 'simplex'));
     this.details = new DetailsPanel(this.client, {
-      onShowLog: () => this.log.toggle(true), onShowFonts: () => this.fontsDialog.open(this.jobId), onEncodingChange: () => this.search.refresh(),
+      onShowLog: () => this.log.toggle(true), onShowFonts: () => this.fontsDialog.open(this.jobId), onEncodingChange: (font, codePage) => this.#setEncoding(font, codePage),
     });
     this.inspector = new CommandInspector(this.client, {
       onShowOnPage: (row) => this.#showOnPage(row),
@@ -463,7 +463,7 @@ export class AppShell extends HTMLElement {
     job.pages = e.pages;
     job.sheets = null;
     if (e.summary) job.summary = e.summary;
-    this.compare.invalidate();
+    this.compare.jobChanged(e.jobId);
     if (e.jobId !== this.jobId) return;
     const keep = Math.min(this.pageView.current, job.pages.length);
     this.thumbs.setJob(e.jobId, job.pages);
@@ -576,6 +576,20 @@ export class AppShell extends HTMLElement {
     const cur = this.#job();
     if (cur) this.#updateBanner(cur);
     return errors;
+  }
+
+  /**
+   * Sets or clears the code page of a font name in all open jobs (FR-072).
+   * @param {string} font Font name.
+   * @param {string|null} codePage Code page id, or null for the automatic choice.
+   * @returns {Promise<void>} Done when the jobs use it.
+   */
+  async #setEncoding(font, codePage) {
+    for (const job of this.jobs.values()) {
+      if (job.summary?.state === 'rejected') continue;
+      await this.client.call('job.setEncoding', job.jobId, font, codePage);
+    }
+    this.search.refresh();
   }
 
   /**

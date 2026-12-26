@@ -98,7 +98,8 @@ export class WorkerClient {
   }
 
   /**
-   * Cancels a request that has not started yet.
+   * Cancels a request that has not started yet. An export under way (`job.exportPdf`,
+   * `job.blankPages`) ends after the page it is at.
    * @param {number} requestId Id from request().requestId.
    * @returns {Promise<boolean>} True if the request was cancelled.
    */
