@@ -4,7 +4,7 @@
  * reference defines it (Principle I).
  *
  * References: "IG" is the HP PCL Implementor's Guide, version 6.0 (5/01/95), cited as
- * chapter-page (e.g. "IG 8-8"); its chapters are in _public_documentation/ (local only). Codes
+ * chapter-page (e.g. "IG 8-8"); its chapters are not part of the repository. Codes
  * marked `obsolete` are listed in chapter 20 ("Obsolete Codes"); they are recognized, shown in
  * the inspector and otherwise ignored, as current printers do.
  *

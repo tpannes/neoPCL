@@ -15,9 +15,8 @@ Thumbs.db
 # Print files from the test system (contain personal data, local only)
 samples/
 
-# Reference material (third-party sources and HP manuals, local only)
+# Reference material (third-party sources, local only)
 external_projects/
-_public_documentation/
 
 # Local development files (not in version control)
 package.json
@@ -27,9 +26,6 @@ perf/
 # Specification and Spec Kit files (local only)
 specs/
 .specify/
-
-# Liberation font downloads (the TTFs used are in assets/fonts/)
-liberation-fonts/
 
 # PCL XL jobs generated locally with Ghostscript (tools/generate-pclxl-jobs.js)
 tests/local/pclxl-jobs/
