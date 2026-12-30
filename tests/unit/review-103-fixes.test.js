@@ -274,7 +274,7 @@ test('closing a subpolygon moves the pen to its first point (TRM 21-14, 21-35)',
 
 test('NP removes the widths of pens that are gone and wraps the selected one (Color TRM 7-17)', async () => {
   const line = 'PA1000,1000;PD3000,1000;';
-  assert.deepEqual((await glMarks(`IN;PW2,6;NP4;NP8;SP6;${line}`)).map(boxOf), (await glMarks(`IN;NP8;SP6;${line}`)).map(boxOf));
+  assert.deepEqual((await glMarks(`IN;NP8;PW2,6;NP4;NP8;SP6;${line}`)).map(boxOf), (await glMarks(`IN;NP8;SP6;${line}`)).map(boxOf));
   assert.deepEqual(colors(await glMarks(`IN;NP8;SP6;NP4;NP8;${line}`)), colors(await glMarks(`IN;NP8;SP3;${line}`)));
 });
 

@@ -182,12 +182,13 @@ export function createState(defaults = {}) {
     monochrome: false, // &b#M: everything prints in its gray equivalent
     // raster graphics (IG 13)
     rasterRes: 75,
-    rasterPresentation: 0,
+    rasterPresentation: 3, // Esc*r#F: 3 along the width of the sheet (default), 0 along the logical page
     rasterSrcW: null, rasterSrcH: null, // null: not set (the logical page width, no row limit)
     crd: null, // Configure Raster Data format 2 (IG 15), see raster/crd.js
     rasterCompression: 0,
     rasterDestW: 0, rasterDestH: 0, rasterScaling: false,
-    rasterLeft: 0, // graphics left margin (U), set at start raster
+    // left raster margin (U) set at start raster, measured along the raster rows; null: the default
+    rasterLeft: null,
     // HP-GL/2 (hpgl/state.js): picture frame and HP-GL/2 state, set by applyFormat
     pf: null,
     gl: null,

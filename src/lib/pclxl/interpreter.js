@@ -18,7 +18,7 @@ import { OPERATORS, DATA_TYPES, XL_ERRORS } from './registry.js';
 import { byName, str, num } from './attrs.js';
 import { measureUnit } from './media.js';
 import { scanAll } from './scanner.js';
-import { multiply, apply, applyVector, invert, defaultCtm, defaultState, pushState, meanScale, colorSpaceOf } from './state.js';
+import { multiply, rotation, apply, applyVector, invert, defaultCtm, defaultState, pushState, meanScale, colorSpaceOf } from './state.js';
 import {
   moveTo, moveToDevice, lineTo, curveTo, closeSubpath, rectangle, ellipse, roundRectangle, arc,
   fillPolygons, strokePolygons,
@@ -267,10 +267,8 @@ export class XlInterpreter {
         break;
       }
       case 'SetPageRotation': {
-        // gs_rotate on the y-down page: positive angles turn the x axis towards +y
-        // (source: 'oracle', research X5)
-        const t = (num(a.PageAngle, 0) * Math.PI) / 180;
-        gs.ctm = multiply([Math.cos(t), Math.sin(t), -Math.sin(t), Math.cos(t), 0, 0], gs.ctm);
+        // a positive angle turns the coordinate system counterclockwise (XL20 p. 141)
+        gs.ctm = multiply(rotation(num(a.PageAngle, 0)), gs.ctm);
         break;
       }
       case 'SetPageScale': {
@@ -947,8 +945,11 @@ export class XlInterpreter {
    * cursor with the brush. Each character advances the cursor by XSpacingData/YSpacingData (user
    * units) or, without them, by the glyph's advance width through the character matrix. The
    * character matrix is CharSize (TrueType; bitmap fonts keep their resolution), CharScale,
-   * CharShear and CharAngle (gs convention as SetPageRotation, source: 'oracle') applied in user
-   * space. CharBoldValue and vertical substitution are recorded only.
+   * CharShear and CharAngle, applied in this order in user space. XL20 pp. 94 and 96 give no
+   * directions; by the reference renderer (source: 'oracle', research X5) a positive angle turns
+   * the characters counterclockwise like SetPageRotation, a positive horizontal shear leans them
+   * to the right like italics, and a positive vertical shear lifts their right side.
+   * Vertical text is recorded only.
    * @param {Record<string, *>} a Attributes.
    * @param {number} at Offset.
    * @param {boolean} toPath TextPath.
@@ -978,7 +979,6 @@ export class XlInterpreter {
     // CharAngle and CharShear apply to outline fonts only (XL20 pp. 94, 96): bitmap characters
     // stay upright and unsheared
     const bitmap = font.kind === 'bitmap';
-    const t = bitmap ? 0 : (gs.charAngle * Math.PI) / 180;
     let scale = gs.charScale;
     // bitmap characters cannot be scaled (XL20 p. 196, App. K BadFontData): they are drawn unscaled
     if (font.kind === 'bitmap' && (scale[0] !== 1 || scale[1] !== 1)) {
@@ -986,8 +986,11 @@ export class XlInterpreter {
       scale = [1, 1];
     }
     let m = [scale[0], 0, 0, scale[1], 0, 0];
-    if (!bitmap) m = multiply(m, [1, gs.charShear[1], gs.charShear[0], 1, 0, 0]);
-    m = multiply(m, [Math.cos(t), Math.sin(t), -Math.sin(t), Math.cos(t), 0, 0]);
+    if (!bitmap) {
+      // the user space has y down: negative factors shear towards the top
+      m = multiply(m, [1, -gs.charShear[1], -gs.charShear[0], 1, 0, 0]);
+      m = multiply(m, rotation(gs.charAngle));
+    }
     const lin = [gs.ctm[0], gs.ctm[1], gs.ctm[2], gs.ctm[3], 0, 0];
     const charDev = multiply(m, lin); // user character space → device (linear)
     let p = gs.cur ?? apply(gs.ctm, 0, 0);

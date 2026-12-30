@@ -155,6 +155,29 @@ export class HpglContext {
     gl.pm = null;
   }
 
+  /**
+   * The HP-GL/2 state an overlay macro starts with (TRM table 12-2): the pen position, the scaling
+   * points, the soft-clip window and the line and fill attributes (the group of this name in TRM
+   * table 3-2) are those of the page, everything else has its default.
+   * @returns {object} HP-GL/2 state.
+   */
+  overlayState() {
+    const { gl } = this;
+    const { pf } = this.s;
+    const fresh = createGlState(pf);
+    for (const key of ['p1', 'p2', 'wu', 'pw', 'sp', 'la', 'lt', 'ltPrev', 'ul', 'sm', 'ft', 'ftOptions', 'ac', 'rf']) fresh[key] = gl[key];
+    // the coordinate system is no longer rotated: the same places in its plotter units
+    fresh.pen = fromRotation(gl.ro, gl.pen[0], gl.pen[1], pf);
+    fresh.label.crPoint = fresh.pen.slice();
+    const iw = gl.iwUser ? this.#windowPlu(gl.iwUser) : gl.iw;
+    if (iw) {
+      const [ax, ay] = fromRotation(gl.ro, iw[0], iw[1], pf);
+      const [bx, by] = fromRotation(gl.ro, iw[2], iw[3], pf);
+      fresh.iw = [Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by)];
+    }
+    return fresh;
+  }
+
   // ---------------------------------------------------------------- instructions
 
   /**
@@ -1235,8 +1258,9 @@ export class HpglContext {
   }
 
   /**
-   * Closes the subpolygon being defined: its last point is joined to the first one with the pen
-   * as it was on the way to the last point, and the pen is there afterwards.
+   * Closes the subpolygon being defined (TRM 21-14, 21-36): its last point is joined to the first
+   * one, and the pen is there afterwards. The line is drawn by EP if the pen is down now, at PM1,
+   * PM2 or CI (the manual does not say; source: 'oracle'), so `PU;PM2` leaves it out.
    * @returns {void}
    */
   #closeSubpolygon() {
@@ -1246,7 +1270,7 @@ export class HpglContext {
     if (!cur || cur.pts.length < 4) return;
     const { pts, down } = cur;
     if (pts[0] === pts[pts.length - 2] && pts[1] === pts[pts.length - 1] && pts.length > 4) pts.length -= 2;
-    else down.push(down[down.length - 1]);
+    else down.push(this.gl.down);
     this.gl.pen = [pts[0], pts[1]];
     pm.polys.push({ pts, down });
   }
@@ -1457,15 +1481,20 @@ export class HpglContext {
   }
 
   /**
-   * PW (TRM 22-29): width for one pen or all pens.
+   * PW (TRM 22-29): width for one pen or all pens. A pen number that is not in the palette leaves
+   * the instruction ignored (TRM 22-30, for the two pens of a black and white printer); unlike
+   * the pen numbers of SP it does not wrap around.
    * @param {number[]} a Width, pen.
    * @returns {void}
    */
   #penWidth(a) {
     const gl = this.gl;
     const w = a.length ? Math.max(0, a[0]) : (gl.wu ? DEFAULT_WIDTH_REL : DEFAULT_WIDTH_MM);
-    if (a.length >= 2) gl.pw.pens[Math.trunc(a[1])] = w;
-    else gl.pw = { all: w, pens: {} };
+    if (a.length >= 2) {
+      const pen = Math.trunc(a[1]);
+      if (pen >= 0 && pen < this.s.palette.colors.length) gl.pw.pens[pen] = w;
+      else this.#outOfRange('PW', a);
+    } else gl.pw = { all: w, pens: {} };
   }
 
   /**

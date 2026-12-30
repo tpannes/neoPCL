@@ -139,8 +139,8 @@ function applyVariables(e, v) {
 /**
  * Collects PJL lines and the job settings they make. PJL keeps two environments (PJL TRM
  * pp. 6-9 to 6-11): SET changes the PJL current environment, DEFAULT the user default
- * environment, and a PJL reset condition (RESET, JOB, EOJ, INITIALIZE) loads the user defaults
- * into the current environment. `settings` are the current environment's values when the last
+ * environment, and a PJL reset condition (RESET, JOB, EOJ, INITIALIZE, and a UEL outside of a JOB
+ * and EOJ pair) loads the user defaults into the current environment. `settings` are the current environment's values when the last
  * printer language was entered (before any ENTER: its values so far).
  */
 export class PjlState {
@@ -151,9 +151,11 @@ export class PjlState {
     this.user = emptySettings();
     /** PJL current environment (SET). */
     this.current = emptySettings();
+    /** Open JOB commands without their EOJ; they can be nested (PJL TRM p. 5-5). */
+    this.jobs = 0;
     /** True once a language was entered. */
     this.entered = false;
-    /** True after PJL lines that entered no language: the next print data uses the environment they leave. */
+    /** True after PJL lines that entered no language, or a UEL: the next print data uses the environment they leave. */
     this.pending = false;
     /** True once SET or DEFAULT gave values since the last language was entered. */
     this.changed = false;
@@ -191,6 +193,8 @@ export class PjlState {
     if (c.command === 'ENTER' && c.variables.LANGUAGE) s.language = c.variables.LANGUAGE.toUpperCase();
     if (c.command === 'INITIALIZE') this.user = emptySettings();
     if (c.command === 'DEFAULT') applyVariables(this.user, environmentVariables(c));
+    if (c.command === 'JOB') this.jobs++;
+    if (c.command === 'EOJ') this.jobs = Math.max(0, this.jobs - 1);
     if (RESETS.has(c.command)) this.current = { ...this.user };
     if (c.command === 'SET') applyVariables(this.current, environmentVariables(c));
     // the settings a language part prints with: the current environment at ENTER LANGUAGE (a
@@ -201,6 +205,19 @@ export class PjlState {
     }
     if (c.command === 'ENTER' || !this.entered) Object.assign(s, this.#public());
     return c;
+  }
+
+  /**
+   * A UEL: outside of a JOB and EOJ pair it is a PJL reset condition, inside it only resets the
+   * printer language (PJL TRM pp. 5-4, 6-9). Data that follows without an ENTER LANGUAGE uses the
+   * environment it leaves (see begin()).
+   * @returns {void}
+   */
+  uel() {
+    if (this.jobs > 0) return;
+    this.current = { ...this.user };
+    this.pending = true;
+    if (!this.entered) Object.assign(this.settings, this.#public());
   }
 
   /**

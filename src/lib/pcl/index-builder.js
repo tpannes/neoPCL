@@ -165,7 +165,10 @@ export async function buildIndex(source, o = {}) {
       afterXl = false;
       current.start = t.offset;
     }
-    if (t.kind === 'uel') xl.uel(t.offset);
+    if (t.kind === 'uel') {
+      xl.uel(t.offset);
+      pjl.uel();
+    }
     // HP-GL/2 data belongs to the block command that follows it
     if (t.kind === 'hpgldata') {
       interp.token(t, commands.length);

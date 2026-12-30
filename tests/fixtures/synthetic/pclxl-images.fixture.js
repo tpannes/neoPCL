@@ -50,12 +50,12 @@ export const bytes = xlSession((w) => {
   // 8-bit RGB direct: red, green
   w.colorSpace('eRGB').source('pen', null);
   at(w, 1100, 500).image({ width: 2, height: 1, dest: [200, 100], rows: [255, 0, 0, 0, 255, 0, 0, 0] });
-  // rotated by 90°: the image runs down the page
+  // rotated by 90°: the image runs up the page
   w.colorSpace('eGray').source('pen', null).op('PushGS');
-  w.attr('PageOrigin', 'sint16_xy', [2000, 100]).op('SetPageOrigin').attr('PageAngle', 'sint16', 90).op('SetPageRotation');
+  w.attr('PageOrigin', 'sint16_xy', [2000, 300]).op('SetPageOrigin').attr('PageAngle', 'sint16', 90).op('SetPageRotation');
   at(w, 0, 0).image({ width: 2, height: 1, dest: [200, 100], rows: [0, 255, 0, 0] }).op('PopGS');
   // rotated by 30°
-  w.op('PushGS').attr('PageOrigin', 'sint16_xy', [2500, 100]).op('SetPageOrigin').attr('PageAngle', 'sint16', 30).op('SetPageRotation');
+  w.op('PushGS').attr('PageOrigin', 'sint16_xy', [2500, 300]).op('SetPageOrigin').attr('PageAngle', 'sint16', 30).op('SetPageRotation');
   at(w, 0, 0).image({ width: 1, height: 1, dest: [300, 300], rows: [0, 0, 0, 0] }).op('PopGS');
   // raster patterns: half black (session), all black (page)
   pattern(w, 1, 'eSessionPattern', [0, 0, 0, 0, 255, 255, 255, 255]);
@@ -87,12 +87,12 @@ export const expect = {
     { page: 1, x: 750, y: 550, rgb: [0, 255, 0] },
     { page: 1, x: 1150, y: 550, rgb: [255, 0, 0] },
     { page: 1, x: 1250, y: 550, rgb: [0, 255, 0] },
-    { page: 1, x: 1950, y: 150, rgb: [0, 0, 0] },
-    { page: 1, x: 1950, y: 250, rgb: [255, 255, 255] },
+    { page: 1, x: 2050, y: 250, rgb: [0, 0, 0] },
+    { page: 1, x: 2050, y: 150, rgb: [255, 255, 255] },
     { page: 1, x: 1100, y: 1100, rgb: [0, 0, 0] },
     { page: 1, x: 200, y: 2000, rgb: [0, 0, 0] },
     { page: 1, x: 200, y: 2002, rgb: [255, 255, 255] },
   ],
   gray: [{ page: 1, x: 500, y: 1400, min: 100, max: 160 }],
-  ink: [{ page: 1, x: 2200, y: 80, width: 500, height: 450, min: 50000 }],
+  ink: [{ page: 1, x: 2495, y: 145, width: 420, height: 420, min: 88000 }],
 };

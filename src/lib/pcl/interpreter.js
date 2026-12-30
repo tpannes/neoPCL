@@ -238,6 +238,9 @@ export class Interpreter {
         if (this.indexing && this.depth === 0) this.lastUel = { start: t.offset, state: structuredClone(this.s), reentry: t.reentry };
         this.#endRaster(t.offset);
         if (this.marked) this.#eject(t.offset, t.offset, 'uel');
+        // outside of JOB and EOJ the UEL is a PJL reset condition; inside it only resets the
+        // printer language (PJL TRM pp. 5-4, 6-9)
+        if (!this.defaults.pjlJobs) this.#loadUserDefaults();
         this.#reset(t.offset);
         this.hooks.onReset?.();
         break;
@@ -301,9 +304,12 @@ export class Interpreter {
       applyPjlVariables(user, environmentVariables(c));
       this.defaults.user = user;
     } else if (c.command === 'INITIALIZE' || c.command === 'RESET' || c.command === 'JOB' || c.command === 'EOJ') {
-      const user = c.command === 'INITIALIZE' ? {} : (this.defaults.user ?? {});
-      for (const k of PJL_KEYS) delete this.defaults[k];
-      Object.assign(this.defaults, user, { user });
+      if (c.command === 'INITIALIZE') this.defaults.user = {};
+      // JOB and EOJ pairs can be nested (PJL TRM p. 5-5)
+      const jobs = this.defaults.pjlJobs ?? 0;
+      if (c.command === 'JOB') this.defaults.pjlJobs = jobs + 1;
+      else if (c.command === 'EOJ') this.defaults.pjlJobs = Math.max(0, jobs - 1);
+      this.#loadUserDefaults();
     } else if (c.command === 'ENTER' && !this.marked) {
       this.#reset(t.offset, false);
     }
@@ -318,6 +324,16 @@ export class Interpreter {
     if (c.command === 'ENTER' && t.language === 'PCL3GUI') {
       this.report('pclDialect', 'PCL3GUI is read as PCL 5; inkjet-only commands may be ignored', t.offset, { key: 'PCL3GUI', params: { language: t.language } });
     }
+  }
+
+  /**
+   * PJL reset condition: the user defaults (DEFAULT) replace the values of SET in the PJL current
+   * environment, to which the next reset returns (PJL TRM pp. 6-3, 6-9).
+   * @returns {void}
+   */
+  #loadUserDefaults() {
+    for (const k of PJL_KEYS) delete this.defaults[k];
+    Object.assign(this.defaults, this.defaults.user);
   }
 
   /**
@@ -976,7 +992,7 @@ export class Interpreter {
       // an explicit 0 is kept apart from a size never set: raster data then prints nothing (IG 13-8)
       case '*rS': s.rasterSrcW = Math.max(0, iv); break;
       case '*rT': s.rasterSrcH = Math.max(0, iv); break;
-      case '*rF': s.rasterPresentation = iv === 3 ? 3 : 0; break;
+      case '*rF': if (iv === 0 || iv === 3) s.rasterPresentation = iv; break;
       case '*tH': s.rasterDestW = Math.max(0, v) * 10; break;
       case '*tV': s.rasterDestH = Math.max(0, v) * 10; break;
       case '*rA': if (iv >= 0 && iv <= 3) this.#startRaster(iv, t.offset); break;
@@ -987,7 +1003,7 @@ export class Interpreter {
         // implicit end keep both (Color TRM 6-39, IG 13-4)
         if (key === '*rC') {
           s.rasterCompression = 0;
-          s.rasterLeft = 0;
+          s.rasterLeft = null;
         }
         break;
       case '*bM': s.rasterCompression = iv; if (this.raster) this.raster.method = iv; break;
@@ -2094,16 +2110,37 @@ export class Interpreter {
 
   /**
    * Start Raster Graphics (IG 13-5).
-   * @param {number} mode 0 = at the left edge of the logical page, 1 = at the cursor; 2/3 the
-   *   same with scaling (PCL 5c).
+   * @param {number} mode 0 = at the default raster margin (the left edge of the logical page, see
+   *   #rasterPlace), 1 = at the cursor; 2/3 the same with scaling (PCL 5c).
    * @param {number} at Offset.
    * @returns {void}
    */
   #startRaster(mode, at) {
     this.#endRaster(at);
     const s = this.s;
-    s.rasterLeft = mode === 1 || mode === 3 ? s.x : 0;
+    s.rasterLeft = mode === 0 || mode === 2 ? null : this.#rasterPlace().turned ? s.y : s.x;
     this.#openRaster(mode >= 2, at);
+  }
+
+  /**
+   * Where a raster image starts and which way it runs. In presentation mode 0 the rows follow the
+   * logical page and its print direction; in mode 3 they run along the width of the sheet. When
+   * the logical page is turned by a quarter against the sheet, a row then runs along +Y of the
+   * logical page and the next one lies towards −X, and the raster margin is measured from the
+   * top of the logical page: 50 dots of 1/300 inch by default (TRM 15-8, 15-9, IG 13-5, 13-7).
+   * @returns {{x: number, y: number, q: number, turned: boolean, room: number}} First corner of
+   *   the image on the logical page (U), its quarter turns on the sheet, whether it is turned
+   *   against the logical page, and the length left for a row (U).
+   */
+  #rasterPlace() {
+    const s = this.s;
+    const turns = this.#quarterTurns();
+    const turned = s.rasterPresentation === 3 && (turns & 1) === 1;
+    const left = s.rasterLeft ?? (turned ? U / 6 : 0);
+    return {
+      x: turned ? s.x : left, y: turned ? left : s.y, turned,
+      q: s.rasterPresentation === 3 ? turns & 2 : turns, room: (turned ? s.logH : s.logW) - left,
+    };
   }
 
   /**
@@ -2117,7 +2154,8 @@ export class Interpreter {
     const p = s.palette;
     const dot = U / s.rasterRes;
     let width = s.rasterSrcW ?? 0;
-    const maxW = Math.max(0, Math.floor((s.logW - s.rasterLeft) / dot));
+    const { room, ...place } = this.#rasterPlace();
+    const maxW = Math.max(0, Math.floor(room / dot));
     // a scaled image is clipped at its destination size: the source width is not limited by the
     // resolution, which scaling ignores (IG 13-3, 13-6)
     if (scaled && width) width = Math.min(width, MAX_SCALED_WIDTH);
@@ -2134,7 +2172,6 @@ export class Interpreter {
         kind = bits === 1 ? 'bits' : 'index';
       } else if (p.encoding === 2) {
         planes = 3;
-        bits = Math.max(1, ...p.bitsPerPrimary);
         kind = 'rgb';
       } else {
         bits = (p.bitsPerPrimary[0] || 8) + (p.bitsPerPrimary[1] || 8) + (p.bitsPerPrimary[2] || 8);
@@ -2142,19 +2179,19 @@ export class Interpreter {
       }
     }
     if (s.crd) {
-      this.#openCrdRaster(scaled, at, width);
+      this.#openCrdRaster(scaled, at, width, place);
       return;
     }
     const rowBytes = encodingRowBytes(p.encoding, width, bits);
     // CRD format 6: a vertical resolution of its own (rows left out: see #whiteBlankRows)
     const six = s.rgbRaster;
     this.raster = {
-      x: s.rasterLeft, y: s.y, dot: six ? U / six.v : dot, dotX: six ? dot : undefined, white: !!six,
+      ...place, dot: six ? U / six.v : dot, dotX: six ? dot : undefined, white: !!six,
       width, rows: 0, beyond: 0, moved: false, maxRows: this.#rasterRowLimit(1),
       planes, bits, kind, rowBytes, plane: 0, method: s.rasterCompression,
       seeds: Array.from({ length: planes }, () => new Uint8Array(rowBytes)),
       data: [], palette: p.colors.map((c) => c.slice()), encoding: p.encoding, pal: p,
-      q: s.rasterPresentation === 3 ? 0 : this.#quarterTurns(), scaled, start: at, row: this.row,
+      scaled, start: at, row: this.row,
       destW: scaled ? s.rasterDestW : 0, destH: scaled ? s.rasterDestH : 0,
     };
   }
@@ -2188,19 +2225,20 @@ export class Interpreter {
    * @param {boolean} scaled Raster scaling requested.
    * @param {number} at Offset.
    * @param {number} width Width in pixels of the lowest horizontal resolution.
+   * @param {{x: number, y: number, q: number, turned: boolean}} place Place (see #rasterPlace).
    * @returns {void}
    */
-  #openCrdRaster(scaled, at, width) {
+  #openCrdRaster(scaled, at, width, place) {
     const s = this.s;
     const c = s.crd;
     const strip = c.maxV / c.minV;
     this.raster = {
-      x: s.rasterLeft, y: s.y, dot: U / c.maxV, dotX: U / c.maxH, width: (width * c.maxH) / c.minH, rows: 0, beyond: 0, moved: false,
+      ...place, dot: U / c.maxV, dotX: U / c.maxH, width: (width * c.maxH) / c.minH, rows: 0, beyond: 0, moved: false,
       maxRows: this.#rasterRowLimit(strip), strip, crd: c, srcWidth: width,
       planes: c.slots.length, bits: 1, kind: 'rgb', plane: 0, method: s.rasterCompression,
       seeds: c.slots.map((sl) => new Uint8Array(crdPlaneBytes(c, sl.comp, width))),
       data: [], palette: s.palette.colors.map((x) => x.slice()), encoding: 3, pal: s.palette,
-      q: s.rasterPresentation === 3 ? 0 : this.#quarterTurns(), scaled, start: at, row: this.row,
+      scaled, start: at, row: this.row,
       destW: scaled ? s.rasterDestW : 0, destH: scaled ? s.rasterDestH : 0,
     };
   }
@@ -2242,11 +2280,14 @@ export class Interpreter {
     const height = Number.isFinite(r.maxRows) ? r.maxRows : r.rows;
     const [px, py] = this.#rasterPixel(r, height);
     // rows sent past the height are clipped and do not move the cursor; a Y offset may move it
-    // out of the raster area (IG 13-9)
-    s.y = r.y + (height + r.beyond) * py;
+    // out of the raster area (IG 13-9), but not off the logical page (IG 13-2)
+    const down = (height + r.beyond) * py;
+    if (r.turned) s.x = Math.max(0, r.x - down);
+    else s.y = Math.max(r.y, Math.min(s.logH, r.y + down));
     s.capFloating = false;
     // a row transfer leaves the cursor at the left raster margin (IG 13-11)
-    if (r.moved) s.x = r.x;
+    if (r.moved && r.turned) s.y = r.y;
+    else if (r.moved) s.x = r.x;
     if (height <= 0 || r.width <= 0) return;
     // rows that were not sent are filled too: an image without any transfer prints if the color
     // of its zeros shows (IG 13-10)
@@ -2280,7 +2321,26 @@ export class Interpreter {
     this.addMark({
       t: 'raster', x: ax, y: ay, q: r.q, fx, fy, width: r.width, height: r.rows, kind: r.kind, stride, data,
       palette: r.palette, paint: this.#paint(s.patternType, s.patternId, at), row: r.row, callRow: this.callRow,
+      ...this.#logicalPageClip(r, r.width * px, r.rows * py),
     });
+  }
+
+  /**
+   * Clip rectangle of an image that reaches beyond the logical page: only the part inside prints
+   * (TRM 15-11, IG 13-8).
+   * @param {object} r Raster image.
+   * @param {number} w Length of its rows in U.
+   * @param {number} h Extent of all its rows in U.
+   * @returns {{clip?: number[]}} The logical page as [x0, y0, x1, y1] in dots, or nothing.
+   */
+  #logicalPageClip(r, w, h) {
+    const s = this.s;
+    const [x0, y0, x1, y1] = r.turned ? [r.x - h, r.y, r.x, r.y + w] : [r.x, r.y, r.x + w, r.y + h];
+    // half a dot of 600 dpi: an image as wide as the page may be longer by a rounding error
+    const eps = U / 1200;
+    if (x0 >= -eps && y0 >= -eps && x1 <= s.logW + eps && y1 <= s.logH + eps) return {};
+    const g = this.#rectGeometry(0, 0, s.logW, s.logH);
+    return { clip: [g.x, g.y, g.x + g.w, g.y + g.h] };
   }
 
   /**
@@ -2327,7 +2387,8 @@ export class Interpreter {
     }
     // no destination size: scaled isotropically so that the whole image fits between the raster
     // margin and the right and bottom logical page boundaries (IG 13-22, Color LJ note)
-    const f = Math.min((s.logW - r.x) / (r.width * dotX), (s.logH - r.y) / (rows * r.dot));
+    const [along, across] = r.turned ? [s.logH - r.y, r.x] : [s.logW - r.x, s.logH - r.y];
+    const f = Math.min(along / (r.width * dotX), across / (rows * r.dot));
     return f > 0 && Number.isFinite(f) ? [dotX * f, r.dot * f] : [dotX, r.dot];
   }
 
@@ -2564,9 +2625,7 @@ export class Interpreter {
         for (let x = 0; x < w; x++) {
           const v = [0, 0, 0];
           for (let p = 0; p < 3; p++) {
-            const sd = seeds[p] ?? seeds[0];
-            const depth = r.pal.bitsPerPrimary[p] || 1;
-            v[p] = depth === 8 ? sd[x] : bitsAt(sd, x * depth, depth);
+            v[p] = ((seeds[p] ?? seeds[0])[x >> 3] >> (7 - (x & 7))) & 1;
           }
           const c = pixelToRGB(r.pal, v);
           out.set(c, x * 3);
@@ -2706,8 +2765,35 @@ export class Interpreter {
   }
 
   /**
+   * Gives an overlay macro its own environment (TRM 12-4, table 12-2; IG 18-8): the page format,
+   * registration, paper source, number of copies, cursor stack and some HP-GL/2 settings are
+   * those of the page, everything else has its default, such as fonts, margins, colors, patterns
+   * and the unit of measure. The cursor is not part of the environment (note on TRM 12-5): it
+   * stays where it is on the page.
+   * @returns {void}
+   */
+  #overlayEnvironment() {
+    // the default print direction, with the cursor and its stack at the same places (IG 7-12)
+    setPrintDirection(this.s, 0);
+    const old = { ...this.s };
+    const fresh = createState();
+    for (const key of ['pageSize', 'customSize', 'orientation', 'logicalPage', 'physW', 'physH']) fresh[key] = old[key];
+    applyFormat(fresh);
+    for (const key of ['registration', 'paperSource', 'duplex', 'side', 'copies', 'posStack', 'x', 'y', 'capFloating', 'overlay',
+      // the names, the palettes and the gray printing of the page do not belong to the environment
+      // of a macro (Color TRM 3-8, 4-18); the picture frame gives the hard-clip limits
+      'macroAlias', 'paletteStack', 'savedPalettes', 'monochrome', 'pf']) fresh[key] = old[key];
+    fresh.gl = this.hpgl.overlayState();
+    // the active palette is the default one with ID 0; that of the page can be selected by its ID
+    if (old.paletteId !== 0) fresh.savedPalettes = { ...old.savedPalettes, [old.paletteId]: old.palette };
+    for (const key of Object.keys(this.s)) delete this.s[key];
+    Object.assign(this.s, fresh);
+  }
+
+  /**
    * Runs a macro body (IG 18-2): `execute` changes the state; `call` restores it afterwards
-   * except the cursor position (IG 18-4, 18-5); `overlay` restores all of it (IG 18.6).
+   * except the cursor position (IG 18-4, 18-5); `overlay` runs in an environment of its own and
+   * restores all of the state (IG 18.6).
    * @param {number} id Macro ID.
    * @param {number} at Offset of the command.
    * @param {number} row Command row of the command.
@@ -2741,8 +2827,10 @@ export class Interpreter {
       // pages are drawn from the state before the outermost call
       this.macroEntry = this.indexing ? (saved ?? structuredClone(this.s)) : null;
     }
-    if (how === 'overlay') this.inOverlay = true;
-    else this.activeMacros.push([id, m.start]);
+    if (how === 'overlay') {
+      this.inOverlay = true;
+      this.#overlayEnvironment();
+    } else this.activeMacros.push([id, m.start]);
     this.depth++;
     let k = 0;
     // macros of PCL data inside PCL XL have no rows of their own: they trace to the call's row
@@ -2768,6 +2856,11 @@ export class Interpreter {
       // 3-4, 3-8); a palette selected from the store goes back there
       if (paletteId !== saved.paletteId) savedPalettes[paletteId] = palette;
       delete savedPalettes[saved.paletteId];
+      // the default palette of an overlay does not replace the one the job stored under ID 0
+      if (how === 'overlay' && saved.paletteId !== 0) {
+        if (saved.savedPalettes[0]) savedPalettes[0] = saved.savedPalettes[0];
+        else delete savedPalettes[0];
+      }
       for (const key of Object.keys(this.s)) delete this.s[key];
       Object.assign(this.s, saved, { paletteStack, savedPalettes });
       if (how === 'call') {
@@ -2845,12 +2938,11 @@ function applyPjlVariables(d, v) {
  * Bytes per raster row for a pixel encoding.
  * @param {number} encoding CID pixel encoding.
  * @param {number} width Pixels.
- * @param {number} bits Bits per pixel (by pixel) or per plane (by plane).
+ * @param {number} bits Bits per pixel (data by pixel; data by plane has one per plane).
  * @returns {number} Bytes.
  */
 function encodingRowBytes(encoding, width, bits) {
-  if (encoding === 1 || encoding === 3) return Math.ceil((width * bits) / 8);
-  return Math.ceil((width * Math.max(1, encoding === 2 ? bits : 1)) / 8);
+  return Math.ceil((encoding === 1 || encoding === 3 ? width * bits : width) / 8);
 }
 
 /**

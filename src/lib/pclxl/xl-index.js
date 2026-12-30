@@ -13,7 +13,7 @@ import { pageSize, CUSTOM_PAGE_SIZES } from '../pcl/state.js';
 import { residentFont, parseFontHeader } from './fonts.js';
 import { substituteLabel } from '../fonts/substitutes.js';
 import { XlScanner, scanAll } from './scanner.js';
-import { multiply, apply, colorSpaceOf } from './state.js';
+import { multiply, rotation, apply, colorSpaceOf } from './state.js';
 import { Passthrough } from './passthrough.js';
 import { imageFormat, newPixels, decodeBlock, blockProblems, coverageProblem } from './images.js';
 
@@ -344,11 +344,7 @@ function trackGeometry(name, a, g) {
   switch (name) {
     case 'SetPageDefaultCTM': g.ctm = [1, 0, 0, 1, 0, 0]; break;
     case 'SetPageOrigin': g.ctm = m && a.PageOrigin ? multiply([1, 0, 0, 1, a.PageOrigin[0], a.PageOrigin[1]], m) : m; break;
-    case 'SetPageRotation': {
-      const t = (num(a.PageAngle, 0) * Math.PI) / 180;
-      g.ctm = m ? multiply([Math.cos(t), Math.sin(t), -Math.sin(t), Math.cos(t), 0, 0], m) : m;
-      break;
-    }
+    case 'SetPageRotation': g.ctm = m ? multiply(rotation(num(a.PageAngle, 0)), m) : m; break;
     // a scale from UnitsPerMeasure depends on the session units: not followed
     case 'SetPageScale': g.ctm = m && a.PageScale ? multiply([a.PageScale[0], 0, 0, a.PageScale[1], 0, 0], m) : null; break;
     case 'SetPenWidth': g.penWidth = Math.abs(num(a.PenWidth, 1)); break;

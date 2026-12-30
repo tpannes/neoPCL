@@ -112,7 +112,7 @@ test('a turned image shows its content in every view', async () => {
   for (const phase of [0, 1, 2]) {
     await withJobs([stripes(phase), stripes(null)], async (j, white) => {
       const dark = (img) => img.pixels.filter((v, i) => i % 4 === 0 && v < 252).length / (img.width * img.height);
-      const region = (dpi) => ({ dpi, region: { x: 2 * dpi, y: 2.2 * dpi, width: dpi / 5, height: dpi / 5 } });
+      const region = (dpi) => ({ dpi, region: { x: 2.2 * dpi, y: 1.8 * dpi, width: dpi / 5, height: dpi / 5 } });
       assert.ok(dark(await j.renderPage(1, region(600))) > 0.2);
       for (const dpi of [300, 150, 100]) assert.ok(dark(await j.renderPage(1, region(dpi))) > 0.2, `phase ${phase}, ${dpi} dpi`);
       assert.deepEqual(await j.blankPages([1]), []);

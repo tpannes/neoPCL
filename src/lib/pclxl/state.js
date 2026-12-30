@@ -31,6 +31,16 @@ export function multiply(m, n) {
 }
 
 /**
+ * The matrix of a turn in user space, whose y axis points down.
+ * @param {number} degrees Angle; positive turns counterclockwise on the page.
+ * @returns {Matrix} Matrix.
+ */
+export function rotation(degrees) {
+  const t = (degrees * Math.PI) / 180;
+  return [Math.cos(t), -Math.sin(t), Math.sin(t), Math.cos(t), 0, 0];
+}
+
+/**
  * Applies a matrix to a point.
  * @param {Matrix} m Matrix.
  * @param {number} x X.

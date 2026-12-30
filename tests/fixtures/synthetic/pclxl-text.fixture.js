@@ -81,13 +81,17 @@ export const expect = {
   ink: [
     { page: 1, x: 200, y: 390, width: 430, height: 210, min: 30000 }, // HH
     { page: 1, x: 200, y: 800, width: 800, height: 200, min: 20000 }, // III, 300 apart
-    { page: 1, x: 1800, y: 600, width: 210, height: 210, min: 15000 }, // rotated clockwise
+    { page: 1, x: 1590, y: 390, width: 210, height: 210, min: 15000 }, // rotated counterclockwise
     { page: 1, x: 200, y: 1190, width: 400, height: 210, min: 35000 }, // twice as wide
     { page: 1, x: 200, y: 1690, width: 200, height: 210, min: 15000 }, // TextPath
     { page: 1, x: 1000, y: 1700, width: 210, height: 200, min: 10000 }, // serif substitute
   ],
   pixels: [
-    { page: 1, x: 1700, y: 500, rgb: [255, 255, 255] },
+    { page: 1, x: 1900, y: 700, rgb: [255, 255, 255] },
+    // the sheared H leans to the right: its left stem has moved at the top, not at the baseline
+    { page: 1, x: 1045, y: 1395, rgb: [0, 0, 0] },
+    { page: 1, x: 1045, y: 1200, rgb: [255, 255, 255] },
+    { page: 1, x: 1140, y: 1200, rgb: [0, 0, 0] },
     { page: 1, x: 420, y: 1220, rgb: [255, 255, 255] }, // between the scaled stems
   ],
 };
