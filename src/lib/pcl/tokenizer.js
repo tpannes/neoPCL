@@ -122,7 +122,7 @@ export class Tokenizer {
     /** Start offset of the current HP-GL/2 or foreign section. */
     this.sectionStart = -1;
     this.foreignLanguage = '';
-    /** True at the very start of the job (to detect PCL XL without PJL). */
+    /** True at the very start of the job (to detect PCL XL and PJL lines without a UEL). */
     this.atStart = true;
     this.token = /** @type {Token} */ ({});
     /** @type {{param: string, group: string}|null} Combined sequence to continue. */
@@ -165,8 +165,10 @@ export class Tokenizer {
     if (this.atStart && n > 0) {
       if (n < 16 && !final) return 0;
       this.atStart = false;
-      const head = latin1(buf, 0, Math.min(n, 16));
+      // the bytes of a page or a macro further on in the job are read as they are
+      const head = base === 0 ? latin1(buf, 0, Math.min(n, 64)) : '';
       if (/^[()'] HP-PCL XL/.test(head)) this.#enterXl();
+      else if (/^[\r\n\t ]*@PJL/i.test(head)) this.mode = 'pjl'; // PJL lines without a UEL before them
       else if (head.startsWith('%!PS') || head.startsWith('%PDF-')) {
         this.mode = 'foreign';
         this.foreignLanguage = head.startsWith('%!') ? 'POSTSCRIPT' : 'PDF';
@@ -476,7 +478,7 @@ export class Tokenizer {
     if (e >= n && !final) return -1;
     const text = latin1(buf, s, e - s).replace(/\r$/, '');
     const end = e < n && buf[e] === 0x0a ? e + 1 : e;
-    const m = /^@PJL\s+ENTER\s+LANGUAGE\s*=\s*([A-Z0-9]+)/i.exec(text);
+    const m = /^@PJL\s+ENTER\s+LANGUAGE\s*=\s*"?\s*([A-Z0-9]+)/i.exec(text);
     this.#emit({ kind: 'pjl', offset: base + i, length: end - i, text, entry: null, language: m ? m[1].toUpperCase() : undefined });
     if (m) {
       const lang = m[1].toUpperCase();

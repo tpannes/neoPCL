@@ -18,7 +18,7 @@ import { OPERATORS, DATA_TYPES, XL_ERRORS } from './registry.js';
 import { byName, str, num } from './attrs.js';
 import { measureUnit } from './media.js';
 import { scanAll } from './scanner.js';
-import { multiply, rotation, apply, applyVector, invert, defaultCtm, defaultState, pushState, meanScale, colorSpaceOf } from './state.js';
+import { multiply, rotation, isUpright, apply, applyVector, invert, defaultCtm, defaultState, pushState, meanScale, colorSpaceOf } from './state.js';
 import {
   moveTo, moveToDevice, lineTo, curveTo, closeSubpath, rectangle, ellipse, roundRectangle, arc,
   fillPolygons, strokePolygons,
@@ -99,6 +99,8 @@ export class XlInterpreter {
     this.reported = new Set();
     this.row = 0;
     this.callRow = -1;
+    /** Row of the ExecStream that ran the last PassThrough operator (-1: the page did). */
+    this.passCall = -1;
     /** @type {string[]} Names of the streams being executed (recursion check). */
     this.streams = [];
     /** Offset of the page's ExecStream and number of operators run since (streamOffset()). */
@@ -358,7 +360,7 @@ export class XlInterpreter {
         this.#checkClipMode(exterior, at);
         const pts = [];
         for (const [x, y] of [[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]]) pts.push(...apply(gs.ctm, x, y));
-        const upright = !exterior && Math.abs(gs.ctm[1]) < 1e-9 && Math.abs(gs.ctm[2]) < 1e-9;
+        const upright = !exterior && isUpright(gs.ctm);
         if (upright) {
           const xs = [pts[0], pts[2], pts[4], pts[6]];
           const ys = [pts[1], pts[3], pts[5], pts[7]];
@@ -472,7 +474,7 @@ export class XlInterpreter {
           pcl: a.PCLSelectFont ? Uint8Array.from(a.PCLSelectFont) : null,
         };
         // PCL XL and PCL 5 share the font: PassThrough data prints in it too
-        if (gs.font.pcl) this.#pass().select(gs.font.pcl, at, this.row);
+        if (gs.font.pcl) this.#pass().select(gs.font.pcl, at, this.row, this.#streamAt());
         break;
       case 'SetCharAngle':
         gs.charAngle = num(a.CharAngle, 0);
@@ -902,13 +904,7 @@ export class XlInterpreter {
   #font(name, at) {
     const v = this.store.get('xlfont', name, at);
     if (v) {
-      let f = FONTS.get(v);
-      if (!f) {
-        const header = parseFontHeader(v.header);
-        f = header.bitmap ? { kind: 'bitmap', header, name } : { kind: 'truetype', header, tt: new XlTrueType(header, v.chars ?? []), name };
-        FONTS.set(v, f);
-      }
-      return f;
+      return downloadedFont(v, name);
     }
     const resident = residentFont(name);
     // a font the user added for this name draws it instead of the substitute
@@ -1111,11 +1107,17 @@ export class XlInterpreter {
     const xs = a.XSpacingData ? Array.from(a.XSpacingData) : null;
     const ys = a.YSpacingData ? Array.from(a.YSpacingData) : null;
     const pt = this.#pass();
-    pt.wholeJob = false;
-    const r = pt.text(gs.font.pcl, codes, gs.cur ?? null, (i, p) => {
+    const print = () => pt.text(gs.font.pcl, codes, gs.cur ?? null, (i, p) => {
       const v = applyVector(gs.ctm, xs?.[i] ?? 0, ys?.[i] ?? 0);
       return [p[0] + v[0], p[1] + v[1]];
-    }, Math.floor(at), this.row);
+    }, Math.floor(at), this.row, this.#streamAt());
+    if (!this.marked && this.page.passPages) {
+      // text that does not mark the page (see #firstMark): whole-job passthrough goes on
+      gs.cur = pt.unmarked(print).cursor;
+      return;
+    }
+    pt.wholeJob = false;
+    const r = print();
     const { clip, region } = this.#clipFields();
     const paint = fill ? { ...this.#paintOf(fill.color, fill.texture ?? null), st: true } : null;
     for (const m of fill ? r.marks : []) {
@@ -1171,7 +1173,7 @@ export class XlInterpreter {
    * @param {number} code Character code.
    * @param {number[]} p Device origin.
    * @param {number[]} advance Advance vector (device).
-   * @param {number[]} m Glyph matrix (glyph units → device, linear).
+   * @param {number[]} m Glyph matrix (glyph units → device dots from the origin).
    * @param {number} w Width in glyph units.
    * @param {number} h Height in glyph units (along the glyph's y axis).
    * @param {object|null} ttf TrueType font of the glyph (cmap lookup).
@@ -1179,7 +1181,8 @@ export class XlInterpreter {
    * @returns {void}
    */
   #noteChar(font, code, p, advance, m, w, h, ttf, gid) {
-    const q = [[0, 0], [w, 0], [w, h], [0, h]].map(([u, v]) => [m[0] * u + m[2] * v + p[0], m[1] * u + m[3] * v + p[1]]);
+    // (the matrix of a bitmap character moves it to its place at the baseline)
+    const q = [[0, 0], [w, 0], [w, h], [0, h]].map(([u, v]) => apply(m, u, v)).map(([x, y]) => [x + p[0], y + p[1]]);
     const box = [Math.min(...q.map((x) => x[0])), Math.min(...q.map((x) => x[1])), Math.max(...q.map((x) => x[0])), Math.max(...q.map((x) => x[1]))];
     const f = this.#textFont(font);
     const info = this.textFonts[f];
@@ -1222,21 +1225,10 @@ export class XlInterpreter {
     const key = `${name}\u0000${ss}`;
     let f = this.textFontIndex.get(key);
     if (f !== undefined) return f;
-    let unicode = ss === UNICODE_SET ? null : unicodeTable(ss);
-    let cmap = false;
-    if (ss === UNICODE_SET) {
-      unicode = new Uint16Array(0x10000);
-      for (let c = 0; c < unicode.length; c++) unicode[c] = c;
-    } else if (!unicode && font.kind === 'resident') unicode = unicodeTable(629);
-    else if (!unicode && font.kind === 'truetype' && font.tt.ttf.hasTextCmap) {
-      unicode = new Uint16Array(0x10000).fill(0xffff);
-      cmap = true;
-    }
     // the same name with another symbol set is another text font
     const taken = this.textFonts.some((x) => x.name === name);
-    const info = { name: taken ? `${name} (${ss})` : name, symbolSet: unicode && !cmap ? ss : null, unicode, cmap, unmappable: !unicode };
     f = this.textFonts.length;
-    this.textFonts.push(info);
+    this.textFonts.push(textInfo(font, taken ? `${name} (${ss})` : name, ss));
     this.textFontIndex.set(key, f);
     return f;
   }
@@ -1257,6 +1249,14 @@ export class XlInterpreter {
   }
 
   /**
+   * Offset of the page's ExecStream while a stream runs.
+   * @returns {number|null} Offset, or null outside a stream.
+   */
+  #streamAt() {
+    return this.depth ? this.streamBase : null;
+  }
+
+  /**
    * The page is marked: whole-job passthrough ends (XL30 §2.2.1.2.1). Its marks and characters
    * are kept apart, since a page split by it shows only the part between its ejects.
    * @returns {void}
@@ -1265,7 +1265,7 @@ export class XlInterpreter {
     this.marked = true;
     const pt = this.passthrough;
     if (!pt || !this.page.passPages) return;
-    pt.close();
+    this.closePass();
     this.wholeMarks = pt.interp.marks.splice(0);
     this.takePassChars();
     this.wholeChars = this.chars.length;
@@ -1278,12 +1278,19 @@ export class XlInterpreter {
   closePass() {
     const pt = this.passthrough;
     if (!pt?.open) return;
-    const marks = pt.close();
-    if (pt.wholeJob) return;
-    for (const m of marks) {
-      if (this.depth) m.callRow = this.callRow;
-      this.marks.push(m);
-    }
+    this.#takeMarks(pt.close());
+  }
+
+  /**
+   * Traces new marks of PassThrough data in a stream to its ExecStream, and takes them into the
+   * page, except those of whole-job passthrough, which endWholeJob() takes.
+   * @param {object[]} marks New marks.
+   * @returns {void}
+   */
+  #takeMarks(marks) {
+    if (this.passCall >= 0) for (const m of marks) m.callRow = this.passCall;
+    if (this.passthrough.wholeJob) return;
+    for (const m of marks) this.marks.push(m);
     this.#passChars();
   }
 
@@ -1302,15 +1309,8 @@ export class XlInterpreter {
     // whole-job passthrough before the page's first mark (XL30 §2.2.1.2.1): its marks are
     // taken by endWholeJob(); later data is a snippet drawn in place
     pt.wholeJob = !this.marked && !!this.page.passPages;
-    if (pt.wholeJob) {
-      pt.run(data, offset, this.row, cur);
-      return;
-    }
-    for (const m of pt.run(data, offset, this.row, cur)) {
-      if (this.depth) m.callRow = this.callRow;
-      this.marks.push(m);
-    }
-    this.#passChars();
+    this.passCall = this.depth ? this.callRow : -1;
+    this.#takeMarks(pt.run(data, offset, this.row, cur, this.#streamAt()));
   }
 
   /**
@@ -1489,6 +1489,63 @@ function intersectBox(b, clip, region) {
     r = [Math.max(r[0], rb[0]), Math.max(r[1], rb[1]), Math.min(r[2], rb[2]), Math.min(r[3], rb[3])];
   }
   return r[2] > r[0] && r[3] > r[1] ? r : null;
+}
+
+/**
+ * A font downloaded to PCL XL, read once per definition.
+ * @param {{header: Uint8Array, chars?: object[]}} v Stored font.
+ * @param {string} name Font name.
+ * @returns {{kind: 'bitmap'|'truetype', header: object, tt?: XlTrueType, name: string}} Font.
+ */
+function downloadedFont(v, name) {
+  let f = FONTS.get(v);
+  if (!f) {
+    const header = parseFontHeader(v.header);
+    f = header.bitmap ? { kind: 'bitmap', header, name } : { kind: 'truetype', header, tt: new XlTrueType(header, v.chars ?? []), name };
+    FONTS.set(v, f);
+  }
+  return f;
+}
+
+/**
+ * How the codes of a font map to Unicode: through its symbol set, through the cmap of its GT
+ * segment (filled as its characters are printed), or not at all (glyph IDs only).
+ * @param {{kind: string, tt?: XlTrueType}} font Font.
+ * @param {string} name Name shown.
+ * @param {number} ss Symbol set.
+ * @returns {{name: string, symbolSet: number|null, unicode: Uint16Array|null, cmap: boolean, unmappable: boolean}}
+ *   Text info.
+ */
+function textInfo(font, name, ss) {
+  let unicode = ss === UNICODE_SET ? null : unicodeTable(ss);
+  let cmap = false;
+  if (ss === UNICODE_SET) {
+    unicode = new Uint16Array(0x10000);
+    for (let c = 0; c < unicode.length; c++) unicode[c] = c;
+  } else if (!unicode && font.kind === 'resident') unicode = unicodeTable(629);
+  else if (!unicode && font.kind === 'truetype' && font.tt.ttf.hasTextCmap) {
+    unicode = new Uint16Array(0x10000).fill(0xffff);
+    cmap = true;
+  }
+  return { name, symbolSet: unicode && !cmap ? ss : null, unicode, cmap, unmappable: !unicode };
+}
+
+/**
+ * The text infos of the PCL XL fonts of a job, known without reading its pages: the downloaded
+ * fonts and the printer fonts selected by name, named as in the page texts.
+ * @param {object} ix Job index.
+ * @returns {object[]} Text infos (see textInfo()).
+ */
+export function xlTextFonts(ix) {
+  const out = ix.store.list('xlfont').map(({ id, version }) => {
+    const font = downloadedFont(version.value, id);
+    return textInfo(font, String(id).trim() || 'PCL XL font', font.header.symbolSet ?? 0);
+  });
+  for (const [id, r] of ix.xlFontRequests ?? []) {
+    const name = String(id).trim() || 'PCL XL font';
+    [...r.symbolSets].forEach((ss, i) => out.push(textInfo({ kind: 'resident' }, i ? `${name} (${ss})` : name, ss)));
+  }
+  return out;
 }
 
 /**

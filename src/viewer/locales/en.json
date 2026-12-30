@@ -99,7 +99,7 @@
     "whatsNew.1.export.text": "Current page, all pages or a page selection, blank pages left out on request.",
     "whatsNew.1.testPrint": "Hide the test print",
     "whatsNew.1.testPrint.text": "Hide the word \"TEST\" on the pages with one click.",
-    "whatsNew.2.compare": "Compare jobs (beta)",
+    "whatsNew.2.compare": "Compare jobs",
     "whatsNew.2.compare.text": "Two jobs page by page side by side, the differences marked on both pages.",
     "whatsNew.2.compareOverlay": "Differences in color",
     "whatsNew.2.compareOverlay.text": "Overlaid shows in red what only the left job prints and in green what only the right one prints; one click jumps to the next page that differs.",

@@ -13,7 +13,7 @@ import { pageSize, CUSTOM_PAGE_SIZES } from '../pcl/state.js';
 import { residentFont, parseFontHeader } from './fonts.js';
 import { substituteLabel } from '../fonts/substitutes.js';
 import { XlScanner, scanAll } from './scanner.js';
-import { multiply, rotation, apply, colorSpaceOf } from './state.js';
+import { multiply, rotation, isUpright, apply, colorSpaceOf } from './state.js';
 import { Passthrough } from './passthrough.js';
 import { imageFormat, newPixels, decodeBlock, blockProblems, coverageProblem } from './images.js';
 
@@ -355,15 +355,15 @@ function trackGeometry(name, a, g) {
       if (interior && box && m) {
         const d = toDefault(m, box);
         g.clip = g.clip ? combine(g.clip, d, false) : d;
-        g.exact = g.exact && ((m[1] === 0 && m[2] === 0) || (m[0] === 0 && m[3] === 0));
-      } else if (!interior && box && m && ((m[1] === 0 && m[2] === 0) || (m[0] === 0 && m[3] === 0))) {
+        g.exact = g.exact && isUpright(m);
+      } else if (!interior && box && m && isUpright(m)) {
         // the exterior of an upright rectangle removes the part of the clip box it covers, when
         // what is left is a box again, and is a hole in the clip region (a rotated rectangle is
-        // not followed)
+        // not followed: the clip region is smaller than its box then)
         const d = toDefault(m, box);
         if (g.clip) g.clip = cutBox(g.clip, d);
         g.holes = [...(g.holes ?? []), d];
-      }
+      } else g.exact = false;
       break;
     }
     case 'SetClipReplace':
@@ -374,14 +374,14 @@ function trackGeometry(name, a, g) {
         // the outside of a single upright rectangle path is a hole in the page (XL20 §5.7)
         g.holes = !interior && g.pathRect && path ? [path] : [];
         // the clip box is the region itself only for an upright rectangle (or the whole page)
-        g.exact = !!g.pathRect || (!interior && !path);
+        g.exact = !!g.pathRect || (!interior && path === EMPTY);
       } else if (interior && path) {
         g.clip = g.clip ? combine(g.clip, path, false) : path;
         g.exact = g.exact && !!g.pathRect;
       } else if (!interior && g.pathRect && path) {
         if (g.clip) g.clip = cutBox(g.clip, path);
         g.holes = [...(g.holes ?? []), path];
-      } else if (!interior) g.exact = false;
+      } else g.exact = false;
       break;
     case 'SetDefaultGS': Object.assign(g, { clip: null, holes: [], exact: true, penWidth: 1, ctm: [1, 0, 0, 1, 0, 0] }); break;
     case 'BeginImage': g.image = imageBox(a, g.cur, m); break;
@@ -408,14 +408,15 @@ function trackGeometry(name, a, g) {
   } else if (BOX_PATH.has(name) && m) {
     const b = boxOf(a.BoundingBox);
     if (b) add = toDefault(m, b);
+    // an arc goes on from the cursor with a line to its start (XL20 p. 154)
+    if (name === 'ArcPath' && add && g.cur !== null) add = g.cur ? boxOfPoints([g.cur, add.slice(0, 2), add.slice(2)]) : undefined;
   } else if (name === 'SetPathToClip' && g.clip) add = g.clip;
   g.cur = cur;
   // the path is a copy of the clip region (SetPathToClip) until the path changes
   if (name === 'SetPathToClip') g.copy = { clip: g.clip, holes: g.holes ?? [], exact: g.exact };
   else if (PATH_ADD.has(name) || PATH_CLEAR.has(name)) g.copy = null;
   // the path is exactly one upright rectangle (its box is its area)
-  const upright = m && ((m[1] === 0 && m[2] === 0) || (m[0] === 0 && m[3] === 0));
-  if (PATH_ADD.has(name)) g.pathRect = name === 'RectanglePath' && !g.hasPath && !!upright && !!add;
+  if (PATH_ADD.has(name)) g.pathRect = name === 'RectanglePath' && !g.hasPath && !!m && isUpright(m) && !!add;
   else if (PATH_CLEAR.has(name)) g.pathRect = false;
   if (name === 'SetPathToClip') {
     // the copy replaces the path (XL20 p. 118)
@@ -757,8 +758,8 @@ export class XlIndexer {
     // interpreter ends whole-job passthrough at ExecStream then
     if (op.name === 'ExecStream') {
       for (const p of this.streamPass) {
-        if (p?.select) this.#passSelect(p.select, at);
-        else if (p) this.#passData(p.data, at, p.noCursor);
+        if (p?.select) this.#passSelect(p.select, at, at);
+        else if (p) this.#passData(p.data, at, p.noCursor, at);
         else this.pass?.close();
       }
     }
@@ -809,7 +810,7 @@ export class XlIndexer {
           this.page.passthrough = true;
           this.#passSelect(Uint8Array.from(a.PCLSelectFont), at);
         }
-        if (a.FontName && !a.PCLSelectFont) this.#useFont(str(a.FontName), at, row);
+        if (a.FontName && !a.PCLSelectFont) this.#useFont(a, at, row);
         break;
       case 'BeginStream':
         this.streamDef = { name: str(a.StreamName), parts: [], at, row, reading: false, size: 0, blocks: [], rows: new Map(), scanner: null, rest: null, skip: 0 };
@@ -958,7 +959,7 @@ export class XlIndexer {
       else if (opName !== 'PassThrough') this.streamPass.push(null);
       const effect = this.#effect(opName, a);
       if (effect.marks) marks = true;
-      if (opName === 'SetFont' && a.FontName && !a.PCLSelectFont) this.#useFont(str(a.FontName), here, row);
+      if (opName === 'SetFont' && a.FontName && !a.PCLSelectFont) this.#useFont(a, here, row);
       this.#resourceOp(opName, a, ev.attrs, here, def.rows?.get(ev.offset) ?? row);
       this.#stateOp(opName, a, here);
       // a stream may open the data source: its byte order applies to data read later (XL20 §5.5)
@@ -1034,7 +1035,7 @@ export class XlIndexer {
         break;
       case 'SetDefaultGS':
         // the default graphics state (XL20 §5.4): RGB color space, black pen and brush
-        Object.assign(this.gs.at(-1), { space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false, rop: 252 });
+        Object.assign(this.gs.at(-1), { space: 2, palette: null, depth: 2, nullPen: false, nullBrush: false, rop: 252, symbolSet: 0 });
         break;
       case 'SetROP':
         this.gs.at(-1).rop = num(a.ROP3, 252);
@@ -1149,14 +1150,20 @@ export class XlIndexer {
 
   /**
    * Notes a font selected by name for the page; one that is not downloaded is a printer font.
-   * @param {string} name Font name.
+   * @param {Record<string, *>} a Attributes of SetFont.
    * @param {number} at Offset of SetFont.
    * @param {number} row Command row.
    * @returns {void}
    */
-  #useFont(name, at, row) {
+  #useFont(a, at, row) {
+    const name = str(a.FontName);
+    // without SymbolSet the one of the last font stays, as when drawing
+    const g = this.gs.at(-1);
+    g.symbolSet = num(a.SymbolSet, g.symbolSet ?? 0);
     if (this.page) this.page.fontNames.add(name);
-    if (!this.o.store.get('xlfont', name, at)) this.#resident(name, at, row);
+    const v = this.o.store.version('xlfont', name, at);
+    if (!v) this.#resident(name, at, row, g.symbolSet);
+    else this.page?.fontDefs.add(v.definedAt);
   }
 
   /**
@@ -1165,16 +1172,19 @@ export class XlIndexer {
    * @param {string} name Font name.
    * @param {number} at Offset.
    * @param {number} row Command row.
+   * @param {number} symbolSet Symbol set selected with the font (0: none).
    * @returns {void}
    */
-  #resident(name, at, row) {
+  #resident(name, at, row, symbolSet) {
     let r = this.fontRequests.get(name);
     if (!r) {
-      r = { ...residentFont(name), pages: new Set(), at };
+      r = { ...residentFont(name), pages: new Set(), symbolSets: new Set(), at };
       this.fontRequests.set(name, r);
       const how = r.known ? '' : ' (unknown name, chosen by its style)';
       this.#report('fontSubstituted', `The printer font ${r.name} is not in the job; ${substituteLabel(r.file)} is used instead${how}`, at, { key: `xl${name}`, commandRow: row, params: { xlName: name } });
     }
+    // without a symbol set the font has the one drawing takes (see XlInterpreter)
+    r.symbolSets.add(symbolSet || 629);
     if (this.page) r.pages.add(this.page.number);
   }
 
@@ -1264,9 +1274,10 @@ export class XlIndexer {
    * @param {Uint8Array} data PCL 5 bytes.
    * @param {number} at Job offset of the bytes (of ExecStream for data inside a stream).
    * @param {boolean} [noCursor] The PCL XL page has no current cursor.
+   * @param {number|null} [stream] Offset of the page's ExecStream for data inside a stream.
    * @returns {void}
    */
-  #passData(data, at, noCursor = this.#cursorless()) {
+  #passData(data, at, noCursor = this.#cursorless(), stream = null) {
     // one PCL 5 interpreter per session keeps its settings from page to page (XL30 §2.2.2).
     // Whole-job passthrough (XL30 §2.2.1.2.1): before any mark on the page, PCL 5 may eject
     // pages and change the page settings; the index finds where. Later data is a snippet.
@@ -1275,7 +1286,7 @@ export class XlIndexer {
     const pass = this.#passFor(p);
     if (!p.marked && !p.wholeJob) p.wholeJob = { ejects: [], copies: p.copies };
     pass.wholeJob = !p.marked;
-    pass.run(data, at, this.lastOpRow, noCursor ? null : undefined);
+    pass.run(data, at, this.lastOpRow, noCursor ? null : undefined, stream);
   }
 
   /**
@@ -1293,10 +1304,11 @@ export class XlIndexer {
    * later PCL 5 data uses it too.
    * @param {Uint8Array} select PCL font selection commands.
    * @param {number} at Offset of SetFont (of ExecStream inside a stream).
+   * @param {number|null} [stream] Offset of the page's ExecStream for a SetFont inside a stream.
    * @returns {void}
    */
-  #passSelect(select, at) {
-    if (this.page) this.#passFor(this.page).select(select, at, this.lastOpRow);
+  #passSelect(select, at, stream = null) {
+    if (this.page) this.#passFor(this.page).select(select, at, this.lastOpRow, stream);
   }
 
   /**
@@ -1361,7 +1373,7 @@ export class XlIndexer {
     this.page = {
       number: this.o.nextPageNumber(), start: e.offset, end: e.offset + e.length, language: 'pclxl', snapshot: null, defaults: { ...d },
       duplex, side, copies: d.copies ?? 1, pageSize: media.code, orientation, size: { width: media.width, length: media.length },
-      paperSource: source ?? 0, unit: 0, rasterRes: 0, markAt: null, fontNames: new Set(), streams: new Set(), macros: [],
+      paperSource: source ?? 0, unit: 0, rasterRes: 0, markAt: null, fontNames: new Set(), fontDefs: new Set(), streams: new Set(), macros: [],
       xl: {
         stream: this.streams.length - 1, littleEndian: this.stream?.littleEndian ?? true, protocolClass: this.stream?.protocolClass ?? 0,
         revision: this.stream?.revision ?? 0, binding: this.stream?.binding ?? 'binary-low', sessionStart: ses.start, measure: ses.measure,
@@ -1384,6 +1396,7 @@ export class XlIndexer {
     p.end = end;
     p.reason = reason;
     p.fonts = [...p.fontNames];
+    p.fontDefs = [...p.fontDefs];
     delete p.fontNames;
     p.streams = [...p.streams];
     for (const key of [...this.pagePatterns, ...this.tempPatterns.map((t) => t.key)]) this.o.store.remove('xlpattern', key, end);

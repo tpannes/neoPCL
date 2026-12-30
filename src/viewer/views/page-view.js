@@ -319,8 +319,7 @@ export class PageView {
   invalidate() {
     for (const b of this.boxes.values()) {
       // a drawing on its way still shows the old fonts
-      if (b.pending) this.client.cancel(b.pending.requestId);
-      b.pending = null;
+      this.#cancel(b);
       b.scale = 0;
     }
     this.#renderVisible();
@@ -381,7 +380,7 @@ export class PageView {
     this.#computeZoom();
     this.o.onZoomChange?.();
     for (const b of this.boxes.values()) {
-      if (b.pending) this.client.cancel(b.pending.requestId);
+      this.#cancel(b);
       this.observer.unobserve(b.box);
     }
     this.boxes.clear();
@@ -456,12 +455,19 @@ export class PageView {
       const b = this.boxes.get(n);
       if (!b) continue;
       b.visible = e.isIntersecting;
-      if (!b.visible && b.pending) {
-        this.client.cancel(b.pending.requestId);
-        b.pending = null;
-      }
+      if (!b.visible) this.#cancel(b);
     }
     this.#renderVisible();
+  }
+
+  /**
+   * Ends the drawing of a page that is on its way: it is not shown any more.
+   * @param {object} b Box record.
+   * @returns {void}
+   */
+  #cancel(b) {
+    if (b.pending) this.client.cancel(b.pending.requestId).catch(() => {});
+    b.pending = null;
   }
 
   /**
@@ -551,7 +557,10 @@ export class PageView {
     const r = box.getBoundingClientRect();
     const x = (e.clientX - r.left) / this.z;
     const y = (e.clientY - r.top) / this.z;
-    const hit = await this.client.request({ method: 'job.hitTest', args: [this.jobId, n, x, y], priority: 'high' });
+    const { jobId } = this;
+    const hit = await this.client.request({ method: 'job.hitTest', args: [jobId, n, x, y], priority: 'high' });
+    // another job, or trace mode is off
+    if (jobId !== this.jobId || !this.pick) return;
     this.highlight(n, hit?.bounds ?? null);
     this.o.onPick?.(n, hit);
   }

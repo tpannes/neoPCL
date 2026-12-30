@@ -99,7 +99,7 @@
     "whatsNew.1.export.text": "現在のページ、全ページ、または選択したページ。必要に応じて空白ページを除外。",
     "whatsNew.1.testPrint": "テスト印刷を非表示",
     "whatsNew.1.testPrint.text": "ページ上の「TEST」の文字をワンクリックで非表示にします。",
-    "whatsNew.2.compare": "ジョブの比較（ベータ）",
+    "whatsNew.2.compare": "ジョブの比較",
     "whatsNew.2.compare.text": "2 つのジョブをページごとに並べて表示し、両方のページに違いを表示します。",
     "whatsNew.2.compareOverlay": "違いを色で表示",
     "whatsNew.2.compareOverlay.text": "重ねて表示では、左だけが印刷する部分を赤、右だけが印刷する部分を緑で表示。ワンクリックで次の違いのあるページへ移動します。",

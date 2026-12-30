@@ -405,11 +405,12 @@ test('page details describe fonts downloaded to PCL XL', async () => {
     w.font('Own', OWN_FONT);
     for (const name of ['Own', 'Courier']) w.attr('FontName', 'ubyte_array', name).attr('CharSize', 'uint16', 100).attr('SymbolSet', 'uint16', 629).op('SetFont');
   });
-  const [own, courier] = ['Own', 'Courier'].map((id) => details.fonts.find((f) => f.id === id));
+  const own = details.fonts.find((f) => f.id === 'Own');
   assert.equal(own.symbolSet, '19U');
   assert.equal(own.resolution, 600);
   assert.equal(own.format, fonts.soft[0].format);
-  assert.equal(courier.format, undefined);
+  // a printer font is not listed as a font the job should have downloaded
+  assert.deepEqual([details.fonts.length, details.printerFonts.map((f) => f.typeface)], [1, ['Courier']]);
 });
 
 test('a font decoded by its character map says so', () => {

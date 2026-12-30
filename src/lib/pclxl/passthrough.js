@@ -53,6 +53,11 @@ export class Passthrough {
     this.tokenJob = 0;
     /** @type {{at: number, to: number}[]} Block boundaries inside `rest`. */
     this.restGaps = [];
+    /** ExecStream the bytes in `rest` and the bytes being fed belong to (null: the page), and the
+     * position where the latter start. */
+    this.restStream = null;
+    this.stream = null;
+    this.split = 0;
     this.row = -1;
     // in the index only whole-job data ejects pages; a snippet's reset does not (XL30 §2.2.1.2.2)
     /** @type {{from: number|null, parts: Uint8Array[]}|null} Macro body being captured (index). */
@@ -218,9 +223,11 @@ export class Passthrough {
    * @param {number} row Command row the marks are traced to (the PassThrough operator).
    * @param {number[]|null|undefined} cur PCL XL cursor (device dots), null if there is none, or
    *   undefined if it is not known (see #enter()).
+   * @param {number|null} [stream] Offset of the page's ExecStream for data inside a stream.
    * @returns {object[]} New marks (device dots on the physical page).
    */
-  run(data, offset, row, cur) {
+  run(data, offset, row, cur, stream = null) {
+    this.stream = stream;
     if (!this.tk) this.#enter(cur);
     return this.#feed(data, offset, row, false);
   }
@@ -258,6 +265,7 @@ export class Passthrough {
       // are kept to find positions in the bytes (a macro body starts after its header)
       this.tokenAt = t.offset;
       this.tokenEnd = t.offset + t.length;
+      it.enterStream(t.offset < this.split ? this.restStream : this.stream);
       t.offset = this.#jobOffset(t.offset);
       this.tokenJob = t.offset;
       if (t.dataOffset !== undefined) t.dataOffset = this.#jobOffset(t.dataOffset);
@@ -292,7 +300,7 @@ export class Passthrough {
    */
   #feed(data, offset, row, final) {
     const it = this.interp;
-    const first = it.marks.length;
+    const last = it.marks.at(-1);
     this.row = row;
     const tk = this.#tokenizer();
     let buf = data;
@@ -309,6 +317,7 @@ export class Passthrough {
       this.rest = null;
     }
     this.endOffset = offset + data.length;
+    this.split = base + buf.length - data.length;
     this.buf = buf;
     this.base = base;
     if (this.capture && this.capture.from === null) this.capture.from = base;
@@ -324,10 +333,12 @@ export class Passthrough {
     } else if (used < buf.length) {
       this.rest = buf.slice(used);
       this.restOffset = this.#jobOffset(base + used);
+      if (base + used >= this.split) this.restStream = this.stream;
       this.restGaps = this.gaps.filter((g) => g.from > base + used).map((g) => ({ at: g.from - base - used, to: g.to }));
     }
     if (!this.wholeJob) it.done = false;
-    return it.marks.slice(first);
+    // (the marks before an eject that is passed over are gone)
+    return it.marks.slice(it.marks.lastIndexOf(last) + 1);
   }
 
   /**
@@ -391,11 +402,52 @@ export class Passthrough {
    * @param {Uint8Array} select PCL font selection commands.
    * @param {number} offset Offset for diagnostics.
    * @param {number} row Command row.
+   * @param {number|null} [stream] Offset of the page's ExecStream for a SetFont inside a stream.
    * @returns {void}
    */
-  select(select, offset, row) {
+  select(select, offset, row, stream = null) {
     this.close();
-    this.#feedSelect(select, offset, row);
+    this.#aside(stream, () => this.#feedSelect(select, offset, row));
+  }
+
+  /**
+   * Feeds commands that are not part of the PCL 5 data of the job. They find the resources as the
+   * data before them left them: in a stream they do not count as steps (see
+   * Interpreter.resourceOffset()), since the index does not run all of them.
+   * @template T
+   * @param {number|null} stream Offset of the page's ExecStream, null outside a stream.
+   * @param {() => T} feed Feeds the commands.
+   * @returns {T} What `feed` returns.
+   */
+  #aside(stream, feed) {
+    this.stream = stream;
+    this.interp.enterStream(stream);
+    this.interp.holdStep = true;
+    const r = feed();
+    this.interp.holdStep = false;
+    return r;
+  }
+
+  /**
+   * Runs text that does not mark the page while whole-job passthrough goes on (XL30 §2.2.1.2.1):
+   * it moves the cursor, but nothing of it stays with the PCL 5 page, which goes on after it.
+   * @template T
+   * @param {() => T} print Prints the text.
+   * @returns {T} What `print` returns.
+   */
+  unmarked(print) {
+    const it = this.interp;
+    const { wholeJob } = this;
+    const { done, marked } = it;
+    const marks = it.marks.length;
+    const chars = it.chars.length;
+    this.wholeJob = false;
+    const r = print();
+    it.marks.length = marks;
+    it.chars.length = chars;
+    Object.assign(it, { done, marked });
+    this.wholeJob = wholeJob;
+    return r;
   }
 
   /**
@@ -429,10 +481,26 @@ export class Passthrough {
    *   character from the character's position and the PCL cursor after it.
    * @param {number} offset Offset for the marks.
    * @param {number} row Command row.
+   * @param {number|null} [stream] Offset of the page's ExecStream for text inside a stream.
    * @returns {{marks: object[], cursor: number[]}} Marks and the cursor after the text.
    */
-  text(select, codes, cur, next, offset, row) {
+  text(select, codes, cur, next, offset, row, stream = null) {
     const marks = this.close();
+    return this.#aside(stream, () => this.#print(marks, select, codes, cur, next, offset, row));
+  }
+
+  /**
+   * Prints the characters of text() one by one.
+   * @param {object[]} marks Marks so far; the new ones are added.
+   * @param {Uint8Array} select PCL font selection commands.
+   * @param {number[]} codes Character codes.
+   * @param {number[]|null} cur PCL XL cursor (device dots).
+   * @param {(i: number, p: number[], pcl: number[]) => number[]} next See text().
+   * @param {number} offset Offset for the marks.
+   * @param {number} row Command row.
+   * @returns {{marks: object[], cursor: number[]}} Marks and the cursor after the text.
+   */
+  #print(marks, select, codes, cur, next, offset, row) {
     marks.push(...this.#feedSelect(select, offset, row));
     let p = cur ?? this.cursor();
     for (let i = 0; i < codes.length; i++) {

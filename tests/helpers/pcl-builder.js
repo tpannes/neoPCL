@@ -256,16 +256,17 @@ export function glyfData(t, gid) {
 
 /**
  * Downloads a TrueType soft font (header format 15 or 16 with a Global TrueType segment holding
- * head, hhea, hmtx and maxp; characters as format 15 descriptors with their glyph index).
+ * head, hhea, hmtx and maxp, and the tables in `tables`; characters as format 15 descriptors with
+ * their glyph index).
  * @param {number} id Font ID.
  * @param {Uint8Array} ttf TrueType file.
  * @param {{format?: 15|16, symbolSet?: number, spacing?: 0|1, typeface?: number,
- *   chars: Record<number, number>}} o Header fields and characters: code → glyph index.
+ *   tables?: string[], chars: Record<number, number>}} o Header fields and characters: code → glyph index.
  * @returns {Uint8Array} Bytes.
  */
 export function trueTypeSoftFont(id, ttf, o) {
   const t = sfntTables(ttf);
-  const gt = sfnt(new Map(['head', 'hhea', 'hmtx', 'maxp'].map((k) => [k, t.get(k)])));
+  const gt = sfnt(new Map(['head', 'hhea', 'hmtx', 'maxp', ...(o.tables ?? [])].map((k) => [k, t.get(k)])));
   const format = o.format ?? 15;
   const base = fontHeader({ symbolSet: o.symbolSet ?? 277, spacing: o.spacing ?? 1, typeface: o.typeface ?? 0, name: 'TT TEST', fontType: 1 });
   const desc = new Uint8Array(72);

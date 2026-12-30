@@ -235,7 +235,7 @@ export function applyFormat(s) {
   s.oriH = s.logH;
   s.printDirection = 0; // page size and orientation default the print direction (IG 7-4)
   s.topMargin = U / 2;
-  s.textLength = Math.floor((s.logH - U) / (s.vmi || U / 6));
+  s.textLength = defaultTextLength(s);
   s.leftMargin = 0;
   s.rightMargin = s.logW;
   // the picture frame, its anchor and the plot size default; P1/P2, the soft-clip window, the
@@ -243,6 +243,19 @@ export function applyFormat(s) {
   s.pf = defaultPictureFrame(s);
   if (s.gl) frameChanged(s.gl, s.pf);
   else s.gl = createGlState(s.pf);
+}
+
+/**
+ * Default text length in lines: the logical page less the top margin and 1/2 inch, or less the
+ * top margin alone when that is negative (IG 7-21); 6 lines per inch count while the line spacing
+ * is 0.
+ * @param {object} s State.
+ * @returns {number} Lines (at least 1).
+ */
+export function defaultTextLength(s) {
+  const vmi = s.vmi || U / 6;
+  const lines = Math.floor((s.logH - s.topMargin - U / 2) / vmi);
+  return Math.max(1, lines >= 0 ? lines : Math.floor((s.logH - s.topMargin) / vmi));
 }
 
 /**

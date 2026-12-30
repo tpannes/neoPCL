@@ -139,7 +139,7 @@ export function buildOutline(c, pageCount) {
     // each definition is a block of its own, even right after one of the same type (a font's
     // characters stay with its header)
     const starts = xlName && XL_BLOCK_START[xlName] && xlName !== 'BeginChar';
-    if (block !== sub?.type || starts || (block === 'font' && reg === ID['*cD'] && sub && sub.id !== value && sub.count > 0)) {
+    if (block !== sub?.type || starts || sub.ended || (block === 'font' && reg === ID['*cD'] && sub && sub.id !== value && sub.count > 0)) {
       close();
       if (block) sub = { type: block, level: 1, first: r, last: r, page, id: null, count: 0 };
     }
@@ -155,6 +155,8 @@ export function buildOutline(c, pageCount) {
     } else if (block === 'macro') {
       sub.id = macroId;
       sub.count++;
+      // the command that ends a definition is part of its block
+      if (reg === ID['&fX'] && value === 1) sub.ended = true;
     } else if (block === 'raster') {
       const key = REGISTRY[reg]?.key;
       if (key === '*bW' || key === '*bV') sub.count++;

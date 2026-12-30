@@ -40,7 +40,7 @@ export class LogViewer {
     this.shown = new Set(loadPrefs().logSeverities);
     this.filters = el('span', { className: 'log-filters' });
     this.body = el('div', { className: 'log-body' });
-    this.element = el('section', { className: 'log', attrs: { hidden: '', 'aria-label': t('log.title') } },
+    this.element = el('section', { className: 'log', attrs: { hidden: '', 'aria-label': t('log.title'), 'data-i18n-attr': 'aria-label:log.title' } },
       el('div', { className: 'log-bar' },
         el('strong', { i18n: 'log.title' }), this.filters,
         el('button', { className: 'btn', i18n: 'log.close', attrs: { type: 'button' }, on: { click: () => this.toggle(false) } })),
@@ -54,16 +54,6 @@ export class LogViewer {
    */
   set(items) {
     this.items = [...items];
-    if (!this.element.hidden) this.#draw();
-  }
-
-  /**
-   * Adds one diagnostic.
-   * @param {object} d Diagnostic.
-   * @returns {void}
-   */
-  add(d) {
-    this.items.push(d);
     if (!this.element.hidden) this.#draw();
   }
 

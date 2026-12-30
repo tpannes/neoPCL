@@ -44,7 +44,7 @@ export function scoreText(codes, codePage) {
   let score = 0;
   let prev = '';
   for (const c of codes) {
-    const u = t[c];
+    const u = t[c] ?? 0xffff; // codes above 255 are in no code page
     const ch = u === 0xffff ? '' : String.fromCharCode(u);
     if (!ch || u < 0x20 || (u >= 0x7f && u < 0xa0)) score -= 1;
     else if (ch === ' ' || /\d/.test(ch)) score += 1;

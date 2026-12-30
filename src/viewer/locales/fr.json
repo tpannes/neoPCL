@@ -99,7 +99,7 @@
     "whatsNew.1.export.text": "Page actuelle, toutes les pages ou une sélection, pages blanches ignorées sur demande.",
     "whatsNew.1.testPrint": "Masquer l’impression de test",
     "whatsNew.1.testPrint.text": "Masquez le mot « TEST » sur les pages en un clic.",
-    "whatsNew.2.compare": "Comparer des travaux (bêta)",
+    "whatsNew.2.compare": "Comparer des travaux",
     "whatsNew.2.compare.text": "Deux travaux page par page côte à côte, les différences marquées sur les deux pages.",
     "whatsNew.2.compareOverlay": "Différences en couleur",
     "whatsNew.2.compareOverlay.text": "La superposition montre en rouge ce que seul le travail de gauche imprime et en vert ce que seul celui de droite imprime ; un clic mène à la page suivante qui diffère.",

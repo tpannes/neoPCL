@@ -329,7 +329,10 @@ export function strokePolygons(gs) {
   for (const sp of gs.path) {
     if (sp.pts.length < 2) continue;
     const spts = user ? toUser(sp.pts) : sp.pts;
-    if (gs.dash && gs.dash.length && dashInv) {
+    // a lone point is drawn only for round and square caps, with and without dashes
+    if (spts.length === 2) {
+      if (gs.cap === 1 || gs.cap === 2) out.push(...strokePolyline(spts, w, la, false));
+    } else if (gs.dash && gs.dash.length && dashInv) {
       // an odd number of lengths runs twice, drawn and gap swapping (XL20 p. 110)
       const lengths = gs.dash.length % 2 ? [...gs.dash, ...gs.dash] : gs.dash;
       const pattern = lengths.map((d) => Math.abs(d));
@@ -339,9 +342,6 @@ export function strokePolygons(gs) {
         const dev = mapped(piece, dashM);
         out.push(...strokePolyline(user ? toUser(dev) : dev, w, la, false));
       }
-    } else if (spts.length === 2) {
-      // a lone point is drawn only for round and square caps
-      if (gs.cap === 1 || gs.cap === 2) out.push(...strokePolyline(spts, w, la, false));
     } else out.push(...strokePolyline(spts, w, la, sp.closed));
   }
   const polys = user ? out.map((p) => mapped(p, m)) : out;

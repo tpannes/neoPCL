@@ -5,7 +5,7 @@
  */
 
 import { el } from '../dom.js';
-import { t } from '../i18n/i18n.js';
+import { t, applyTranslations } from '../i18n/i18n.js';
 import { codePages, decode } from '../../lib/codepages/index.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
 
@@ -34,7 +34,7 @@ export class HexView {
     });
     this.info = el('span', { className: 'muted' });
     this.spacer = el('div', { className: 'spacer' });
-    this.list = el('div', { className: 'hex-list', attrs: { tabindex: '0', 'aria-label': t('hex.label') } }, this.spacer);
+    this.list = el('div', { className: 'hex-list', attrs: { tabindex: '0', 'aria-label': t('hex.label'), 'data-i18n-attr': 'aria-label:hex.label' } }, this.spacer);
     this.list.addEventListener('scroll', () => this.#draw(), { passive: true });
     this.element = el('div', { className: 'hex-view' }, el('div', { className: 'hex-bar' }, this.info, this.select), this.list);
   }
@@ -58,7 +58,10 @@ export class HexView {
     this.spacer.style.height = `${rows * ROW}px`;
     this.list.style.height = `${Math.min(rows, 16) * ROW + 2}px`;
     this.list.scrollTop = 0;
-    this.info.textContent = t('hex.range', { count: length });
+    this.info.dataset.i18n = 'hex.range';
+    this.info.dataset.i18nParams = JSON.stringify({ count: length });
+    // the language may have changed while the view was not on the page
+    applyTranslations(this.element);
     this.#draw();
   }
 

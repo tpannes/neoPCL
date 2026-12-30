@@ -103,9 +103,10 @@ function xlGlyphImage(store, name, code, at) {
  * The picture of a raster image mark, reduced so that its longer side is at most MAX_PREVIEW.
  * @param {object} m Raster mark (interpreter display list).
  * @returns {{width: number, height: number, pixels: Uint8ClampedArray, sourceWidth: number,
- *   sourceHeight: number}} RGBA image.
+ *   sourceHeight: number}|null} RGBA image, or null for an image without rows or columns.
  */
 export function rasterImage(m) {
+  if (!(m.width > 0 && m.height > 0)) return null;
   const k = Math.min(1, MAX_PREVIEW / Math.max(m.width, m.height));
   const w = Math.max(1, Math.round(m.width * k));
   const h = Math.max(1, Math.round(m.height * k));

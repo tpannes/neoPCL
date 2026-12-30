@@ -230,6 +230,9 @@ export class TrueTypeFont {
         e = f2dot14(d, p + 6);
         p += 8;
       }
+      // SCALED_COMPONENT_OFFSET: the offset is given in the coordinates of the component (OpenType,
+      // glyf table)
+      if ((flags & 0x0800) && !(flags & 0x1000)) [dx, dy] = [a * dx + c * dy, b * dx + e * dy];
       for (const k of this.outline(gid, depth + 1)) {
         const x = [];
         const y = [];

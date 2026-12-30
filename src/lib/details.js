@@ -99,26 +99,19 @@ function xlFontFacts(id, version) {
 
 /**
  * The fonts a PCL XL job downloads (XL20 §5.7, §5.8), in the shape of fontFacts(): keyed by
- * name, format 'xl0', with the number of characters downloaded for each.
+ * name, format 'xl0', with the number of characters downloaded for each. A name defined again is
+ * another font, with characters and pages of its own.
  * @param {object} ix Job index.
  * @returns {object[]} Font facts.
  */
 export function xlSoftFonts(ix) {
   const pages = pagesById(ix.pages, 'fonts');
-  const chars = new Map();
-  for (const { id, version } of ix.store.list('xlchar')) {
-    const name = String(id).split('\u0000')[0];
-    const c = chars.get(name) ?? { n: 0, bytes: 0 };
-    c.n++;
-    c.bytes += version.value?.data?.length ?? 0;
-    chars.set(name, c);
-  }
   return ix.store.list('xlfont').map(({ id, version }) => {
-    const c = chars.get(id) ?? { n: 0, bytes: 0 };
+    const { header, chars = [] } = version.value;
     return {
       id, ...xlFontFacts(id, version), height: null, pitch: null, spacing: null, typeface: null, typefaceName: String(id).trim(),
-      characters: c.n, bytes: version.value.header.length + c.bytes,
-      definedAt: version.definedAt, permanent: version.permanent, pages: pages.get(id) ?? [],
+      characters: chars.length, bytes: chars.reduce((n, c) => n + c.data.length, header.length),
+      definedAt: Math.floor(version.definedAt), permanent: version.permanent, pages: versionPages(pages.get(id) ?? [], ix.pages, version),
     };
   });
 }
@@ -139,8 +132,8 @@ export function jobSummary(job) {
     .concat(xlSoftFonts(ix));
   const macros = ix.store.list('macro').map(({ id, version }) => ({
     id,
-    bytes: version.value.end - version.value.start,
-    definedAt: version.definedAt,
+    bytes: version.value.bytes.length,
+    definedAt: Math.floor(version.definedAt), // a PCL XL stream defines it at its ExecStream
     permanent: version.permanent,
     pages: (macroPages.get(id) ?? []).filter((n) => ix.pages[n - 1]?.macroDefs?.includes(version.definedAt) ?? true),
   }));
@@ -249,7 +242,13 @@ function xlPageFacts(job, p) {
   const src = x.mediaSource ?? 0;
   const pclSource = p.pclPaperSource ?? null;
   const pjl = pjlSettingsAt(ix.pjl, p.end - 1);
-  const downloads = ix.store.list('xlfont');
+  // the versions of the downloaded fonts the page selects; the other names are printer fonts
+  const fonts = ix.store.list('xlfont').filter((x) => p.fontDefs.includes(x.version.definedAt))
+    .map(({ id, version }) => ({ id: id.trim(), ...xlFontFacts(id, version) }));
+  const printerFonts = [...(ix.xlFontRequests?.values() ?? [])].filter((r) => r.pages.has(n)).map((r) => ({
+    typeface: r.name, typefaceName: null, bold: r.bold, italic: r.italic,
+    spacing: r.cls === 'mono' ? 'fixed' : 'proportional', symbolSet: [...r.symbolSets].map((ss) => symbolSetName(ss)).join(', '), sizes: [],
+  }));
   return {
     number: n,
     language: 'pclxl',
@@ -275,12 +274,8 @@ function xlPageFacts(job, p) {
         : typeof x.mediaDestination === 'number' ? enumValueName('MediaDestination', x.mediaDestination) ?? `MediaDestination ${x.mediaDestination}` : x.mediaDestination,
       duplexBinding: x.duplexMode === null ? null : enumValueName('DuplexPageMode', x.duplexMode),
     },
-    fonts: p.fonts.map((name) => {
-      // the font as the page has it last
-      const v = downloads.filter((x) => x.id === name && x.version.definedAt < p.end && x.version.removedAt > p.start).pop()?.version;
-      return { id: name.trim(), name: name.trim(), ...(v ? xlFontFacts(name, v) : null) };
-    }),
-    printerFonts: [],
+    fonts,
+    printerFonts,
     macros: [],
     start: p.start,
     end: p.end,

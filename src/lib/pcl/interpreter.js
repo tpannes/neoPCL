@@ -17,11 +17,11 @@
  * (fonts), 13 (raster), 14 (color), 16 (print model and area fill), 18 (macros).
  */
 
-import { createState, applyFormat, homeCursor, resetPalette, U, PJL_PAPER, pageSize, CUSTOM_PAGE_SIZES, fromDirection, toDirection, setPrintDirection, macroName } from './state.js';
+import { createState, applyFormat, defaultTextLength, homeCursor, resetPalette, U, PJL_PAPER, pageSize, CUSTOM_PAGE_SIZES, fromDirection, toDirection, setPrintDirection, macroName } from './state.js';
 import { HpglContext } from '../hpgl/hpgl.js';
 import { frameChanged, hpglPalette } from '../hpgl/state.js';
 import { Tokenizer } from './tokenizer.js';
-import { parsePjlLine, environmentVariables, misqualifiedVariables } from '../pjl/pjl.js';
+import { parsePjlLine, copiesValue, environmentVariables, misqualifiedVariables } from '../pjl/pjl.js';
 import { decodeFontHeader, isUnbound, SoftFont, symbolSetName } from '../fonts/soft-font.js';
 import { BitmapTextFont, ScalableTextFont, trueTypeSoftFont } from '../fonts/text-font.js';
 import { chooseFont } from '../fonts/selection.js';
@@ -120,6 +120,11 @@ export class Interpreter {
     this.callOffset = -1;
     /** Commands run so far inside the outermost running macro (see resourceOffset()). */
     this.macroStep = 0;
+    /** Offset of the PCL XL ExecStream whose PCL 5 data is running (null: none), and the commands
+     * run so far inside it; `holdStep` while commands run that are not part of the data. */
+    this.streamBase = null;
+    this.streamStep = 0;
+    this.holdStep = false;
     /** End offset of the outermost running macro's call command. */
     this.callEnd = -1;
     /** State before the outermost running macro started (index mode). */
@@ -147,6 +152,10 @@ export class Interpreter {
     this.inlineMacroRows = !!o.inlineMacroRows;
     /** True while the overlay macro runs (it is not invoked again by its own ejects). */
     this.inOverlay = false;
+    /** Palette 0 of the job's palette store while the overlay's own palette has this ID, or null. */
+    this.heldPalette = null;
+    /** True after PJL lines that changed the PJL current environment since the last reset. */
+    this.pjlChanged = false;
     this.callRow = -1;
     this.raster = null;
     this.paintCache = new Map();
@@ -185,7 +194,7 @@ export class Interpreter {
    */
   report(code, message, offset, extra = {}) {
     if (!this.diag || this.quiet || (this.depth > 0 && !this.indexing)) return;
-    this.diag.add(code, message, { offset, page: this.page || undefined, ...extra });
+    this.diag.add(code, message, { offset: this.streamBase ?? offset, page: this.page || undefined, ...extra });
   }
 
   /**
@@ -210,6 +219,7 @@ export class Interpreter {
     this.row = row;
     if (this.depth === 0) this.current = t;
     else this.macroStep++;
+    if (this.streamBase !== null && !this.holdStep) this.streamStep++;
     if (this.defining) {
       if (t.kind === 'param' && t.entry?.key === '&fX' && Math.trunc(t.value) === 1) this.#endMacroDefinition(t);
       else if (t.kind === 'uel' || (t.kind === 'esc2' && t.char === 'E')) {
@@ -217,6 +227,12 @@ export class Interpreter {
         this.token(t, row);
       }
       return;
+    }
+    // print data without an ENTER LANGUAGE: the printer enters its language here, with the PJL
+    // current environment as it is now (PJL TRM p. 6-2)
+    if (this.pjlChanged && t.kind !== 'pjl' && t.kind !== 'uel' && this.depth === 0) {
+      this.pjlChanged = false;
+      if (!this.marked) this.#reset(t.offset, false);
     }
     switch (t.kind) {
       case 'text':
@@ -233,9 +249,12 @@ export class Interpreter {
         this.#param(t);
         break;
       case 'uel':
+        // not allowed in a macro (IG 18-6, TRM 12-7): one read there, with another text parsing
+        // method than in the definition, does nothing
+        if (this.depth > 0) break;
         this.defaults.glPersonality = false;
         this.glEntry = null;
-        if (this.indexing && this.depth === 0) this.lastUel = { start: t.offset, state: structuredClone(this.s), reentry: t.reentry };
+        if (this.indexing) this.lastUel = { start: t.offset, state: structuredClone(this.s), reentry: t.reentry };
         this.#endRaster(t.offset);
         if (this.marked) this.#eject(t.offset, t.offset, 'uel');
         // outside of JOB and EOJ the UEL is a PJL reset condition; inside it only resets the
@@ -252,7 +271,8 @@ export class Interpreter {
         break;
       case 'hpgl':
         this.hpgl.endBlock();
-        this.glEntry = null;
+        // a block of a macro does not end the one the job is in (an overlay run by its PG)
+        if (this.depth === 0) this.glEntry = null;
         break;
       case 'foreign':
         // a PCL XL part that cannot be read: the PCL XL index has reported why
@@ -298,8 +318,10 @@ export class Interpreter {
     for (const name of misqualifiedVariables(c)) {
       this.report('pjlVariable', `${name} is a general PJL variable and cannot be set with ${c.modifier}; the line is ignored`, t.offset, { key: `pjlvar${c.modifier}${name}`, params: { name } });
     }
-    if (c.command === 'SET') applyPjlVariables(this.defaults, environmentVariables(c));
-    else if (c.command === 'DEFAULT') {
+    if (c.command === 'SET') {
+      applyPjlVariables(this.defaults, environmentVariables(c));
+      this.pjlChanged = true;
+    } else if (c.command === 'DEFAULT') {
       const user = { ...(this.defaults.user ?? {}) };
       applyPjlVariables(user, environmentVariables(c));
       this.defaults.user = user;
@@ -310,6 +332,7 @@ export class Interpreter {
       if (c.command === 'JOB') this.defaults.pjlJobs = jobs + 1;
       else if (c.command === 'EOJ') this.defaults.pjlJobs = Math.max(0, jobs - 1);
       this.#loadUserDefaults();
+      this.pjlChanged = true;
     } else if (c.command === 'ENTER' && !this.marked) {
       this.#reset(t.offset, false);
     }
@@ -337,13 +360,27 @@ export class Interpreter {
   }
 
   /**
+   * The PCL 5 data that follows is part of a PCL XL stream (see resourceOffset()).
+   * @param {number|null} base Offset of the page's ExecStream, or null for data of the page.
+   * @returns {void}
+   */
+  enterStream(base) {
+    if (base === this.streamBase) return;
+    this.streamBase = base;
+    this.streamStep = 0;
+  }
+
+  /**
    * Offset at which resources are looked up, defined and deleted. The commands of a macro take
    * effect where the macro is called (IG 18-2), one after the other: each one counts as a small
-   * step behind the start of the call, before the next byte of the job.
+   * step behind the start of the call, before the next byte of the job. The same holds for PCL 5
+   * data in a PCL XL stream, which runs at ExecStream.
    * @param {number} at Offset of the command or of its data.
-   * @returns {number} The offset itself, or a position inside the outermost macro call.
+   * @returns {number} The offset itself, or a position inside the outermost macro call or
+   *   ExecStream.
    */
   resourceOffset(at) {
+    if (this.streamBase !== null) return this.streamBase + Math.min(this.streamStep, MACRO_STEPS - 1) / MACRO_STEPS;
     return this.depth > 0 ? this.callOffset + Math.min(this.macroStep, MACRO_STEPS - 1) / MACRO_STEPS : at;
   }
 
@@ -446,6 +483,7 @@ export class Interpreter {
       for (const kind of ['font', 'fontRef', 'macro', 'pattern', 'symbolSet']) this.store.removeAll(kind, where, true);
       this.fontGen++;
     }
+    this.pjlChanged = false;
     const fresh = createState(this.defaults);
     if (this.defaults.duplex !== undefined) fresh.duplex = this.defaults.duplex;
     if (this.defaults.copies !== undefined) fresh.copies = this.defaults.copies;
@@ -536,6 +574,29 @@ export class Interpreter {
   }
 
   /**
+   * What a font ID names: a soft font, or a printer font assigned to it (`Esc*c6F`).
+   * @param {number} id Font ID.
+   * @param {number} at Offset.
+   * @returns {{soft: object|null, ref: object|null}} Soft font or assigned font.
+   */
+  #fontOrRef(id, at) {
+    const soft = this.#font(id, at);
+    return { soft, ref: soft ? null : this.store.get('fontRef', id, this.resourceOffset(at)) };
+  }
+
+  /**
+   * True if HP-GL/2 labels can use the font with an ID (FI, FN, TRM 23-54): a TrueType soft font or
+   * a printer font assigned to the ID.
+   * @param {number} id Font ID.
+   * @param {number} at Offset.
+   * @returns {boolean} Usable.
+   */
+  labelFontId(id, at) {
+    const { soft, ref } = this.#fontOrRef(id, at);
+    return !!ref || soft?.header.format === 15 || soft?.header.format === 16;
+  }
+
+  /**
    * Font for HP-GL/2 labels (TRM 23-15): a downloaded TrueType font or a printer font with an ID
    * (`Esc*c6F`) chosen by FI/FN (TRM 23-54), otherwise the printer font the definition (SD/AD)
    * describes. Printer fonts are replaced by a substitute like PCL text fonts (the Stick font by
@@ -549,13 +610,12 @@ export class Interpreter {
   hpglFont(id, def, at) {
     let sel = { id: null, ...def };
     if (id !== null && id !== undefined) {
-      const soft = this.#font(id, at);
-      const ref = soft ? null : this.store.get('fontRef', id, this.resourceOffset(at));
+      const { soft, ref } = this.#fontOrRef(id, at);
       if (ref) {
         // the size is that of the definition, since printer fonts are scalable (TRM 23-54)
         const { typeface, spacing, style, weight } = ref.sel;
         sel = { ...sel, typeface, spacing: residentCandidate(ref.sel).spacing, style, weight };
-      } else if (soft && (soft.header.format === 15 || soft.header.format === 16)) {
+      } else if (this.labelFontId(id, at)) {
         const f = this.#softTextFont(soft, { ...sel, id }, at);
         if (f) return f;
       } else {
@@ -569,6 +629,16 @@ export class Interpreter {
     const font = this.#residentFont(sel, { typeface: sel.typeface, spacing: sel.spacing === 0 ? 0 : 1 }, at);
     this.labelFonts.set(key, { gen: this.fontGen, font });
     return font;
+  }
+
+  /**
+   * Right limit of the text at the cursor: the right margin, or the edge of the logical page once
+   * the cursor is right of the margin (IG 5-13, 7-19).
+   * @returns {number} X in U.
+   */
+  #textEdge() {
+    const s = this.s;
+    return s.x > s.rightMargin + 1e-6 ? s.logW : s.rightMargin;
   }
 
   /**
@@ -686,7 +756,9 @@ export class Interpreter {
     if (t.char !== 'E') this.#endRasterImplicit(t.offset);
     switch (t.char) {
       case 'E': {
-        const before = this.defaults.glPersonality && this.indexing && this.depth === 0 ? structuredClone(this.s) : null;
+        // not allowed in a macro (IG 18-6), like the UEL
+        if (this.depth > 0) return;
+        const before = this.defaults.glPersonality && this.indexing ? structuredClone(this.s) : null;
         this.#endRaster(t.offset);
         if (this.marked) this.#eject(t.offset, t.offset, 'reset');
         this.#reset(t.offset);
@@ -804,7 +876,7 @@ export class Interpreter {
           this.report('unsupportedValue', `Paper source ${iv} is outside -2 to 7; the default source is used`, t.offset, { key: `source${iv}` });
           s.paperSource = 1;
         } else if (iv !== 0) s.paperSource = iv;
-        else if (this.marked) this.#eject(t.offset + t.length, t.offset + t.length, 'paper');
+        else if (this.marked && !this.inOverlay) this.#eject(t.offset + t.length, t.offset + t.length, 'paper');
         break;
       case '&aP': {
         // only 0, 90, 180 and 270 are defined (IG 7-12); other values are ignored
@@ -1083,6 +1155,7 @@ export class Interpreter {
         // stack, 2 the palette of the control ID, 6 copies the active palette to the control ID
         if (iv === 0) {
           s.savedPalettes = {};
+          this.heldPalette = null;
           resetPalette(s, 1);
           s.paletteId = 0;
         } else if (iv === 1) s.paletteStack = [];
@@ -1219,10 +1292,8 @@ export class Interpreter {
       return;
     }
     if (!font) {
-      // the printer keeps its characteristics and chooses a font by them (FR-044)
+      // the current font and the HMI stay (TRM 8-24, IG 9-43)
       this.report('missingFontId', `Font ID ${id} is selected but was never downloaded`, at, { key: `id${id}`, params: { id } });
-      s.fontSel[which] = { ...s.fontSel[which], id: null, refId: null };
-      if (which === s.activeFont) s.hmiFont = null;
       return;
     }
     const h = font.header;
@@ -1612,10 +1683,10 @@ export class Interpreter {
       // the space of a proportional font has the width of the HMI, unless it is downloaded (IG 7-14)
       if (c === 0x20 && dx !== null && !font.fixed && s.hmiFont === HMI_SET && !font.ownSpace(at)) dx = s.hmi;
       // end-of-line wrap (TRM 24-12): a character that would pass the right margin goes to the
-      // next line (CR + LF first)
+      // next line (CR + LF first); right of the margin the edge of the logical page counts (IG 7-19)
       if (s.wrap && !advances && s.x > s.leftMargin) {
-        const w = advances ? advances[i] : dx === null || font.fixed ? s.hmi : dx;
-        if (s.x + w > s.rightMargin + 1e-6) {
+        const w = dx === null || font.fixed ? s.hmi : dx;
+        if (s.x + w > this.#textEdge() + 1e-6) {
           this.#underlineSpan(font, runStartX, s.x, offset);
           s.x = s.leftMargin;
           // the new line (and page) starts at this character's byte
@@ -1641,10 +1712,9 @@ export class Interpreter {
         adv = advances ? advances[i] : font.fixed ? s.hmi : dx;
       }
       // without end-of-line wrap (or on a line too short for it) a character that would pass the
-      // right margin is not printed and the cursor stays at the margin; right of the margin the
-      // edge of the logical page counts (IG 5-13)
+      // right margin is not printed and the cursor stays at the margin (IG 5-13)
       if (!advances) {
-        const right = s.x > s.rightMargin + 1e-6 ? s.logW : s.rightMargin;
+        const right = this.#textEdge();
         if (s.x + adv > right + 1e-6) {
           s.x = right;
           s.overstrike = null;
@@ -1952,7 +2022,9 @@ export class Interpreter {
    */
   #paint(type, id, at, erase = false) {
     const s = this.s;
-    const key = `${type}|${id}|${s.fgRGB}|${s.rop}|${s.sourceTransparent}|${s.patternTransparent}|${erase}|${s.patternRef.x}|${s.patternRef.y}|${s.patternRef.rotate}|${s.orientation}|${s.printDirection}`;
+    // the reference point on the sheet follows the page format and the registration too
+    const ref = this.orientedToDevice(s.patternRef.x, s.patternRef.y);
+    const key = `${type}|${id}|${s.fgRGB}|${s.rop}|${s.sourceTransparent}|${s.patternTransparent}|${erase}|${ref}|${s.patternRef.rotate}|${s.orientation}|${s.printDirection}`;
     let p = type === 4 ? null : this.paintCache.get(key);
     if (p) return p;
     let color = s.fgRGB;
@@ -1983,8 +2055,7 @@ export class Interpreter {
     };
     // pattern dots are tiled from the pattern reference point (IG 16-20, `Esc*p#R`)
     if (image) {
-      const [rx, ry] = this.orientedToDevice(s.patternRef.x, s.patternRef.y);
-      p.ref = [rx, ry];
+      p.ref = ref;
       if (texels) p.texels = texels;
       p.dots = this.dpi / (image.resolution || 300);
       // the pattern turns with the orientation, and with the print direction when `Esc*p0R`
@@ -2127,7 +2198,9 @@ export class Interpreter {
    * logical page and its print direction; in mode 3 they run along the width of the sheet. When
    * the logical page is turned by a quarter against the sheet, a row then runs along +Y of the
    * logical page and the next one lies towards −X, and the raster margin is measured from the
-   * top of the logical page: 50 dots of 1/300 inch by default (TRM 15-8, 15-9, IG 13-5, 13-7).
+   * top of the logical page. The default margin is 50 dots of 1/300 inch in the landscape
+   * orientations, whose logical page reaches to the edges of the sheet in this direction, with
+   * any print direction (TRM 15-8, 15-9, IG 13-5, 13-7).
    * @returns {{x: number, y: number, q: number, turned: boolean, room: number}} First corner of
    *   the image on the logical page (U), its quarter turns on the sheet, whether it is turned
    *   against the logical page, and the length left for a row (U).
@@ -2136,7 +2209,7 @@ export class Interpreter {
     const s = this.s;
     const turns = this.#quarterTurns();
     const turned = s.rasterPresentation === 3 && (turns & 1) === 1;
-    const left = s.rasterLeft ?? (turned ? U / 6 : 0);
+    const left = s.rasterLeft ?? (s.rasterPresentation === 3 && (s.orientation & 1) === 1 ? U / 6 : 0);
     return {
       x: turned ? s.x : left, y: turned ? left : s.y, turned,
       q: s.rasterPresentation === 3 ? turns & 2 : turns, room: (turned ? s.logH : s.logW) - left,
@@ -2187,7 +2260,7 @@ export class Interpreter {
     const six = s.rgbRaster;
     this.raster = {
       ...place, dot: six ? U / six.v : dot, dotX: six ? dot : undefined, white: !!six,
-      width, rows: 0, beyond: 0, moved: false, maxRows: this.#rasterRowLimit(1),
+      width, rows: 0, beyond: 0, moved: false, maxRows: this.#rasterRowLimit(1), none: this.#rasterRowLimit(1) === 0,
       planes, bits, kind, rowBytes, plane: 0, method: s.rasterCompression,
       seeds: Array.from({ length: planes }, () => new Uint8Array(rowBytes)),
       data: [], palette: p.colors.map((c) => c.slice()), encoding: p.encoding, pal: p,
@@ -2234,7 +2307,7 @@ export class Interpreter {
     const strip = c.maxV / c.minV;
     this.raster = {
       ...place, dot: U / c.maxV, dotX: U / c.maxH, width: (width * c.maxH) / c.minH, rows: 0, beyond: 0, moved: false,
-      maxRows: this.#rasterRowLimit(strip), strip, crd: c, srcWidth: width,
+      maxRows: this.#rasterRowLimit(strip), none: this.#rasterRowLimit(1) === 0, strip, crd: c, srcWidth: width,
       planes: c.slots.length, bits: 1, kind: 'rgb', plane: 0, method: s.rasterCompression,
       seeds: c.slots.map((sl) => new Uint8Array(crdPlaneBytes(c, sl.comp, width))),
       data: [], palette: s.palette.colors.map((x) => x.slice()), encoding: 3, pal: s.palette,
@@ -2277,7 +2350,7 @@ export class Interpreter {
     // an image with a raster height set is that high: rows not sent are blank and the cursor
     // moves below them (IG 13-6 to 13-8; drivers leave out blank rows at the end)
     // (also with no row sent at all: the cursor still moves below the image)
-    const height = Number.isFinite(r.maxRows) ? r.maxRows : r.rows;
+    const height = r.height ?? (Number.isFinite(r.maxRows) ? r.maxRows : r.rows);
     const [px, py] = this.#rasterPixel(r, height);
     // rows sent past the height are clipped and do not move the cursor; a Y offset may move it
     // out of the raster area (IG 13-9), but not off the logical page (IG 13-2)
@@ -2415,6 +2488,19 @@ export class Interpreter {
   }
 
   /**
+   * Rows of an image that fit on the logical page from its top to its bottom. The size of the
+   * pixels of a scaled image without a height is not known before its end.
+   * @param {object} r Raster image.
+   * @returns {number} Number of rows (at most MAX_BLANK_ROWS).
+   */
+  #rowsOnPage(r) {
+    const s = this.s;
+    if (r.scaled && !Number.isFinite(r.maxRows)) return MAX_BLANK_ROWS;
+    const py = this.#rasterPixel(r, r.maxRows)[1];
+    return Math.min(MAX_BLANK_ROWS, Math.ceil((r.turned ? s.logW : s.logH) / py));
+  }
+
+  /**
    * Raster Y Offset (IG 13-12): skips rows, which are zero-filled, and clears the seed rows.
    * @param {number} n Number of rows.
    * @param {number} at Offset.
@@ -2434,9 +2520,17 @@ export class Interpreter {
     const rows = n * (r.strip ?? 1);
     const blank = this.#whiteBlankRows(r) ? WHITE_ROW : null;
     const inside = Math.min(rows, r.maxRows - r.rows);
-    if (!this.indexing) for (let i = 0; i < inside; i++) r.data.push(blank);
-    r.rows += inside;
     r.beyond += rows - inside;
+    if (inside > 0 && r.rows + inside > this.#rowsOnPage(r)) {
+      // the offset may be any number: an image that goes on below the page ends here, and the
+      // rows that follow are not kept
+      if (Number.isFinite(r.maxRows)) r.height ??= r.maxRows;
+      else r.beyond += inside;
+      r.maxRows = r.rows;
+      return;
+    }
+    if (!this.indexing && !this.textOnly) for (let i = 0; i < inside; i++) r.data.push(blank);
+    r.rows += inside;
   }
 
   /**
@@ -2490,6 +2584,8 @@ export class Interpreter {
       this.report('invalidData', `Run-length raster data of ${t.dataLength} bytes is ignored: the number must be even`, t.offset, { key: 'rleodd' });
       return;
     }
+    // a source width or height of 0: the raster data is ignored (IG 13-8)
+    if (r.none) return;
     r.sent = true;
     if (lastPlane) r.moved = true;
     if (t.truncated) this.report('truncated', 'Raster data is cut off', t.offset);
@@ -2497,7 +2593,7 @@ export class Interpreter {
     if (![0, 1, 2, 3, 5, 9, 10].includes(method)) {
       this.report('unsupportedCompression', `Raster compression method ${method} is not defined`, t.offset, { key: `m${method}`, params: { method } });
     }
-    this.marked = true;
+    if (r.width > 0) this.marked = true;
     if (r.crd) {
       this.#crdData(r, t, lastPlane);
       return;
@@ -2697,6 +2793,8 @@ export class Interpreter {
       this.report('invalidData', 'Define Logical Page has an empty size or an orientation above 3', t.offset, { key: 'logpage' });
       return;
     }
+    // like every other change of the page format (IG 7-4)
+    if (this.marked && !this.inOverlay) this.#eject(t.offset, t.offset, 'format');
     const s = this.s;
     s.overlay = null;
     s.orientation = d[4];
@@ -2716,6 +2814,7 @@ export class Interpreter {
     const st = this.store;
     // a macro is run under its associated ID too, but managed under its own (Comparison Guide 2-79)
     const id = v >= 2 && v <= 4 ? s.macroAlias?.get(s.macroId) ?? s.macroId : s.macroId;
+    const where = this.resourceOffset(t.offset);
     if (this.indexing && typeof id === 'string') st.macroNames.set(t.offset, id);
     // inside a macro only execute and call are allowed (IG 18.7 rule 3)
     if (this.depth > 0 && v !== 0 && v !== 2 && v !== 3) return;
@@ -2726,28 +2825,28 @@ export class Interpreter {
           return;
         }
         if (s.macroAlias?.has(id)) this.#dropMacroAlias(id); // the ID now names the new macro
-        this.defining = { id, start: t.offset + t.length, firstRow: this.row + 1 };
+        this.defining = { id, start: t.offset + t.length, firstRow: this.row + 1, at: this.streamBase === null ? null : where };
         if (this.indexing) this.hooks.onMacroStart?.(t.offset + t.length);
         break;
       case 2: this.#runMacro(id, t.offset, this.row, 'execute', t.length); break;
       case 3: this.#runMacro(id, t.offset, this.row, 'call', t.length); break;
       // a macro that does not exist disables the overlay (IG 18-8)
-      case 4: s.overlay = st.get('macro', id, t.offset) ? id : null; break;
+      case 4: s.overlay = st.get('macro', id, where) ? id : null; break;
       case 5: s.overlay = null; break;
-      case 6: if (this.indexing) st.removeAll('macro', t.offset, false); break;
-      case 7: if (this.indexing) st.removeAll('macro', t.offset, true); break;
-      case 8: if (this.indexing) st.remove('macro', id, t.offset); break;
+      case 6: if (this.indexing) st.removeAll('macro', where, false); break;
+      case 7: if (this.indexing) st.removeAll('macro', where, true); break;
+      case 8: if (this.indexing) st.remove('macro', id, where); break;
       case 9:
       case 10: {
         if (!this.indexing) break;
-        const ver = st.version('macro', id, t.offset);
+        const ver = st.version('macro', id, where);
         if (ver) ver.permanent = v === 10;
         break;
       }
       default: break;
     }
     // deleting the overlay macro disables the overlay (IG 18-9)
-    if (v >= 6 && v <= 8 && s.overlay !== null && !st.get('macro', s.overlay, t.offset)) s.overlay = null;
+    if (v >= 6 && v <= 8 && s.overlay !== null && !st.get('macro', s.overlay, where)) s.overlay = null;
   }
 
   /**
@@ -2761,7 +2860,9 @@ export class Interpreter {
     if (!this.indexing) return;
     const body = this.hooks.onMacroEnd?.(t.offset);
     if (!body) return;
-    this.store.define('macro', d.id, { id: d.id, bytes: body, start: d.start, end: t.offset, firstRow: this.inlineMacroRows ? -1 : d.firstRow }, d.start);
+    // a macro defined in a PCL XL stream has no bytes of its own in the job
+    const [start, end] = d.at === null ? [d.start, t.offset] : [Math.floor(d.at), Math.floor(d.at)];
+    this.store.define('macro', d.id, { id: d.id, bytes: body, start, end, firstRow: this.inlineMacroRows ? -1 : d.firstRow }, d.at ?? d.start);
   }
 
   /**
@@ -2784,8 +2885,14 @@ export class Interpreter {
       // of a macro (Color TRM 3-8, 4-18); the picture frame gives the hard-clip limits
       'macroAlias', 'paletteStack', 'savedPalettes', 'monochrome', 'pf']) fresh[key] = old[key];
     fresh.gl = this.hpgl.overlayState();
-    // the active palette is the default one with ID 0; that of the page can be selected by its ID
-    if (old.paletteId !== 0) fresh.savedPalettes = { ...old.savedPalettes, [old.paletteId]: old.palette };
+    // the active palette is the default one with ID 0; that of the page can be selected by its ID.
+    // A palette the job stored under ID 0 is put aside until the overlay ends: no two palettes
+    // have the same ID
+    if (old.paletteId !== 0) {
+      const { 0: held, ...stored } = old.savedPalettes;
+      this.heldPalette = held ?? null;
+      fresh.savedPalettes = { ...stored, [old.paletteId]: old.palette };
+    }
     for (const key of Object.keys(this.s)) delete this.s[key];
     Object.assign(this.s, fresh);
   }
@@ -2806,13 +2913,16 @@ export class Interpreter {
       this.report('macroDepth', `Macro ${id} is nested deeper than ${MAX_MACRO_DEPTH} levels`, at);
       return;
     }
-    const m = this.store.get('macro', id, this.resourceOffset(at));
+    // an overlay runs just before the command that ends the page
+    const before = how === 'overlay' && this.streamBase !== null ? 1 / MACRO_STEPS : 0;
+    const version = this.store.version('macro', id, this.resourceOffset(at) - before);
+    const m = version?.value;
     if (!m) {
       this.report('unknownMacro', `Macro ${id} is not defined`, at, { key: `m${id}`, params: { id } });
       return;
     }
     this.pageMacros.add(id);
-    this.pageMacroDefs.add(m.start);
+    this.pageMacroDefs.add(version.definedAt);
     if (how === 'overlay') this.marked = true;
     const saved = how === 'execute' ? null : structuredClone(this.s);
     const prev = [this.callOffset, this.callRow, this.row, this.callEnd, this.macroEntry, this.macroEjects];
@@ -2827,10 +2937,16 @@ export class Interpreter {
       // pages are drawn from the state before the outermost call
       this.macroEntry = this.indexing ? (saved ?? structuredClone(this.s)) : null;
     }
+    const { depth } = this;
+    let outer = null;
     if (how === 'overlay') {
       this.inOverlay = true;
+      // an HP-GL/2 block in which PG ended the page goes on behind the overlay
+      outer = this.hpgl.suspend();
       this.#overlayEnvironment();
-    } else this.activeMacros.push([id, m.start]);
+      // it starts at the top level, also from inside a macro (IG 18-8)
+      this.depth = 0;
+    } else this.activeMacros.push([id, version.definedAt]);
     this.depth++;
     let k = 0;
     // macros of PCL data inside PCL XL have no rows of their own: they trace to the call's row
@@ -2842,10 +2958,12 @@ export class Interpreter {
     // of the original format (IG 18.7 rule 6)
     const reformatted = how === 'call' && ['pageSize', 'orientation', 'physW', 'physH', 'logW', 'logH', 'logX', 'logY']
       .some((key) => (key === 'logW' ? this.s.oriW !== saved.oriW : key === 'logH' ? this.s.oriH !== saved.oriH : this.s[key] !== saved[key]));
-    if (reformatted && this.marked) this.#eject(m.end, m.end, 'format');
-    this.depth--;
-    if (how === 'overlay') this.inOverlay = false;
-    else this.activeMacros.pop();
+    if (reformatted && this.marked && !this.inOverlay) this.#eject(m.end, m.end, 'format');
+    this.depth = depth;
+    if (how === 'overlay') {
+      this.inOverlay = false;
+      this.hpgl.resume(outer);
+    } else this.activeMacros.pop();
     [this.callOffset, this.callRow, this.row, this.callEnd, this.macroEntry, this.macroEjects] = prev;
     if (saved) {
       // positions stay at their place on the page when the print direction returns (IG 7-12)
@@ -2858,8 +2976,9 @@ export class Interpreter {
       delete savedPalettes[saved.paletteId];
       // the default palette of an overlay does not replace the one the job stored under ID 0
       if (how === 'overlay' && saved.paletteId !== 0) {
-        if (saved.savedPalettes[0]) savedPalettes[0] = saved.savedPalettes[0];
+        if (this.heldPalette) savedPalettes[0] = this.heldPalette;
         else delete savedPalettes[0];
+        this.heldPalette = null;
       }
       for (const key of Object.keys(this.s)) delete this.s[key];
       Object.assign(this.s, saved, { paletteStack, savedPalettes });
@@ -2923,7 +3042,7 @@ function applyPjlVariables(d, v) {
     d.binding = v.BINDING.toUpperCase() === 'SHORTEDGE' ? 2 : 1;
     if (d.duplex) d.duplex = d.binding;
   }
-  if (v.COPIES || v.QTY) d.copies = parseInt(v.COPIES || v.QTY, 10) || 1;
+  d.copies = copiesValue(v) ?? d.copies;
   const width = parseFloat(v.PAPERWIDTH);
   const length = parseFloat(v.PAPERLENGTH);
   if (width > 0 || length > 0) {
@@ -2962,18 +3081,6 @@ function round2(v) {
  */
 function symbolSetValue(raw, term) {
   return Math.trunc(Number(raw) || 0) * 32 + (term.charCodeAt(0) - 64);
-}
-
-/**
- * Default text length in lines: the logical page less the top margin and 1/2 inch, or less the
- * top margin alone when that is negative (IG 7-21).
- * @param {object} s State.
- * @returns {number} Lines.
- */
-function defaultTextLength(s) {
-  if (!(s.vmi > 0)) return s.textLength;
-  const lines = Math.floor((s.logH - s.topMargin - U / 2) / s.vmi);
-  return Math.max(1, lines >= 0 ? lines : Math.floor((s.logH - s.topMargin) / s.vmi));
 }
 
 /**

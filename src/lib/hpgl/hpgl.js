@@ -33,12 +33,24 @@ const POLYGON_MODE = new Set(['DF', 'IN', 'AA', 'AR', 'AT', 'BR', 'BZ', 'CI', 'P
 /** Instructions that move the carriage return point to the pen (TRM 23-5; PD and PU with points do too). */
 const CR_POINT = new Set(['AA', 'AR', 'AT', 'RT', 'BZ', 'BR', 'DF', 'DI', 'DR', 'DV', 'IN', 'LO', 'PA', 'PE', 'PR', 'RO']);
 
+/** Instructions that clear the unused rest of a line pattern (TRM table 22-11; LT with a type does too). */
+const CLEARS_RESIDUE = new Set(['AC', 'LA', 'PW', 'RF', 'SP', 'TR', 'UL', 'WU', 'DF', 'IN', 'IP', 'IR', 'IW', 'RO', 'SC']);
+
 /** Width of character edges (CF) as a share of the font size; the manual leaves it open. */
 const EDGE_WIDTH = 0.02;
 /** Options of the fill types (FT) that were never given: 0 as line spacing is 1 % of P1–P2. */
 const FILL_DEFAULTS = { 10: [100, 0], 11: [1, 0], 21: [1, 0] };
 /** Options of the screen types (SV) that were never given. */
 const SCREEN_DEFAULTS = { 1: [100, 0], 2: [1, 0], 21: [1, 0] };
+
+/**
+ * An integer parameter: fractions are rounded to the nearest integer (TRM 17-10).
+ * @param {number} v Parameter.
+ * @returns {number} Integer.
+ */
+function int(v) {
+  return Math.round(v) + 0; // no −0
+}
 
 /**
  * A subpolygon whose edges are all drawn.
@@ -64,6 +76,8 @@ export class HpglContext {
     /** Pending polyline in plotter units (pen down sequence) and its line type phase. */
     this.line = null;
     this.phase = { pos: 0 };
+    /** Where the last line with a pattern ended, in plotter units: one that goes on there carries on the pattern. */
+    this.residueAt = null;
   }
 
   /**
@@ -118,6 +132,29 @@ export class HpglContext {
   }
 
   /**
+   * Puts the block being read aside while an overlay macro runs, which may have HP-GL/2 blocks of
+   * its own (PG in the HP-GL/2 personality ends the page inside the block).
+   * @returns {object} What resume() takes.
+   */
+  suspend() {
+    const { parser, line, phase, residueAt, at, rejected } = this;
+    this.parser = new HpglParser((ins) => this.#execute(ins));
+    this.line = null;
+    this.phase = { pos: 0 };
+    this.residueAt = null;
+    return { parser, line, phase, residueAt, at, rejected };
+  }
+
+  /**
+   * Goes on with the block put aside.
+   * @param {object} block Result of suspend().
+   * @returns {void}
+   */
+  resume(block) {
+    Object.assign(this, block);
+  }
+
+  /**
    * End of the block: an unfinished instruction is executed, pending lines are drawn.
    * @returns {void}
    */
@@ -149,6 +186,7 @@ export class HpglContext {
    */
   pageEjected() {
     this.line = null;
+    this.residueAt = null;
     const gl = this.gl;
     gl.pen = toRotation(gl.ro, 0, 0, this.s.pf);
     gl.label.crPoint = gl.pen.slice();
@@ -158,23 +196,20 @@ export class HpglContext {
   /**
    * The HP-GL/2 state an overlay macro starts with (TRM table 12-2): the pen position, the scaling
    * points, the soft-clip window and the line and fill attributes (the group of this name in TRM
-   * table 3-2) are those of the page, everything else has its default.
+   * table 3-2) are those of the page, everything else has its default. So the coordinate system is
+   * no longer rotated: as after `RO0`, the pen stays at its place on the page, while P1, P2 and the
+   * window keep their coordinates (TRM 19-35).
    * @returns {object} HP-GL/2 state.
    */
   overlayState() {
     const { gl } = this;
     const { pf } = this.s;
     const fresh = createGlState(pf);
-    for (const key of ['p1', 'p2', 'wu', 'pw', 'sp', 'la', 'lt', 'ltPrev', 'ul', 'sm', 'ft', 'ftOptions', 'ac', 'rf']) fresh[key] = gl[key];
-    // the coordinate system is no longer rotated: the same places in its plotter units
+    for (const key of ['p1', 'p2', 'wu', 'pw', 'sp', 'la', 'lt', 'ltPrev', 'ul', 'sm', 'ft', 'ftOptions', 'ac', 'rf', 'sv', 'svOptions', 'tr']) fresh[key] = gl[key];
     fresh.pen = fromRotation(gl.ro, gl.pen[0], gl.pen[1], pf);
     fresh.label.crPoint = fresh.pen.slice();
-    const iw = gl.iwUser ? this.#windowPlu(gl.iwUser) : gl.iw;
-    if (iw) {
-      const [ax, ay] = fromRotation(gl.ro, iw[0], iw[1], pf);
-      const [bx, by] = fromRotation(gl.ro, iw[2], iw[3], pf);
-      fresh.iw = [Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by)];
-    }
+    // without scaling, the window has the plotter units it had with it
+    fresh.iw = gl.iwUser ? this.#windowPlu(gl.iwUser) : gl.iw;
     return fresh;
   }
 
@@ -196,6 +231,7 @@ export class HpglContext {
     // a pen-down sequence ends with any instruction that does not continue it
     if (!(op === 'PD' || op === 'PA' || op === 'PR' || op === 'PE' || op === 'AA' || op === 'AR' || op === 'AT'
       || op === 'RT' || op === 'BZ' || op === 'BR' || op === 'CO')) this.#flushLine();
+    if (CLEARS_RESIDUE.has(op) || (op === 'LT' && a.length && a[0] !== 99)) this.residueAt = null;
     switch (op) {
       // ---- configuration and status group (TRM 19)
       case 'IN': this.#initialize(); break;
@@ -237,14 +273,14 @@ export class HpglContext {
       case 'WG': this.#wedge(a, true); break;
       case 'EW': this.#wedge(a, false); break;
       // ---- line and fill attributes group (TRM 22)
-      case 'AC': gl.ac = a.length >= 2 ? [a[0], a[1]] : null; break;
+      case 'AC': if (this.#complete(op, a, 2)) gl.ac = a.length ? [a[0], a[1]] : null; break;
       case 'FT': this.#fillType(a); break;
       case 'LA': this.#lineAttributes(a); break;
       case 'LT': this.#lineType(a); break;
       case 'UL': this.#userLineType(a); break;
       case 'PW': this.#penWidth(a); break;
       case 'WU': this.#penWidthUnit(a); break;
-      case 'SP': gl.sp = Math.max(0, Math.trunc(a[0] ?? 0)); break;
+      case 'SP': gl.sp = Math.max(0, int(a[0] ?? 0)); break;
       case 'SV': this.#screenedVectors(a); break;
       case 'TR': gl.tr = a[0] === 0 ? 0 : 1; break;
       case 'RF': this.#rasterFill(a); break;
@@ -262,10 +298,10 @@ export class HpglContext {
       case 'SS': gl.label.alt = false; break;
       case 'SA': gl.label.alt = true; break;
       // the alternate font stays in use; there is no default ID (TRM 23-54)
-      case 'FI': if (a.length) gl.label.fi = Math.trunc(a[0]); break;
-      case 'FN': if (a.length) gl.label.fn = Math.trunc(a[0]); break;
-      case 'SI': gl.label.size = a.length >= 2 ? { rel: false, w: a[0], h: a[1] } : null; break;
-      case 'SR': gl.label.size = { rel: true, w: a[0] ?? 0.75, h: a[1] ?? 1.5 }; break;
+      case 'FI': if (a.length) gl.label.fi = int(a[0]); break;
+      case 'FN': if (a.length) gl.label.fn = int(a[0]); break;
+      case 'SI': if (this.#complete(op, a, 2)) gl.label.size = a.length ? { rel: false, w: a[0], h: a[1] } : null; break;
+      case 'SR': if (this.#complete(op, a, 2)) gl.label.size = { rel: true, w: a[0] ?? 0.75, h: a[1] ?? 1.5 }; break;
       case 'SL': gl.label.slant = a[0] ?? 0; break;
       case 'DI': this.#labelDirection(op, a); break;
       case 'DR': this.#labelDirection(op, a); break;
@@ -307,8 +343,8 @@ export class HpglContext {
    * @returns {void}
    */
   #textPath(a) {
-    const path = Math.trunc(a[0] ?? 0);
-    const line = Math.trunc(a[1] ?? 0);
+    const path = int(a[0] ?? 0);
+    const line = int(a[1] ?? 0);
     if (path < 0 || path > 3 || line < 0 || line > 1) {
       this.#outOfRange('DV', a);
       return;
@@ -323,7 +359,7 @@ export class HpglContext {
    * @returns {void}
    */
   #labelOrigin(a) {
-    const lo = Math.trunc(a[0] ?? 1);
+    const lo = int(a[0] ?? 1);
     if (lo < 1 || lo === 10 || lo === 20 || lo > 21) this.#outOfRange('LO', a);
     else this.gl.label.lo = lo;
   }
@@ -335,12 +371,12 @@ export class HpglContext {
    * @returns {void}
    */
   #characterFill(a) {
-    const mode = Math.trunc(a[0] ?? 0);
+    const mode = int(a[0] ?? 0);
     if (mode < 0 || mode > 3) {
       this.#outOfRange('CF', a);
       return;
     }
-    this.gl.label.cf = { mode, pen: a.length >= 2 ? Math.abs(Math.trunc(a[1])) : mode === 0 ? 0 : null };
+    this.gl.label.cf = { mode, pen: a.length >= 2 ? Math.abs(int(a[1])) : mode === 0 ? 0 : null };
   }
 
   /**
@@ -350,12 +386,12 @@ export class HpglContext {
    * @returns {void}
    */
   #mergeControl(a) {
-    const mode = Math.trunc(a[0] ?? 0);
+    const mode = int(a[0] ?? 0);
     if (mode !== 0 && mode !== 1) {
       this.#outOfRange('MC', a);
       return;
     }
-    this.s.rop = a.length >= 2 ? Math.max(0, Math.min(255, Math.trunc(a[1]))) : mode ? 168 : 252;
+    this.s.rop = a.length >= 2 ? Math.max(0, Math.min(255, int(a[1]))) : mode ? 168 : 252;
   }
 
   /**
@@ -382,7 +418,7 @@ export class HpglContext {
    * @returns {void}
    */
   #penWidthUnit(a) {
-    const type = Math.trunc(a[0] ?? 0);
+    const type = int(a[0] ?? 0);
     if (type !== 0 && type !== 1) {
       this.#outOfRange('WU', a);
       return;
@@ -403,6 +439,23 @@ export class HpglContext {
     this.interp.report('hpglUnsupported', `HP-GL/2 ${op}${a.join(',')}: a parameter is outside its range; the instruction is ignored`, this.at, {
       key: `glrange${op}`, params: { command: op },
     });
+  }
+
+  /**
+   * Checks an instruction that takes a fixed number of parameters or none: with only some of them
+   * it is reported and ignored.
+   * @param {string} op Mnemonic.
+   * @param {number[]} a Parameters.
+   * @param {number} n Number of parameters.
+   * @returns {boolean} True if the instruction is complete.
+   */
+  #complete(op, a, n) {
+    if (!a.length || a.length >= n) return true;
+    this.rejected = true;
+    this.interp.report('hpglUnsupported', `HP-GL/2 ${op}${a.join(',')}: ${a.length} of ${n} parameters; the instruction is ignored`, this.at, {
+      key: `glcount${op}`, params: { command: op },
+    });
+    return false;
   }
 
   /**
@@ -484,8 +537,9 @@ export class HpglContext {
    */
   #inputWindow(a) {
     const gl = this.gl;
+    if (!this.#complete('IW', a, 4)) return;
     gl.iwUser = null;
-    if (a.length < 4) {
+    if (!a.length) {
       gl.iw = null;
       return;
     }
@@ -532,7 +586,7 @@ export class HpglContext {
   #scale(a) {
     const gl = this.gl;
     // a range without extent, a factor of 0 or missing parameters: ignored (TRM 19-42)
-    const type = Math.trunc(a[4] ?? 0);
+    const type = int(a[4] ?? 0);
     const factors = type === 2;
     if (a.length && (a.length < 4 || type < 0 || type > 2 || (factors ? !a[1] || !a[3] : a[0] === a[1] || a[2] === a[3]))) {
       this.#outOfRange('SC', a);
@@ -718,7 +772,7 @@ export class HpglContext {
    * @returns {number} Density (1 for other types and patterns that are not there).
    */
   #patternDensity(type, id) {
-    const n = Math.trunc(id);
+    const n = int(id);
     if (type === 2) return this.gl.rf[n] ?? 1;
     const img = type === 21 ? crossHatch(n)
       : type === 22 ? this.interp.store.get('pattern', n, this.interp.resourceOffset(this.at)) : null;
@@ -797,6 +851,20 @@ export class HpglContext {
   }
 
   /**
+   * Draws a line of a circle, rectangle, wedge or polygon buffer: its pattern starts anew, and the
+   * unused rest of the pattern before it comes back afterwards, like the pen position (TRM 22-23).
+   * @param {number[]} pts Points (plotter units).
+   * @param {boolean} closed Closed outline.
+   * @returns {void}
+   */
+  #strokeShape(pts, closed) {
+    const { phase } = this;
+    this.phase = { pos: 0 };
+    this.#stroke(pts, closed);
+    this.phase = phase;
+  }
+
+  /**
    * Paint of lines: the selected pen with the screening of SV. A raster fill has the color of
    * pen 1 unless its second option asks for the current pen (TRM 22-40).
    * @returns {object} Paint.
@@ -863,11 +931,12 @@ export class HpglContext {
       if (lines) {
         const w = this.#lineWidth();
         const out = [];
+        const { phase } = this;
         for (const p of lines) {
           this.phase = { pos: 0 };
           for (const piece of this.#dashes(this.#devicePoints(p))) out.push(...strokePolyline(piece, w, gl.la, false));
         }
-        this.phase = { pos: 0 };
+        this.phase = phase; // the pattern of the line before is not used up (TRM 22-23)
         this.#emit(out, 'nonzero', this.#linePaint(), 1);
         return;
       }
@@ -992,20 +1061,27 @@ export class HpglContext {
   }
 
   /**
-   * Draws the pending polyline.
+   * Draws the pending polyline. The unused rest of its line pattern (the residue) is carried over
+   * into a line that goes on where it ended (TRM 22-23); one that starts elsewhere begins with a
+   * new pattern, as with LT99 (TRM 22-24).
    * @returns {void}
    */
   #flushLine() {
     const line = this.line;
     this.line = null;
     if (line) {
+      const patterned = this.gl.lt.type !== null;
+      const from = this.residueAt;
+      if (patterned) {
+        if (!from || Math.abs(from[0] - line[0]) > 1e-6 || Math.abs(from[1] - line[1]) > 1e-6) this.phase = { pos: 0 };
+        this.residueAt = line.slice(-2);
+      }
       // lines that end where they began join there too (TRM 22-17)
       const n = line.length;
       const closed = n >= 8 && Math.abs(line[0] - line[n - 2]) < 1e-6 && Math.abs(line[1] - line[n - 1]) < 1e-6;
       if (closed) line.length -= 2;
       this.#stroke(n >= 4 ? line : [...line, ...line], closed);
     }
-    this.phase = { pos: 0 };
   }
 
   /**
@@ -1044,7 +1120,7 @@ export class HpglContext {
         this.#flushLine();
         // symbols so far are drawn with the pen of their points
         if (marks.length) this.#symbolsAtPlu(marks.splice(0));
-        gl.sp = Math.max(0, Math.trunc(st.pen));
+        gl.sp = Math.max(0, int(st.pen));
         continue;
       }
       let x;
@@ -1231,7 +1307,7 @@ export class HpglContext {
       gl.pm.polys.push(allDown(pts));
       return;
     }
-    this.#stroke(pts, true);
+    this.#strokeShape(pts, true);
   }
 
   // ---------------------------------------------------------------- polygons
@@ -1294,7 +1370,7 @@ export class HpglContext {
     for (const { pts, down } of this.gl.savedPm ?? []) {
       const first = down.indexOf(false);
       if (first < 0) {
-        this.#stroke(pts, true);
+        this.#strokeShape(pts, true);
         continue;
       }
       // the runs of drawn edges, beginning after one that is not drawn
@@ -1305,7 +1381,7 @@ export class HpglContext {
         const j = (i + 1) % n;
         if (down[i]) (run ??= [pts[2 * i], pts[2 * i + 1]]).push(pts[2 * j], pts[2 * j + 1]);
         else if (run) {
-          this.#stroke(run, false);
+          this.#strokeShape(run, false);
           run = null;
         }
       }
@@ -1321,7 +1397,7 @@ export class HpglContext {
   #drawPolygon(pts, filled) {
     this.gl.savedPm = [allDown(pts)];
     if (filled) this.#fill([pts], 'nonzero');
-    else this.#stroke(pts, true);
+    else this.#strokeShape(pts, true);
   }
 
   /**
@@ -1373,7 +1449,7 @@ export class HpglContext {
    * @returns {void}
    */
   #fillType(a) {
-    const type = Math.trunc(a[0] ?? 1);
+    const type = int(a[0] ?? 1);
     if (![1, 2, 3, 4, 10, 11, 21, 22].includes(type)) {
       this.#outOfRange('FT', a);
       return;
@@ -1393,7 +1469,7 @@ export class HpglContext {
    * @returns {void}
    */
   #screenedVectors(a) {
-    const type = Math.trunc(a[0] ?? 0);
+    const type = int(a[0] ?? 0);
     if (![0, 1, 2, 21, 22].includes(type)) {
       this.#outOfRange('SV', a);
       return;
@@ -1418,8 +1494,8 @@ export class HpglContext {
       return;
     }
     for (let i = 0; i + 1 < a.length; i += 2) {
-      const kind = Math.trunc(a[i]);
-      const v = Math.trunc(a[i + 1]);
+      const kind = int(a[i]);
+      const v = int(a[i + 1]);
       if (kind === 3) la.miter = Math.max(1, a[i + 1]);
       else if ((kind === 1 && v >= 1 && v <= 4) || (kind === 2 && v >= 1 && v <= 6)) la[kind === 1 ? 'cap' : 'join'] = v;
       else this.#outOfRange('LA', a);
@@ -1443,10 +1519,10 @@ export class HpglContext {
       if (gl.lt.type === null) gl.lt = { ...gl.ltPrev };
       return;
     }
-    const type = Math.trunc(a[0]);
+    const type = int(a[0]);
     // length and mode left out keep their last values; others out of range leave the instruction
     // ignored (TRM 22-26)
-    const mode = a.length >= 3 ? Math.trunc(a[2]) : gl.lt.mode;
+    const mode = a.length >= 3 ? int(a[2]) : gl.lt.mode;
     if (Math.abs(type) > 8 || a[1] <= 0 || (mode !== 0 && mode !== 1)) {
       this.#outOfRange('LT', a);
       return;
@@ -1466,7 +1542,7 @@ export class HpglContext {
       gl.ul = {};
       return;
     }
-    const idx = Math.abs(Math.trunc(a[0]));
+    const idx = Math.abs(int(a[0]));
     const parts = a.slice(1);
     const total = parts.reduce((x, y) => x + y, 0);
     if (idx < 1 || idx > 8 || parts.some((v) => v < 0) || (parts.length && !(total > 0))) {
@@ -1491,7 +1567,7 @@ export class HpglContext {
     const gl = this.gl;
     const w = a.length ? Math.max(0, a[0]) : (gl.wu ? DEFAULT_WIDTH_REL : DEFAULT_WIDTH_MM);
     if (a.length >= 2) {
-      const pen = Math.trunc(a[1]);
+      const pen = int(a[1]);
       if (pen >= 0 && pen < this.s.palette.colors.length) gl.pw.pens[pen] = w;
       else this.#outOfRange('PW', a);
     } else gl.pw = { all: w, pens: {} };
@@ -1505,12 +1581,12 @@ export class HpglContext {
    */
   #rasterFill(a) {
     if (!a.length) this.gl.rf = {};
-    else if (a.length === 1) delete this.gl.rf[Math.trunc(a[0])];
+    else if (a.length === 1) delete this.gl.rf[int(a[0])];
     if (a.length < 3) return;
-    const n = Math.trunc(a[1]) * Math.trunc(a[2]);
+    const n = int(a[1]) * int(a[2]);
     const pens = a.slice(3, 3 + n);
     const on = pens.filter((p) => p !== 0).length;
-    this.gl.rf[Math.trunc(a[0])] = n > 0 ? on / n : 1;
+    this.gl.rf[int(a[0])] = n > 0 ? on / n : 1;
   }
 
   // ---------------------------------------------------------------- palette
@@ -1592,7 +1668,7 @@ export class HpglContext {
       p.colors = p.colors.map((_, i) => (d[i] ?? [0, 0, 0]).slice());
       return;
     }
-    const pen = Math.trunc(a[0]);
+    const pen = int(a[0]);
     if (pen < 0 || pen >= p.colors.length) return;
     if (a.length === 2 || a.length === 3) {
       this.#outOfRange('PC', a);
@@ -1627,7 +1703,7 @@ export class HpglContext {
       return;
     }
     for (let i = 0; i + 1 < a.length; i += 2) {
-      const f = fields[Math.trunc(a[i])];
+      const f = fields[int(a[i])];
       if (f) def[f] = a[i + 1];
       if (f && f !== 'pitch' && f !== 'height') L[id] = null;
     }
@@ -1679,7 +1755,8 @@ export class HpglContext {
       emWidth = emDots * (advance / natural);
     }
     // offset of LO 11–19 (TRM 23-62): 0.25 of the point size, 16 of 48 grid units (Stick font)
-    const stick = !(alt ? L.fn : L.fi) && def.typeface === 48;
+    const id = alt ? L.fn : L.fi;
+    const stick = def.typeface === 48 && (id === null || !this.interp.labelFontId(id, this.at));
     return {
       font, stick, emDots, emWidth, xScale: emDots > 0 ? emWidth / emDots : 1, advance, lineDots,
       capDots: emDots * 0.7, offset: emDots * (stick ? 1 / 3 : 0.25),

@@ -490,10 +490,9 @@ export class AppShell extends HTMLElement {
     job.summary = e.summary;
     job.done = job.total;
     // the complete list (repeats collapsed; rejected jobs send no events while indexing)
-    job.diagnostics = await this.client.call('job.diagnostics', e.jobId);
+    await this.#loadDiagnostics(job);
     this.compare.jobsChanged();
     if (e.jobId !== this.jobId) return;
-    this.log.set(job.diagnostics);
     this.details.setJob(e.jobId, e.summary);
     this.#loadSheets(job);
     this.#updateStatus();
@@ -502,6 +501,17 @@ export class AppShell extends HTMLElement {
     this.search.refresh();
     // commands listed while indexing: show the complete list
     if (this.inspector.loaded && job.summary.state !== 'rejected') this.inspector.refresh();
+  }
+
+  /**
+   * Loads the whole list of diagnostics of an indexed job.
+   * @param {object} job Job record.
+   * @returns {Promise<void>} Done.
+   */
+  async #loadDiagnostics(job) {
+    job.diagnostics = await this.client.call('job.diagnostics', job.jobId);
+    if (job.summary) job.summary.counts = countSeverities(job.diagnostics);
+    if (job.jobId === this.jobId) this.log.set(job.diagnostics);
   }
 
   /**
@@ -556,7 +566,11 @@ export class AppShell extends HTMLElement {
     this.banner.hidden = subst.length === 0;
     if (subst.length) {
       const names = subst.map((r) => r.typefaceName ?? String(r.typeface));
-      this.bannerText.textContent = t('banner.substituted', { count: subst.length, names: [...new Set(names)].join(', ') });
+      const params = { count: subst.length, names: [...new Set(names)].join(', ') };
+      // kept up to date on language changes
+      this.bannerText.dataset.i18n = 'banner.substituted';
+      this.bannerText.dataset.i18nParams = JSON.stringify(params);
+      this.bannerText.textContent = t('banner.substituted', params);
     }
   }
 
@@ -572,9 +586,14 @@ export class AppShell extends HTMLElement {
       if (job.summary?.state === 'rejected') continue;
       const res = await this.client.call('job.setUserFonts', job.jobId, fonts);
       if (job.jobId === this.jobId) errors = res.errors;
+      // the list names the fonts drawn instead of the printer fonts
+      if (job.summary) await this.#loadDiagnostics(job);
     }
     const cur = this.#job();
-    if (cur) this.#updateBanner(cur);
+    if (cur) {
+      this.#updateBanner(cur);
+      this.#updateStatus();
+    }
     return errors;
   }
 
@@ -593,18 +612,20 @@ export class AppShell extends HTMLElement {
   }
 
   /**
-   * A diagnostic arrived.
-   * @param {{jobId: number, diagnostic: object}} e Event.
+   * A diagnostic arrived: a new one, or one of the list that was found again. After indexing
+   * they come from drawing pages.
+   * @param {{jobId: number, index: number, diagnostic: object}} e Event.
    * @returns {void}
    */
   #onDiagnostic(e) {
     const job = this.jobs.get(e.jobId);
     if (!job) return;
-    job.diagnostics.push(e.diagnostic);
-    if (e.jobId === this.jobId) {
-      this.log.add(e.diagnostic);
-      this.#updateStatus();
-    }
+    job.diagnostics[Math.min(e.index, job.diagnostics.length)] = e.diagnostic;
+    if (job.summary) job.summary.counts = countSeverities(job.diagnostics);
+    if (e.jobId !== this.jobId) return;
+    this.log.set(job.diagnostics);
+    if (job.summary) this.details.refresh();
+    this.#updateStatus();
   }
 
   /**
@@ -627,8 +648,7 @@ export class AppShell extends HTMLElement {
       const sheets = job.sheets?.some((s) => s.front && s.back) ? ` · ${t('status.sheets', { sheets: job.sheets.length })}` : '';
       this.#status(`${t('status.opened', { name: job.name, pages: job.pages.length })}${sheets} · ${formatBytes(job.total)}`);
     }
-    const counts = { error: 0, warning: 0, info: 0 };
-    for (const d of job.diagnostics) counts[d.severity]++;
+    const counts = countSeverities(job.diagnostics);
     this.logBtn.hidden = false;
     this.logBtn.textContent = t('status.diagnostics', { errors: counts.error, warnings: counts.warning, infos: counts.info });
   }
@@ -836,7 +856,9 @@ export class AppShell extends HTMLElement {
    */
   async #onPick(n, hit) {
     if (!hit) return;
+    const { jobId } = this;
     await this.toggleInspector(true);
+    if (jobId !== this.jobId) return; // another job was opened meanwhile
     await this.inspector.select(hit.commandRow, { callRow: hit.macroCallRow });
   }
 
@@ -852,7 +874,9 @@ export class AppShell extends HTMLElement {
     }
     this.pageView.current = n;
     this.#onPageChange(n);
-    const row = await this.client.call('job.firstRowOfPage', this.jobId, n);
+    const { jobId } = this;
+    const row = await this.client.call('job.firstRowOfPage', jobId, n);
+    if (jobId !== this.jobId) return;
     await this.inspector.select(row);
   }
 
@@ -865,9 +889,11 @@ export class AppShell extends HTMLElement {
     const job = this.#job();
     // the inspector shows no job in another language
     if (!job || job.summary?.state === 'rejected') return;
-    const row = await this.client.call('job.rowAt', this.jobId, offset);
-    if (row < 0) return;
+    const { jobId } = this;
+    const row = await this.client.call('job.rowAt', jobId, offset);
+    if (row < 0 || jobId !== this.jobId) return;
     await this.toggleInspector(true);
+    if (jobId !== this.jobId) return;
     await this.inspector.select(row);
   }
 
@@ -877,8 +903,9 @@ export class AppShell extends HTMLElement {
    * @returns {Promise<void>} Done.
    */
   async #showOnPage(row) {
-    const res = await this.client.call('job.marksOf', this.jobId, row, this.pageView.current);
-    if (!res) return;
+    const { jobId } = this;
+    const res = await this.client.call('job.marksOf', jobId, row, this.pageView.current);
+    if (!res || jobId !== this.jobId) return;
     await this.toggleInspector(false);
     this.pageView.goTo(res.page);
     this.#onPageChange(res.page);
@@ -887,6 +914,17 @@ export class AppShell extends HTMLElement {
       this.pageView.highlight(res.page, b);
     }
   }
+}
+
+/**
+ * Counts diagnostics by severity.
+ * @param {{severity: 'error'|'warning'|'info'}[]} diagnostics Diagnostics.
+ * @returns {{error: number, warning: number, info: number}} Counts.
+ */
+function countSeverities(diagnostics) {
+  const counts = { error: 0, warning: 0, info: 0 };
+  for (const d of diagnostics) counts[d.severity]++;
+  return counts;
 }
 
 customElements.define('neopcl-app', AppShell);

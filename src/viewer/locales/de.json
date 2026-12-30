@@ -99,7 +99,7 @@
     "whatsNew.1.export.text": "Aktuelle Seite, alle Seiten oder eine Seitenauswahl, leere Seiten auf Wunsch ausgelassen.",
     "whatsNew.1.testPrint": "Testaufdruck ausblenden",
     "whatsNew.1.testPrint.text": "Den Schriftzug „TEST“ auf den Seiten mit einem Klick ausblenden.",
-    "whatsNew.2.compare": "Jobs vergleichen (Beta)",
+    "whatsNew.2.compare": "Jobs vergleichen",
     "whatsNew.2.compare.text": "Zwei Jobs Seite für Seite nebeneinander, die Abweichungen auf beiden Seiten markiert.",
     "whatsNew.2.compareOverlay": "Abweichungen farbig",
     "whatsNew.2.compareOverlay.text": "Überlagert zeigt rot, was nur links druckt, und grün, was nur rechts druckt; ein Klick springt zur nächsten abweichenden Seite.",

@@ -99,7 +99,7 @@
     "whatsNew.1.export.text": "Página actual, todas las páginas o una selección, omitiendo las páginas en blanco si se desea.",
     "whatsNew.1.testPrint": "Ocultar la impresión de prueba",
     "whatsNew.1.testPrint.text": "Oculte la palabra «TEST» de las páginas con un clic.",
-    "whatsNew.2.compare": "Comparar trabajos (beta)",
+    "whatsNew.2.compare": "Comparar trabajos",
     "whatsNew.2.compare.text": "Dos trabajos página a página lado a lado, con las diferencias marcadas en ambas páginas.",
     "whatsNew.2.compareOverlay": "Diferencias en color",
     "whatsNew.2.compareOverlay.text": "Superpuestas muestran en rojo lo que solo imprime la izquierda y en verde lo que solo imprime la derecha; un clic salta a la siguiente página con diferencias.",

@@ -35,6 +35,8 @@ async function decodeJpeg(bytes) {
 /** @type {Map<number, Job>} */
 const jobs = new Map();
 let nextJobId = 1;
+/** @type {Map<number, number[]>} How often each diagnostic of a job had been found when it was sent. */
+const sent = new Map();
 /** @type {Map<number, AbortController>} Stops the indexing of a job that is closed. */
 const indexing = new Map();
 /**
@@ -86,6 +88,27 @@ function post(message) {
 }
 
 /**
+ * Sends the diagnostics of a job that are new, or that were found again, since they were last
+ * sent; `index` is their place in the job's list.
+ * @param {number} jobId Job id.
+ * @returns {void}
+ */
+function sendDiagnostics(jobId) {
+  const job = jobs.get(jobId);
+  if (!job) return;
+  if (!sent.has(jobId)) sent.set(jobId, []);
+  const counts = sent.get(jobId);
+  // while indexing, repeats are not sent one by one: the viewer asks for the whole list at its end
+  const from = job.state === 'indexing' ? counts.length : 0;
+  job.ix.diagnostics.items.slice(from).forEach((d, i) => {
+    const index = from + i;
+    if (counts[index] === d.count) return;
+    counts[index] = d.count;
+    post({ event: 'diagnostic', jobId, index, diagnostic: d });
+  });
+}
+
+/**
  * Opens a job: answers with the job id at once, then sends page, progress, diagnostic and
  * ready events while indexing.
  * @param {{id: number, args: any[]}} m Request: [blob, name, { userFonts, encodingOverrides, hideTestPrint }?]
@@ -104,17 +127,14 @@ async function open(m) {
     const job = await openJob(source, { name, decodeJpeg, encodingOverrides });
     jobs.set(jobId, job);
     post({ id: m.id, ok: true, result: { jobId } });
+    // the viewer asks for the list of a job that is ready
+    sent.set(jobId, job.ix.diagnostics.items.map((d) => d.count));
     post({ event: 'ready', jobId, summary: job.summary() });
     return;
   }
   let job = null;
   const abort = new AbortController();
   let lastProgress = 0;
-  let diagCount = 0;
-  const flushDiagnostics = () => {
-    const list = job.ix.diagnostics.items;
-    while (diagCount < list.length) post({ event: 'diagnostic', jobId, diagnostic: list[diagCount++] });
-  };
   const build = () => buildIndex(source, {
     fonts: { user: userFonts },
     signal: abort.signal,
@@ -131,7 +151,7 @@ async function open(m) {
       if (now - lastProgress > 100 || bytes >= total) {
         lastProgress = now;
         post({ event: 'progress', jobId, done: bytes, total });
-        flushDiagnostics();
+        sendDiagnostics(jobId);
       }
     },
   });
@@ -144,7 +164,7 @@ async function open(m) {
     // the file cannot be read any more: the job ends with the pages found so far
     job.ix.diagnostics.add('truncated', `The rest of the job could not be read: ${error.message}`, { offset: job.ix.commands.length ? job.ix.commands.row(job.ix.commands.length - 1).offset : 0, severity: 'error' });
   }
-  queue.push({ run: () => finish(jobId, job, det, flushDiagnostics), priority: 'high' });
+  queue.push({ run: () => finish(jobId, job, det), priority: 'high' });
   pump();
 }
 
@@ -154,10 +174,9 @@ async function open(m) {
  * @param {number} jobId Job id.
  * @param {Job} job Job.
  * @param {{language: string, viaPjl?: boolean}} det Language detected from the job's start.
- * @param {() => void} flushDiagnostics Sends the diagnostics not sent yet.
  * @returns {Promise<void>} Done when the job is ready.
  */
-async function finish(jobId, job, det, flushDiagnostics) {
+async function finish(jobId, job, det) {
   indexing.delete(jobId);
   if (jobs.get(jobId) !== job) return; // closed meanwhile
   const { language, state } = jobLanguage(job.ix, det.language);
@@ -170,7 +189,7 @@ async function finish(jobId, job, det, flushDiagnostics) {
   job.textCache.clear();
   // user fonts that changed while indexing may move page breaks
   const relaid = state !== 'rejected' && job.layoutStale ? await job.relayout() : null;
-  flushDiagnostics();
+  sendDiagnostics(jobId);
   if (relaid?.pagesChanged) post({ event: 'pagesChanged', jobId, pages: job.pages() });
   post({ event: 'ready', jobId, summary: job.summary() });
   if (relaid?.pagesInvalidated.length && !relaid.pagesChanged) post({ event: 'pagesInvalidated', jobId, pages: relaid.pagesInvalidated });
@@ -190,7 +209,12 @@ async function pump() {
     current = LONG.has(m.method) ? { id: m.id, abort: new AbortController() } : null;
     try {
       if (m.run) await m.run();
-      else post({ id: m.id, ok: true, result: await handle(m) });
+      else {
+        const result = await handle(m);
+        // problems found while drawing pages (PCL XL)
+        for (const jobId of jobs.keys()) sendDiagnostics(jobId);
+        post({ id: m.id, ok: true, result });
+      }
     } catch (error) {
       if (m.run) post({ event: 'error', message: error.message ?? String(error) });
       else post({ id: m.id, ok: false, error: { name: error.name ?? 'Error', message: error.message ?? String(error) } });
@@ -276,6 +300,7 @@ async function handle(m) {
   if (!job) throw new RangeError(`job ${jobId} is not open`);
   if (name === 'close') {
     jobs.delete(jobId);
+    sent.delete(jobId);
     indexing.get(jobId)?.abort();
     indexing.delete(jobId);
     return job.close();

@@ -156,7 +156,9 @@ export async function buildIndex(source, o = {}) {
   o.onStart?.(result);
 
   const tokenizer = new Tokenizer((t) => {
-    if (pjl.pending && t.kind !== 'pjl' && t.kind !== 'uel' && t.kind !== 'control') pjl.begin(t.offset);
+    // a line end behind the last PJL line is not print data yet
+    const lineEnd = t.kind === 'control' && (t.byte === 0x0d || t.byte === 0x0a);
+    if (pjl.pending && t.kind !== 'pjl' && t.kind !== 'uel' && !lineEnd) pjl.begin(t.offset);
     if (t.kind === 'xlheader' || t.kind === 'xlop' || t.kind === 'xldata' || t.kind === 'xlunknown') {
       xl.token(t);
       return;

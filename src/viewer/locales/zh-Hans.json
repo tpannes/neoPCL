@@ -99,7 +99,7 @@
     "whatsNew.1.export.text": "当前页、全部页面或所选页面，可按需跳过空白页。",
     "whatsNew.1.testPrint": "隐藏测试打印",
     "whatsNew.1.testPrint.text": "一键隐藏页面上的“TEST”字样。",
-    "whatsNew.2.compare": "比较作业（测试版）",
+    "whatsNew.2.compare": "比较作业",
     "whatsNew.2.compare.text": "两个作业逐页并排显示，两页上都标出差异。",
     "whatsNew.2.compareOverlay": "以颜色显示差异",
     "whatsNew.2.compareOverlay.text": "叠加模式以红色显示仅左侧打印的内容，以绿色显示仅右侧打印的内容；一键跳到下一个有差异的页面。",

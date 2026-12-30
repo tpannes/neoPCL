@@ -36,8 +36,22 @@ export function multiply(m, n) {
  * @returns {Matrix} Matrix.
  */
 export function rotation(degrees) {
+  // quarter turns without rounding errors: an upright rectangle stays upright
+  if (degrees % 90 === 0) {
+    const [c, s] = [[1, 0], [0, 1], [-1, 0], [0, -1]][(((degrees / 90) % 4) + 4) % 4];
+    return [c, 0 - s, s, c, 0, 0];
+  }
   const t = (degrees * Math.PI) / 180;
   return [Math.cos(t), -Math.sin(t), Math.sin(t), Math.cos(t), 0, 0];
+}
+
+/**
+ * True if a matrix keeps the axes parallel to the page's edges (a turn by quarters at most).
+ * @param {Matrix} m Matrix.
+ * @returns {boolean} Upright.
+ */
+export function isUpright(m) {
+  return (Math.abs(m[1]) < 1e-9 && Math.abs(m[2]) < 1e-9) || (Math.abs(m[0]) < 1e-9 && Math.abs(m[3]) < 1e-9);
 }
 
 /**

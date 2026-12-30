@@ -5,7 +5,7 @@
  */
 
 import { el, formatBytes } from '../dom.js';
-import { t } from '../i18n/i18n.js';
+import { t, currentLanguage } from '../i18n/i18n.js';
 import { pageList, fontKind } from './fonts-dialog.js';
 import { codePages } from '../../lib/codepages/index.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
@@ -154,7 +154,7 @@ export class DetailsPanel {
       list([
         ['details.file', s.name], ['details.size', formatBytes(s.size)], ['details.language', languageName(s.language)], ['details.pages', s.pageCount],
         ['details.sheets', s.sheetCount], ['details.copies', Array.isArray(s.copies) ? s.copies.join(', ') : s.copies],
-        ['details.commands', s.commandCount?.toLocaleString()],
+        ['details.commands', s.commandCount === undefined ? undefined : formatNumber(s.commandCount)],
       ]),
       el('dl', {}, el('dt', { i18n: 'details.diagnostics' }), el('dd', {}, problems)),
       el('h3', { i18n: 'details.pjl' }),
@@ -257,7 +257,7 @@ export class DetailsPanel {
           : ['details.resolution', t('details.resolutionValue', { pjl: r.pjl ? `${r.pjl} dpi` : '—', units: r.unitsPerInch, raster: r.raster })],
         ['details.language', d.xl ? `PCL XL ${d.xl.protocol}` : 'PCL 5'],
         ...(d.xl ? [['details.mediaType', d.xl.mediaType || '—']] : []),
-        ['details.bytes', `${d.start.toLocaleString()} – ${d.end.toLocaleString()}`],
+        ['details.bytes', `${formatNumber(d.start)} – ${formatNumber(d.end)}`],
         ['details.diagnostics', d.diagnostics],
       ]),
       el('h3', { i18n: 'details.fonts' }),
@@ -271,12 +271,21 @@ export class DetailsPanel {
         table(['details.typeface', 'details.fontStyle', 'details.symbolSet', 'details.fontSizes'],
           d.printerFonts.map((f) => [f.typefaceName ? `${f.typefaceName} (${f.typeface})` : f.typeface,
             [t(`fonts.${f.spacing === 'fixed' ? 'fixed' : 'proportional'}`), f.bold ? t('fonts.bold') : '', f.italic ? t('fonts.italic') : ''].filter(Boolean).join(', '),
-            f.symbolSet, f.sizes.join(', ')])));
+            f.symbolSet, f.sizes.join(', ') || '—'])));
     }
     nodes.push(el('h3', { i18n: 'details.macros' }),
       d.macros.length ? el('p', { text: d.macros.join(', ') }) : el('p', { className: 'muted', i18n: 'details.none' }));
     body.replaceChildren(...nodes);
   }
+}
+
+/**
+ * A number in the notation of the interface language.
+ * @param {number} n Number.
+ * @returns {string} Number with thousands separators.
+ */
+function formatNumber(n) {
+  return new Intl.NumberFormat(currentLanguage()).format(n);
 }
 
 /**

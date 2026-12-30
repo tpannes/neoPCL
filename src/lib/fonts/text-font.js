@@ -185,10 +185,9 @@ export class ScalableTextFont {
    * @returns {number} Glyph index (0 = none).
    */
   gid(code, at) {
-    if (this.codeToGid) {
-      const g = this.codeToGid(code, at);
-      if (g !== null) return g;
-    }
+    // a soft font has the characters downloaded (and not deleted) so far, whatever a character map
+    // in its header says
+    if (this.codeToGid) return this.codeToGid(code, at) ?? 0;
     if (!this.ttf) return 0;
     const cp = this.unicode ? codePoint(this.unicode, code) : code;
     if (cp === 0xffff) return 0;
@@ -261,7 +260,8 @@ export function trueTypeSoftFont(soft, at = Infinity) {
     versions.set(v, (tt = buildSoftFont(soft, (gid) => {
       const list = glyphs.get(gid);
       if (!list) return null;
-      // the last definition of this state; a glyph first sent later is not used before
+      // the last definition of this state. A glyph first sent later counts too: gid() does not
+      // give it for a character, but it may be a part of a composite one
       let d = list[0];
       for (const g of list) if (g.at <= until) d = g;
       return d.data;

@@ -26,7 +26,7 @@ import { buildPageText } from './text/text-runs.js';
 import { queryWords, searchPage } from './text/search.js';
 import { KIND, FLAG } from './pcl/command-index.js';
 import { isXlRow, xlCommandView, xlCommandDetail, streamOrderAt, xlBeginRow, decodeXlRow } from './pclxl/command-detail.js';
-import { interpretXlPage, patternPixels } from './pclxl/interpreter.js';
+import { interpretXlPage, patternPixels, xlTextFonts } from './pclxl/interpreter.js';
 import { residentFont, xlUserFont } from './pclxl/fonts.js';
 import { scanAll } from './pclxl/scanner.js';
 import { byName, num, str } from './pclxl/attrs.js';
@@ -123,8 +123,8 @@ export class Job {
     this.jpegCache = new Map();
     /** JPEG pattern blocks being decoded (WeakMap: block → promise). */
     this.jpegPending = new WeakMap();
-    /** @type {Set<number>} PCL XL pages whose drawing diagnostics are in the log. */
-    this.xlDrawn = new Set();
+    /** @type {Map<number, Set<string>>} Problems found while reading PCL XL pages that are in the log. */
+    this.xlProblems = new Map();
   }
 
   /**
@@ -289,10 +289,15 @@ export class Job {
       // PCL 5 text in passthrough data may use any of the substitutes
       if (page.passthrough) await loadSubstitutes(allSubstituteFiles());
       const it = interpretXlPage(bytes, page, { store: ix.store, deviceDpi: DEVICE_DPI, firstRow: Math.max(0, ix.commands.rowAt(page.start)), rowAt: (at) => ix.commands.rowAt(at), textOnly, jpeg, userFonts: this.userFonts });
-      // problems only drawing finds (undefined streams and characters…) go to the log once per page
-      if (!this.xlDrawn.has(n)) {
-        this.xlDrawn.add(n);
-        for (const d of it.diagnostics) ix.diagnostics.add(d.code, d.message, { offset: d.offset, page: n, commandRow: ix.commands.rowAt(d.offset) });
+      // problems only drawing finds (undefined streams and characters…) go to the log once per
+      // page; reading the page text looks at no images, so drawing the page may find more
+      if (!this.xlProblems.has(n)) this.xlProblems.set(n, new Set());
+      const known = this.xlProblems.get(n);
+      for (const d of it.diagnostics) {
+        const key = `${d.code}|${d.message}|${d.offset}`;
+        if (known.has(key)) continue;
+        known.add(key);
+        ix.diagnostics.add(d.code, d.message, { offset: d.offset, page: n, commandRow: ix.commands.rowAt(d.offset) });
       }
       return it;
     }
@@ -435,6 +440,7 @@ export class Job {
       const name = r.typefaceName ?? `Typeface ${r.typeface}`;
       if (!out.has(name)) out.set(name, { name, symbolSet: r.symbolSet, unicode: unicodeTable(r.symbolSet) ?? unicodeTable(277) });
     }
+    for (const f of xlTextFonts(this.ix)) if (!out.has(f.name)) out.set(f.name, f);
     for (const f of this.textFonts.values()) {
       // an entry with an unknown symbol set stays here too
       if (!out.has(f.name) || out.get(f.name).unicode || !f.unicode) out.set(f.name, f);
@@ -994,14 +1000,16 @@ export class Job {
       // JPEG blocks are decoded first, as for drawing the page
       await this.#jpegPatterns();
       const { f, px } = patternPixels(pat);
-      return { kind: 'pattern', ...rasterImage({ width: f.width, height: f.height, kind: f.kind, stride: f.stride, data: px, palette: f.outPalette }) };
+      const img = rasterImage({ width: f.width, height: f.height, kind: f.kind, stride: f.stride, data: px, palette: f.outPalette });
+      return img && { kind: 'pattern', ...img };
     }
     if (name !== 'BeginImage') return null;
     const page = pageOfRow(this.ix, b);
     if (!page) return null;
     const list = await this.displayList(page);
     const m = list.marks.find((x) => (x.t === 'raster' || x.t === 'image') && x.row === b) ?? list.hidden?.find((x) => x.row === b);
-    return m ? { kind: 'raster', ...rasterImage(m) } : null;
+    const img = m ? rasterImage(m) : null;
+    return img && { kind: 'raster', ...img };
   }
 
   /**

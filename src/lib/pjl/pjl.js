@@ -119,14 +119,24 @@ function emptySettings() {
 }
 
 /**
+ * Number of copies a SET or DEFAULT line sets (COPIES or QTY). Values below 1 are out of range
+ * and ignored (PJL TRM p. 2-9, appendix A).
+ * @param {Record<string,string>} v Variables.
+ * @returns {number|null} Copies, or null if the line sets none.
+ */
+export function copiesValue(v) {
+  const n = toInt(v.QTY ?? v.COPIES ?? '');
+  return n !== null && n >= 1 ? n : null;
+}
+
+/**
  * Applies the variables of a SET or DEFAULT line to an environment.
  * @param {ReturnType<typeof emptySettings>} e Environment.
  * @param {Record<string,string>} v Variables.
  * @returns {void}
  */
 function applyVariables(e, v) {
-  if (v.COPIES !== undefined) e.copies = toInt(v.COPIES) ?? e.copies;
-  if (v.QTY !== undefined) e.copies = toInt(v.QTY) ?? e.copies;
+  e.copies = copiesValue(v) ?? e.copies;
   if (v.RESOLUTION !== undefined) e.resolution = toInt(v.RESOLUTION) ?? e.resolution;
   if (v.PAPER !== undefined) e.paper = v.PAPER.toUpperCase();
   if (v.MEDIASOURCE !== undefined) e.mediaSource = v.MEDIASOURCE.toUpperCase();
@@ -157,8 +167,10 @@ export class PjlState {
     this.entered = false;
     /** True after PJL lines that entered no language, or a UEL: the next print data uses the environment they leave. */
     this.pending = false;
-    /** True once SET or DEFAULT gave values since the last language was entered. */
+    /** True once SET gave values since the last language was entered or the last reset condition. */
     this.changed = false;
+    /** True once DEFAULT gave values since the last language was entered. */
+    this.changedUser = false;
     /** @type {{offset: number, settings: object}[]} The environment at every ENTER LANGUAGE. */
     this.entries = [];
     /** @type {PjlSettings} */
@@ -186,8 +198,9 @@ export class PjlState {
     if (length !== undefined) c.length = length;
     this.commands.push(c);
     this.pending = c.command !== 'ENTER';
-    if (c.command === 'ENTER') this.changed = false;
-    else if (c.command === 'SET' || c.command === 'DEFAULT') this.changed = true;
+    if (c.command === 'ENTER') this.changed = this.changedUser = false;
+    else if (c.command === 'SET') this.changed = true;
+    else if (c.command === 'DEFAULT') this.changedUser = true;
     const s = this.settings;
     if (c.command === 'JOB' && s.jobName === null && c.name) s.jobName = c.name;
     if (c.command === 'ENTER' && c.variables.LANGUAGE) s.language = c.variables.LANGUAGE.toUpperCase();
@@ -195,7 +208,7 @@ export class PjlState {
     if (c.command === 'DEFAULT') applyVariables(this.user, environmentVariables(c));
     if (c.command === 'JOB') this.jobs++;
     if (c.command === 'EOJ') this.jobs = Math.max(0, this.jobs - 1);
-    if (RESETS.has(c.command)) this.current = { ...this.user };
+    if (RESETS.has(c.command)) this.#reset();
     if (c.command === 'SET') applyVariables(this.current, environmentVariables(c));
     // the settings a language part prints with: the current environment at ENTER LANGUAGE (a
     // reset condition after the job, such as EOJ, does not change them)
@@ -215,9 +228,19 @@ export class PjlState {
    */
   uel() {
     if (this.jobs > 0) return;
-    this.current = { ...this.user };
+    this.#reset();
     this.pending = true;
     if (!this.entered) Object.assign(this.settings, this.#public());
+  }
+
+  /**
+   * PJL reset condition: the user defaults replace the current environment, and the values of SET
+   * are gone.
+   * @returns {void}
+   */
+  #reset() {
+    this.current = { ...this.user };
+    this.changed = false;
   }
 
   /**
@@ -233,8 +256,8 @@ export class PjlState {
     this.entries.push({ offset, settings: this.#public() });
     this.entered = true;
     // data after the job (a reset after EOJ) sets nothing: the settings stay those of the job
-    if (this.changed) Object.assign(this.settings, this.#public());
-    this.changed = false;
+    if (this.changed || this.changedUser) Object.assign(this.settings, this.#public());
+    this.changed = this.changedUser = false;
   }
 }
 

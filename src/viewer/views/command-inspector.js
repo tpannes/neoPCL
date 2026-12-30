@@ -70,7 +70,7 @@ export class CommandInspector {
     this.offsetFilter.placeholder = t('inspector.offsetFilter');
     this.countLabel = el('span', { className: 'muted' });
     this.spacer = el('div', { className: 'spacer' });
-    this.list = el('div', { className: 'vlist', attrs: { tabindex: '0', role: 'listbox', 'aria-label': t('toolbar.inspector') } }, this.spacer);
+    this.list = el('div', { className: 'vlist', attrs: { tabindex: '0', role: 'listbox', 'aria-label': t('toolbar.inspector'), 'data-i18n-attr': 'aria-label:toolbar.inspector' } }, this.spacer);
     this.hexView = new HexView(client);
     this.detail = el('div', { className: 'detail-pane' }, el('p', { className: 'muted', i18n: 'inspector.noSelection' }));
     this.element = el('div', { className: 'inspector', attrs: { hidden: '' } },
@@ -286,7 +286,11 @@ export class CommandInspector {
     }
     this.total = this.rows ? this.rows.length : n;
     this.spacer.style.height = `${this.total * ROW}px`;
-    this.countLabel.textContent = t('inspector.count', { count: this.rows ? this.rows.length : this.count });
+    const params = { count: this.rows ? this.rows.length : this.count };
+    // texts with values are kept up to date on language changes (i18n.js applyTranslations)
+    this.countLabel.dataset.i18n = 'inspector.count';
+    this.countLabel.dataset.i18nParams = JSON.stringify(params);
+    this.countLabel.textContent = t('inspector.count', params);
     this.#draw();
   }
 
@@ -345,13 +349,12 @@ export class CommandInspector {
   }
 
   /**
-   * Text of a section header.
+   * Label of a section header.
    * @param {object} s Section.
-   * @returns {string} Label.
+   * @returns {HTMLElement} Label.
    */
   #sectionLabel(s) {
-    const params = { page: s.page, id: s.id ?? '?', count: s.count };
-    return t(`inspector.section.${s.type}`, params);
+    return el('span', { i18n: `inspector.section.${s.type}`, params: { page: s.page, id: s.id ?? '?', count: s.count } });
   }
 
   /**
@@ -395,8 +398,8 @@ export class CommandInspector {
           on: { click: () => this.#toggle(it.header) },
         },
         el('span', { className: 'twisty', text: open ? '▾' : '▸', attrs: { 'aria-hidden': 'true' } }),
-        el('span', { text: this.#sectionLabel(s) }),
-        el('span', { className: 'muted', text: t('inspector.rows', { first: s.first, last: s.last }) })));
+        this.#sectionLabel(s),
+        el('span', { className: 'muted', i18n: 'inspector.rows', params: { first: s.first, last: s.last } })));
         return;
       }
       const v = this.cache.get(it.row);
@@ -455,12 +458,11 @@ export class CommandInspector {
     if (v.inMacro) facts.append(el('dt', {}), el('dd', { i18n: 'inspector.inMacro' }));
     const fields = el('dl');
     for (const f of d.fields ?? []) fields.append(el('dt', { text: f.name }), el('dd', { text: String(f.value) }));
-    const links = [...(d.links ?? [])];
-    if (callRow !== null && callRow !== undefined) links.unshift({ label: t(v.inStream ? 'inspector.calledFromStream' : 'inspector.calledFrom'), row: callRow });
+    const links = (d.links ?? []).map((l) => ({ label: el('span', { text: l.label }), row: l.row }));
+    if (callRow !== null && callRow !== undefined) links.unshift({ label: el('span', { i18n: v.inStream ? 'inspector.calledFromStream' : 'inspector.calledFrom' }), row: callRow });
     const linkBar = links.length ? el('div', { className: 'links' }, ...links.map((l) => el('button', {
-      className: 'btn link', text: `${l.label} → ${t('inspector.rowN', { row: l.row })}`, attrs: { type: 'button' },
-      on: { click: () => this.select(l.row) },
-    }))) : null;
+      className: 'btn link', attrs: { type: 'button' }, on: { click: () => this.select(l.row) },
+    }, l.label, ' → ', el('span', { i18n: 'inspector.rowN', params: { row: l.row } })))) : null;
     const actions = d.drawsOn ? el('div', { className: 'links' },
       el('button', { className: 'btn', i18n: 'inspector.showOnPage', attrs: { type: 'button' }, on: { click: () => this.o.onShowOnPage(row) } })) : null;
     // replaceChildren() would write a missing part as the text "null"
@@ -496,6 +498,6 @@ export class CommandInspector {
     canvas.style.height = `${Math.round(p.height * k)}px`;
     const size = `${p.sourceWidth ?? p.width} × ${p.sourceHeight ?? p.height}`;
     return el('figure', { className: 'preview-box' }, canvas,
-      el('figcaption', { className: 'muted', text: t(`inspector.preview.${p.kind}`, { size }) }));
+      el('figcaption', { className: 'muted', i18n: `inspector.preview.${p.kind}`, params: { size } }));
   }
 }
