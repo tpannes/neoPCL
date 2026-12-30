@@ -181,9 +181,19 @@ function clamp(v) {
 }
 
 /**
+ * True for a palette in device RGB. Colorimetric RGB (color space 2) is device-independent and
+ * has no black and white references that commands could set (Color TRM 2-6, 2-15).
+ * @param {object} p Palette.
+ * @returns {boolean} Result.
+ */
+function isDeviceRGB(p) {
+  return p.space === 'RGB' && (p.spaceCode ?? 0) === 0;
+}
+
+/**
  * Converts the color of an HP-GL/2 pen (PC) to sRGB. Pen colors are red, green and blue in every
- * color space (Color TRM 7-16), in the range of CR (Color TRM 7-18). An RGB palette has that
- * range as its black and white references; the references of device CMY run the other way,
+ * color space (Color TRM 7-16), in the range of CR (Color TRM 7-18). A device RGB palette has
+ * that range as its black and white references; the references of device CMY run the other way,
  * from no ink (white) to full ink (black); the other spaces have a range for the pens only.
  * @param {object} p Palette.
  * @param {number[]} v Red, green and blue.
@@ -192,7 +202,7 @@ function clamp(v) {
 export function penToRGB(p, v) {
   let { black, white } = p;
   if (p.space === 'CMY') [black, white] = [white, black];
-  else if (p.space !== 'RGB') ({ black, white } = p.penRange ?? { black: [0, 0, 0], white: [255, 255, 255] });
+  else if (!isDeviceRGB(p)) ({ black, white } = p.penRange ?? { black: [0, 0, 0], white: [255, 255, 255] });
   return componentsToRGB({ space: 'RGB', black, white }, v);
 }
 
@@ -206,7 +216,7 @@ export function penToRGB(p, v) {
  */
 export function setPenRange(p, black, white) {
   if (p.space === 'CMY') [p.white, p.black] = [black, white];
-  else if (p.space === 'RGB') [p.black, p.white] = [black, white];
+  else if (isDeviceRGB(p)) [p.black, p.white] = [black, white];
   else p.penRange = { black, white };
 }
 

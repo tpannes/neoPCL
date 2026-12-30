@@ -196,17 +196,20 @@ export function compareJobs(a, b) {
 const PAPER_STEP = 0.02;
 
 /**
- * The papers of two pages as text; sizes less than a millimetre apart show their decimals.
+ * The papers of two pages as text; sizes less than a millimetre apart show as many decimals as
+ * it takes to see how far. Sizes closer than PAPER_STEP count as equal and look the same.
  * @param {{name: string, exactMm: number[]}|null} a Left paper size, or null.
  * @param {{name: string, exactMm: number[]}|null} b Right paper size, or null.
  * @returns {(string|null)[]} Left and right text; equal only if the papers are.
  */
 function papers(a, b) {
-  const texts = (digits) => [a, b].map((s) => (s ? `${s.name} (${s.exactMm.map((v) => v.toFixed(digits)).join(' × ')} mm)` : null));
-  const differ = a && b && a.exactMm.some((v, i) => Math.abs(v - b.exactMm[i]) >= PAPER_STEP);
-  let out = texts(0);
-  for (let digits = 1; differ && out[0] === out[1]; digits++) out = texts(digits);
-  return out;
+  const text = (name, mm, digits) => `${name} (${mm.map((v) => v.toFixed(digits)).join(' × ')} mm)`;
+  if (!a || !b) return [a, b].map((s) => (s ? text(s.name, s.exactMm, 0) : null));
+  const apart = Math.max(...a.exactMm.map((v, i) => Math.abs(v - b.exactMm[i])));
+  if (apart < PAPER_STEP - 1e-9) return [text(a.name, a.exactMm, 0), text(b.name, a.exactMm, 0)];
+  // with steps no larger than the difference the rounded sizes always differ
+  const digits = Math.max(0, Math.ceil(-Math.log10(apart) - 1e-9));
+  return [a, b].map((s) => text(s.name, s.exactMm, digits));
 }
 
 /**

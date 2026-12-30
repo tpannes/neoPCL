@@ -30,7 +30,8 @@ export function hitTest(marks, x, y) {
 
 /**
  * True unless the mark is a path whose area leaves the point out: the fill rule decides, and a
- * point within a dot of an edge counts (thin lines are drawn at least one dot wide).
+ * point within a dot of an edge counts (thin lines are drawn at least one dot wide). The polygons
+ * of a stroke are its outline, so the width of the line is in them already.
  * @param {object} m Mark.
  * @param {number} x Device x.
  * @param {number} y Device y.
@@ -40,7 +41,6 @@ function insidePath(m, x, y) {
   if (m.t !== 'path' || !m.polys?.length) return true;
   const px = x + 0.5;
   const py = y + 0.5;
-  const near = Math.max(1, (m.minW ?? 1) / 2);
   let winding = 0;
   let crossings = 0;
   for (const p of m.polys) {
@@ -50,7 +50,7 @@ function insidePath(m, x, y) {
       const ay = p[i + 1];
       const bx = p[(i + 2) % n];
       const by = p[(i + 3) % n];
-      if (segmentDistance(px, py, ax, ay, bx, by) <= near) return true;
+      if (segmentDistance(px, py, ax, ay, bx, by) <= 1) return true;
       if ((ay <= py) !== (by <= py)) {
         const cx = ax + ((py - ay) / (by - ay)) * (bx - ax);
         if (cx > px) {
@@ -101,7 +101,7 @@ function opaqueAt(m, x, y) {
   if (m.t === 'rect' || m.t === 'path') return !patternClear(m.paint, x, y);
   if ((m.t !== 'raster' && m.t !== 'image') || !m.data) return true;
   const src = sourcePixel(m, x, y);
-  if (!src) return true;
+  if (!src) return false;
   if (isWhite(src)) return !m.paint?.st;
   return !patternClear(m.paint, x, y);
 }
@@ -147,7 +147,8 @@ function patternClear(p, x, y) {
 }
 
 /**
- * The source pixel of a raster or image mark at a device point.
+ * The source pixel of a raster or image mark at the center of a device dot. A raster may end
+ * within a dot, which then shows its last pixel.
  * @param {object} m Raster or image mark.
  * @param {number} x Device x.
  * @param {number} y Device y.
@@ -159,16 +160,16 @@ function sourcePixel(m, x, y) {
   let col;
   let row;
   if (m.t === 'image') {
-    if (!m.matrix) return true;
+    if (!m.matrix) return null;
     const [a, b, c, d, e, f] = m.matrix;
     const det = a * d - b * c;
-    if (!det) return true;
+    if (!det) return null;
     col = Math.floor((d * (px - e) - c * (py - f)) / det);
     row = Math.floor((a * (py - f) - b * (px - e)) / det);
   } else {
     const [u, v] = localOf(m, px, py);
-    col = Math.floor(u / m.fx);
-    row = Math.floor(v / m.fy);
+    col = Math.max(0, Math.min(m.width - 1, Math.floor(u / m.fx)));
+    row = Math.max(0, Math.min(m.height - 1, Math.floor(v / m.fy)));
   }
   if (col < 0 || row < 0 || col >= m.width || row >= m.height) return null;
   return pixelOf(m, col, row);
@@ -232,8 +233,8 @@ function insideClip(m, x, y) {
 }
 
 /**
- * True unless the mark is a turned or sheared image (PCL XL `image` mark) and the point lies
- * outside its quad.
+ * True unless the mark is a turned or sheared image (PCL XL `image` mark) and the center of the
+ * dot lies outside its quad.
  * @param {object} m Mark.
  * @param {number} x Device x.
  * @param {number} y Device y.
@@ -244,8 +245,8 @@ function insideImage(m, x, y) {
   const [a, b, c, d, e, f] = m.matrix;
   const det = a * d - b * c;
   if (!det) return false;
-  const u = (d * (x - e) - c * (y - f)) / det;
-  const v = (a * (y - f) - b * (x - e)) / det;
+  const u = (d * (x + 0.5 - e) - c * (y + 0.5 - f)) / det;
+  const v = (a * (y + 0.5 - f) - b * (x + 0.5 - e)) / det;
   return u >= 0 && u < m.width && v >= 0 && v < m.height;
 }
 

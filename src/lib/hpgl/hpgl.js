@@ -1548,7 +1548,8 @@ export class HpglContext {
   }
 
   /**
-   * PC: color of a pen (in the color range CR); PC without color restores the default.
+   * PC: color of a pen (in the color range CR); PC without color restores the default. A color
+   * needs all three primaries (Color TRM 7-14).
    * @param {number[]} a Pen, red, green, blue.
    * @returns {void}
    */
@@ -1564,7 +1565,11 @@ export class HpglContext {
     }
     const pen = Math.trunc(a[0]);
     if (pen < 0 || pen >= p.colors.length) return;
-    if (a.length < 4) {
+    if (a.length === 2 || a.length === 3) {
+      this.#outOfRange('PC', a);
+      return;
+    }
+    if (a.length === 1) {
       p.colors[pen] = (defaults(pen + 1)[pen] ?? [0, 0, 0]).slice();
       return;
     }

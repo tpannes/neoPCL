@@ -17,7 +17,7 @@
 
 import { Interpreter } from '../pcl/interpreter.js';
 import { Tokenizer } from '../pcl/tokenizer.js';
-import { applyFormat, homeCursor, pageSize, U } from '../pcl/state.js';
+import { applyFormat, homeCursor, pageSize, U, CUSTOM_PAGE_SIZES } from '../pcl/state.js';
 import { measureUnit } from './media.js';
 
 /** PCL 5 page control commands a snippet may not use (XL30 §2.2.1.2.2). */
@@ -98,9 +98,11 @@ export class Passthrough {
     // the paper source is the PCL XL page's until the PCL data selects one (`Esc&l#H`): PCL and
     // PCL XL number their sources differently
     d.paperSource = p.pclPaperSource ?? -1;
+    // a custom size PJL set (PAPER=CUSTOM) has a PCL 5 size code, but only the page knows its size
+    d.customSize = CUSTOM_PAGE_SIZES.includes(p.pageSize) && p.size ? { width: p.size.width, length: p.size.length } : null;
     Object.assign(it.defaults, d);
     const s = it.s;
-    Object.assign(s, d);
+    Object.assign(s, d, { customSize: d.customSize ?? s.customSize });
     s.side = p.side ?? 0;
     applyFormat(s);
     this.#paper();

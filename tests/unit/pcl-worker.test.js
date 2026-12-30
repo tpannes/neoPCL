@@ -1,11 +1,12 @@
 /**
  * The PCL worker run in Node with a stand-in for the worker scope: opening, closing while a job is
- * being indexed, files that cannot be read to the end, and the comparison requests.
+ * being indexed, files that cannot be read to the end, fonts added while indexing, and the
+ * comparison requests.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { job, cmd } from '../helpers/pcl-builder.js';
+import { job, cmd, assetFont } from '../helpers/pcl-builder.js';
 
 /** @type {object[]} Messages of the worker, in order. */
 const sent = [];
@@ -123,6 +124,29 @@ test('a file that cannot be read to the end is ready with the pages found and an
   assert.match(errors[0].message, /file changed/);
   // before the job is there, the request itself fails
   await assert.rejects(call('open', slowFile(LONG, async () => { throw new Error('no access'); }), 'b.pcl', {}), /no access/);
+});
+
+test('a font added before the part of the job that uses it is read moves the page breaks', async () => {
+  // the text is in the second slice; in the narrow letters of the font it takes fewer lines
+  const text = cmd('&s', 0, 'C') + cmd('(s', 1, 'p', 12, 'v', 4101, 'T') + 'W'.repeat(4000);
+  const bytes = job('First\f', ...Array.from({ length: 160 }, () => cmd('*b', 32767, 'W') + '\0'.repeat(32767)), cmd('*r', '', 'C'), cmd('*p', 0, 'x', 0, 'Y'), text);
+  const fonts = [{ typeface: 4101, bytes: assetFont('LiberationMono-Regular.ttf'), fileName: 'narrow.ttf' }];
+  const pages = async (options, meanwhile) => {
+    let go = null;
+    const held = new Promise((resolve) => {
+      go = resolve;
+    });
+    const { jobId } = await call('open', slowFile(bytes, (from) => (from ? held : Promise.resolve())), 'a.pcl', options);
+    await meanwhile?.(jobId);
+    go();
+    await message((m) => m.event === 'ready' && m.jobId === jobId);
+    return (await call('job.pages', jobId)).length;
+  };
+  const without = await pages({});
+  const from = await pages({ userFonts: fonts });
+  assert.ok(from < without, `${from} and ${without}`);
+  assert.equal(await pages({}, (id) => call('job.setUserFonts', id, fonts)), from);
+  assert.equal(await pages({ userFonts: fonts }, (id) => call('job.setUserFonts', id, [])), without);
 });
 
 test('requests made while a job is opened see it before or after its last step, never between', async () => {

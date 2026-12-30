@@ -103,6 +103,8 @@ export class Job {
     this.markCache = new Map();
     /** @type {object[]} User fonts in effect (parseUserFonts). */
     this.userFonts = info.userFonts ?? [];
+    /** @type {object[]} User fonts the job was indexed with. */
+    this.indexFonts = this.userFonts;
     /** @type {Map<number, {chars: object[], fonts: object[]}>} Printed characters per page. */
     this.charCache = new Map();
     /** @type {Map<number, {text: string, runs: object[]}>} Decoded page texts. */
@@ -626,7 +628,9 @@ export class Job {
       const { marks } = await this.#shownList(n);
       if (marks.length) {
         const img = await this.renderPage(n, { dpi: BLANK_CHECK_DPI });
-        if (hasInk(img, BLANK_WHITE)) continue;
+        // small views show the average of a pattern, also where only its white dots are printed
+        const patterns = marks.some((m) => m.paint?.image || m.paint?.texels);
+        if (!patterns && hasInk(img, BLANK_WHITE)) continue;
         if (await this.#hasFaintInk(n, img)) continue;
       }
       out.push(n);
@@ -635,7 +639,7 @@ export class Job {
   }
 
   /**
-   * Looks at a page dot by dot where its picture in low resolution is not quite white.
+   * Looks at a page dot by dot where its picture in low resolution is not white.
    * @param {number} n Page number.
    * @param {{width: number, height: number, pixels: Uint8ClampedArray}} img Picture drawn with
    *   BLANK_CHECK_DPI.
@@ -729,10 +733,10 @@ export class Job {
     xlRequests.forEach((r, i) => {
       if (xlBefore[i] !== xlUserFont(fonts, r.name)) for (const p of r.pages) pages.add(p);
     });
-    // a job still being indexed keeps the fonts it was started with until relayout()
+    // a job still being indexed keeps the fonts it was started with until relayout(), see
+    // `layoutStale`
     let pagesChanged = false;
-    if (pcl && this.state === 'indexing') this.layoutStale = true;
-    else if (pcl && this.state !== 'rejected') {
+    if (pcl && this.state !== 'indexing' && this.state !== 'rejected') {
       const r = await this.relayout();
       pagesChanged = r.pagesChanged;
       for (const p of r.pagesInvalidated) pages.add(p);
@@ -747,13 +751,22 @@ export class Job {
   }
 
   /**
+   * True if the job was indexed with another user font than the one in effect for one of its
+   * PCL 5 printer fonts. To be asked once the whole job is indexed: the part of the job that uses
+   * the font may come long after the font was changed.
+   * @returns {boolean} Result.
+   */
+  get layoutStale() {
+    return [...(this.ix.fontRequests?.values() ?? [])].some((r) => this.#userFontFor(r, this.indexFonts) !== this.#userFontFor(r));
+  }
+
+  /**
    * Indexes the job again with the user fonts in effect (after they changed while the job was
    * being indexed, `layoutStale`).
    * @returns {Promise<{pagesInvalidated: number[], pagesChanged: boolean}>} Pages to redraw, and
    *   whether pages begin or end elsewhere (then every page is to be redrawn).
    */
   async relayout() {
-    this.layoutStale = false;
     const moved = await this.#reindex();
     if (moved === null) return { pagesInvalidated: this.ix.pages.map((p) => p.number), pagesChanged: true };
     return { pagesInvalidated: moved, pagesChanged: false };
@@ -766,7 +779,10 @@ export class Job {
    *   if pages begin or end elsewhere than before, or their number changed.
    */
   async #reindex() {
-    const ix = await buildIndex(this.source, { fonts: { user: this.userFonts } });
+    const fonts = this.userFonts;
+    const ix = await buildIndex(this.source, { fonts: { user: fonts } });
+    this.indexFonts = fonts;
+    this.lastFilter = null;
     const old = this.ix.pages;
     const changed = ix.pages.length !== old.length || ix.pages.some((p, i) => p.start !== old[i].start || p.end !== old[i].end);
     const moved = changed ? null : ix.pages.filter((p, i) => JSON.stringify(p.snapshot) !== JSON.stringify(old[i].snapshot)).map((p) => p.number);
@@ -788,11 +804,12 @@ export class Job {
   /**
    * The user font used for a requested printer font, as the interpreter picks it.
    * @param {object} r Request.
+   * @param {object[]} [fonts] User fonts to choose from (default: those in effect).
    * @returns {object|undefined} User font.
    */
-  #userFontFor(r) {
-    return this.userFonts.find((u) => u.typeface === r.used && u.bold === r.bold && u.italic === r.italic)
-      ?? this.userFonts.find((u) => u.typeface === r.used);
+  #userFontFor(r, fonts = this.userFonts) {
+    return fonts.find((u) => u.typeface === r.used && u.bold === r.bold && u.italic === r.italic)
+      ?? fonts.find((u) => u.typeface === r.used);
   }
 
   /**

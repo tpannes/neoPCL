@@ -19,7 +19,9 @@
  * The share a mark covers does not tell which part of an output pixel it covers: a white area laid
  * exactly over a black one would leave a gray edge, two areas side by side a light seam. Output
  * pixels where a mark meets something that covers a part of the pixel only are therefore drawn
- * again in device dots and reduced as a whole (refine()).
+ * again in device dots and reduced as a whole (refine()). So are pixels that a mark filled with
+ * the dots of a pattern covers in part or in several colors: its share does not tell which of
+ * the pattern's dots it shows.
  *
  * PCL XL additions (feature 002, research X6, X7): any mark may carry a clip `region`
  * (ClipRegion) besides its clip rectangle; `image` marks are images under an arbitrary affine
@@ -315,7 +317,13 @@ function drawBand(ctx, m, band) {
   const tex = textureOf(p);
   const dots = patternTexels(ctx, p) ?? patternShare(ctx, p);
   let depositor = makeDepositor(ctx, band, acc, bw, p, tex, dots);
-  if (m.region) depositor = clipDepositor(m.region, 1 / (4 * ctx.scale), depositor);
+  const open = ctx.state && dots ? new Uint8Array(bw * bh) : null;
+  if (open) depositor = openDepositor(ctx, band, open, m.t === 'rect' && !m.region ? depositor : null);
+  if (m.region) {
+    // only the part of the mark inside the band has to be cut into strips
+    const inBand = [band.x0 + ctx.ox, band.y0 + ctx.oy, band.x1 + ctx.ox, band.y1 + ctx.oy].map((v) => v / ctx.scale);
+    depositor = rectDepositor(inBand, clipDepositor(m.region, 1 / (4 * ctx.scale), depositor));
+  }
   // the clip rectangle (PCL XL): paths cut their spans themselves, other marks are cut here
   if (m.clip && m.t !== 'path') depositor = rectDepositor(m.clip, depositor);
   drawShape(ctx, m, band, depositor);
@@ -330,6 +338,10 @@ function drawBand(ctx, m, band) {
     let i = (band.y0 + y) * W + band.x0;
     let o = i * 3;
     for (let x = 0; x < bw; x++, a += 4, i++, o += 3) {
+      if (open?.[a >> 2]) {
+        state[i] = ESTIMATED;
+        continue;
+      }
       const cov = acc[a + 3];
       if (cov <= 0) continue;
       const full = cov >= 0.999;
@@ -348,6 +360,37 @@ function drawBand(ctx, m, band) {
       rgb[o + 2] = toByte(acc[a + 2] * n + rgb[o + 2] * k);
     }
   }
+}
+
+/**
+ * Wraps a depositor for a mark filled with the dots of a pattern: notes the output pixels whose
+ * color only the device dots can tell, because the mark covers them in part. Only for a rectangle
+ * is the mark deposited as well; the parts other marks are made of are too small to cover a pixel.
+ * @param {object} ctx Render context.
+ * @param {object} band Band.
+ * @param {Uint8Array} open Pixels of the band (filled in): 1 where the dots decide.
+ * @param {Function|null} deposit Depositor of a rectangle, null for other marks.
+ * @returns {(x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => void}
+ *   Depositor.
+ */
+function openDepositor(ctx, band, open, deposit) {
+  const { scale: s, ox, oy } = ctx;
+  const bw = band.x1 - band.x0;
+  return (x0, y0, x1, y1, r, g, b) => {
+    const [fx0, fy0, fx1, fy1] = [x0 * s - ox, y0 * s - oy, x1 * s - ox, y1 * s - oy];
+    const from = Math.max(band.x0, Math.floor(fx0));
+    const to = Math.min(band.x1, Math.ceil(fx1));
+    for (let y = Math.max(band.y0, Math.floor(fy0)); y < Math.min(band.y1, Math.ceil(fy1)); y++) {
+      const wy = Math.min(fy1, y + 1) - Math.max(fy0, y);
+      if (wy <= 0) continue;
+      const row = (y - band.y0) * bw - band.x0;
+      for (let x = from; x < to; x++) {
+        const share = (Math.min(fx1, x + 1) - Math.max(fx0, x)) * wy;
+        if (share > 0 && (!deposit || share < 0.999)) open[row + x] = 1;
+      }
+    }
+    deposit?.(x0, y0, x1, y1, r, g, b);
+  };
 }
 
 /**
@@ -584,9 +627,7 @@ function patternShare(ctx, p) {
   const img = p.image;
   if (!img || img.colored || !p.ref || !(p.dots > 0)) return null;
   if (1 / ctx.view > PATTERN_DOTS) return null;
-  const per = 1 / ctx.scale; // device dots per output pixel
-  const n = Math.max(1, Math.ceil(per));
-  const step = per / n;
+  const [cols, rows] = [dotSamples(ctx.scale, ctx.ox), dotSamples(ctx.scale, ctx.oy)];
   const [rx, ry] = p.ref;
   const f = p.dots;
   // pattern dot coordinates of a device position: the inverse of the pattern's axes (rows and
@@ -603,14 +644,48 @@ function patternShare(ctx, p) {
     return (bits[v * stride + (u >> 3)] >> (7 - (u & 7))) & 1;
   };
   return (x, y) => {
-    const dx0 = (x + ctx.ox) * per;
-    const dy0 = (y + ctx.oy) * per;
+    const nx = cols.load(x);
+    const ny = rows.load(y);
     let on = 0;
-    for (let j = 0; j < n; j++) {
-      for (let i = 0; i < n; i++) on += at(dx0 + (i + 0.5) * step, dy0 + (j + 0.5) * step);
+    for (let j = 0; j < ny; j++) {
+      for (let i = 0; i < nx; i++) if (at(cols.pos[i], rows.pos[j])) on += cols.weight[i] * rows.weight[j];
     }
-    return on / (n * n);
+    return on;
   };
+}
+
+/**
+ * The device dots an output pixel spans along one axis.
+ * @param {number} scale Output pixels per device dot.
+ * @param {number} origin First output pixel.
+ * @param {number} [most] Most samples; more dots than that are sampled at even distances.
+ * @returns {{pos: Float64Array, weight: Float64Array, at: number[], share: number[],
+ *   load: (i: number) => number}} `load` puts the centers of the dots under output pixel i and
+ *   their shares of it (sum 1) into `pos` and `weight` and returns their number; `at` and `share`
+ *   are for patternTexels().
+ */
+function dotSamples(scale, origin, most = Infinity) {
+  const per = 1 / scale; // device dots per output pixel
+  const size = Math.min(most, Math.ceil(per) + 1);
+  const pos = new Float64Array(size);
+  const weight = new Float64Array(size);
+  const load = (i) => {
+    const from = (i + origin) * per;
+    if (per > most) {
+      for (let k = 0; k < most; k++) {
+        pos[k] = from + ((k + 0.5) * per) / most;
+        weight[k] = 1 / most;
+      }
+      return most;
+    }
+    let n = 0;
+    for (let dot = Math.floor(from + 1e-6); dot < from + per - 1e-6; dot++, n++) {
+      pos[n] = dot + 0.5;
+      weight[n] = (Math.min(from + per, dot + 1) - Math.max(from, dot)) / per;
+    }
+    return n;
+  };
+  return { pos, weight, at: [], share: [], load };
 }
 
 /**
@@ -619,36 +694,98 @@ function patternShare(ctx, p) {
  * average color is used instead.
  * @param {object} ctx Render context.
  * @param {object} p Paint with `texels` ({rgb, width, height}), `ref` and `axes` (device dots).
- * @returns {{n: number, at: (x: number, y: number, i: number) => number}|null} `n` samples per
- *   output pixel; `at` gives the offset of sample i of output pixel x, y in `texels.rgb`.
+ * @returns {{at: number[], weight: number[], load: (x: number, y: number) => number}|null} `load`
+ *   puts the offsets in `texels.rgb` of the pattern pixels under output pixel x, y and their
+ *   shares of it (sum 1) into `at` and `weight` and returns their number.
  */
 function patternTexels(ctx, p) {
   const t = p.texels;
   if (!t || !p.ref || !p.axes) return null;
-  const per = 1 / ctx.scale;
   // pattern pixels smaller than an output pixel each way blend into their average; pixels that
   // are larger along their rows or columns are drawn at any zoom (a flat stripe stays a
-  // stripe), sampled at most four times each way
+  // stripe), in thumbnails sampled at most four times each way
   const [a0, a1, a2, a3] = p.axes;
   const side = Math.max(Math.hypot(a0, a1), Math.hypot(a2, a3));
   if (1 / ctx.view > PATTERN_DOTS && !(side >= 1 / ctx.view)) return null;
-  const m = Math.min(4, Math.max(1, Math.ceil(per))); // samples each way
-  const step = per / m;
+  const most = ctx.state ? Infinity : 4;
+  const [cols, rows] = [dotSamples(ctx.scale, ctx.ox, most), dotSamples(ctx.scale, ctx.oy, most)];
   const [rx, ry] = p.ref;
   const [ax, ay, bx, by] = p.axes;
   const det = ax * by - ay * bx;
   if (!(Math.abs(det) > 1e-12)) return null;
   const { width, height } = t;
-  return {
-    n: m * m,
-    at: (x, y, i) => {
-      const dx = (x + ctx.ox) * per + ((i % m) + 0.5) * step - rx;
-      const dy = (y + ctx.oy) * per + (Math.floor(i / m) + 0.5) * step - ry;
-      const u = ((Math.floor((by * dx - bx * dy) / det) % width) + width) % width;
-      const v = ((Math.floor((ax * dy - ay * dx) / det) % height) + height) % height;
-      return (v * width + u) * 3;
-    },
+  /**
+   * Offset in `texels.rgb` of the pattern pixel at a device position.
+   * @param {number} px Device x.
+   * @param {number} py Device y.
+   * @returns {number} Offset.
+   */
+  const pixelAt = (px, py) => {
+    const dx = px - rx;
+    const dy = py - ry;
+    const u = ((Math.floor((by * dx - bx * dy) / det) % width) + width) % width;
+    const v = ((Math.floor((ax * dy - ay * dx) / det) % height) + height) % height;
+    return (v * width + u) * 3;
   };
+  if (ctx.scale === 1 && Number.isInteger(ctx.ox) && Number.isInteger(ctx.oy)) {
+    const one = [0];
+    return { at: one, weight: [1], load: (x, y) => { one[0] = pixelAt(x + ctx.ox + 0.5, y + ctx.oy + 0.5); return 1; } };
+  }
+  const at = [];
+  const weight = [];
+  const upright = Math.abs(bx) < 1e-9 && Math.abs(ay) < 1e-9;
+  /**
+   * The columns (or rows) of an upright pattern under the dots of `dots`, neighbors in the same
+   * one taken together.
+   * @param {{pos: Float64Array, weight: Float64Array, at: number[], share: number[]}} dots
+   *   Dots; `at` and `share` are filled in.
+   * @param {number} count Number of dots.
+   * @param {number} origin Position of the pattern.
+   * @param {number} size Device dots per column.
+   * @param {number} period Columns of the pattern.
+   * @returns {number} Number of columns.
+   */
+  const lines = (dots, count, origin, size, period) => {
+    let n = 0;
+    for (let i = 0; i < count; i++) {
+      const c = ((Math.floor((dots.pos[i] - origin) / size) % period) + period) % period;
+      if (n && dots.at[n - 1] === c) dots.share[n - 1] += dots.weight[i];
+      else {
+        dots.at[n] = c;
+        dots.share[n++] = dots.weight[i];
+      }
+    }
+    return n;
+  };
+  /**
+   * Puts the pattern pixels under output pixel x, y into `at` and `weight`.
+   * @param {number} x Output pixel x.
+   * @param {number} y Output pixel y.
+   * @returns {number} Number of pattern pixels.
+   */
+  const load = (x, y) => {
+    let nx = cols.load(x);
+    let ny = rows.load(y);
+    if (upright) {
+      nx = lines(cols, nx, rx, ax, width);
+      ny = lines(rows, ny, ry, by, height);
+      for (let j = 0, k = 0; j < ny; j++) {
+        for (let i = 0; i < nx; i++, k++) {
+          at[k] = (rows.at[j] * width + cols.at[i]) * 3;
+          weight[k] = cols.share[i] * rows.share[j];
+        }
+      }
+      return nx * ny;
+    }
+    for (let j = 0, k = 0; j < ny; j++) {
+      for (let i = 0; i < nx; i++, k++) {
+        at[k] = pixelAt(cols.pos[i], rows.pos[j]);
+        weight[k] = cols.weight[i] * rows.weight[j];
+      }
+    }
+    return nx * ny;
+  };
+  return { at, weight, load };
 }
 
 /**
@@ -660,7 +797,8 @@ function patternTexels(ctx, p) {
  * @param {Float32Array} acc Accumulator.
  * @param {number} bw Band width.
  * @param {object} p Paint.
- * @param {{n: number, at: (x: number, y: number, i: number) => number}} texels Sampler.
+ * @param {{at: number[], weight: number[], load: (x: number, y: number) => number}} texels
+ *   Sampler (patternTexels()).
  * @returns {(x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => void}
  *   Depositor taking device coordinates and the source color.
  */
@@ -669,7 +807,7 @@ function texelDepositor(ctx, band, acc, bw, p, texels) {
   const { ox, oy, rgb, W } = ctx;
   const rop = p.rop;
   const tex = p.texels.rgb;
-  const { n, at } = texels;
+  const { at, weight, load } = texels;
   return (x0, y0, x1, y1, sr, sg, sb) => {
     const fx0 = x0 * s - ox;
     const fy0 = y0 * s - oy;
@@ -689,9 +827,9 @@ function texelDepositor(ctx, band, acc, bw, p, texels) {
       for (let x = ix0; x < ix1; x++, a += 4, d += 3) {
         const area = (Math.min(fx1, x + 1) - Math.max(fx0, x)) * wy;
         if (area <= 0) continue;
-        const w = area / n;
-        for (let i = 0; i < n; i++) {
-          const o = at(x, y, i);
+        for (let i = 0, n = load(x, y); i < n; i++) {
+          const o = at[i];
+          const w = area * weight[i];
           if (skipWhite && tex[o] === 255 && tex[o + 1] === 255 && tex[o + 2] === 255) continue;
           acc[a] += rop3(rop, sr, tex[o], rgb[d]) * w;
           acc[a + 1] += rop3(rop, sg, tex[o + 1], rgb[d + 1]) * w;
@@ -1025,7 +1163,8 @@ function drawImage(m, deposit, ctx, band) {
   const fine = Math.max(Math.abs(ia), Math.abs(ib), Math.abs(ic), Math.abs(id));
   const n = Math.max(1, Math.min(IMAGE_SAMPLES, Math.ceil(px - 1e-6) * Math.max(1, Math.ceil(fine - 1e-6)), Math.ceil(2 * fine * px)));
   const step = px / n;
-  const mixes = !m.region && !m.clip && keepsSource(m.paint);
+  const mixes = !m.region && keepsSource(m.paint);
+  const [cx0, cy0, cx1, cy1] = m.clip ?? [-Infinity, -Infinity, Infinity, Infinity];
   const cols = new Array(n * n);
   for (let y = band.y0; y < band.y1; y++) {
     const y0 = (y + ctx.oy) / s;
@@ -1046,7 +1185,7 @@ function drawImage(m, deposit, ctx, band) {
       }
       if (!hits) continue;
       if (same) deposit(x0, y0, x0 + px, y0 + px, cols[0][0], cols[0][1], cols[0][2]);
-      else if (mixes) {
+      else if (mixes && x0 >= cx0 && y0 >= cy0 && x0 + px <= cx1 && y0 + px <= cy1) {
         // the average color on the share of the pixel that is covered
         const sum = [0, 0, 0];
         for (const col of cols) if (col) for (let c = 0; c < 3; c++) sum[c] += col[c];
@@ -1065,11 +1204,13 @@ function drawImage(m, deposit, ctx, band) {
 
 /**
  * True if a paint prints the source colors as they are (a copy, or black paint with TSo), so that
- * their average can be printed instead of one after the other.
+ * their average can be printed instead of one after the other. A transparent pattern with white
+ * parts does not: there it prints the white of the source, but not the other colors (IG 16-5).
  * @param {object} p Paint.
  * @returns {boolean} Result.
  */
 function keepsSource(p) {
-  if (p.rop === 204) return true;
-  return p.rop === 252 && p.density >= 1 && !p.texels && !p.image && p.color[0] === 0 && p.color[1] === 0 && p.color[2] === 0;
+  const solid = p.density >= 1 && !p.texels && !p.image;
+  if (p.rop === 204) return solid || !p.pt;
+  return p.rop === 252 && solid && p.color[0] === 0 && p.color[1] === 0 && p.color[2] === 0;
 }

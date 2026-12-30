@@ -1009,7 +1009,8 @@ export class XlIndexer {
     else if (name === 'EndScan') this.inScan = false;
     const strayScan = name === 'ScanLineRel' && !this.inScan;
     if (name === 'NewPath') g.noCursor = true;
-    else if (name === 'SetCursor' || CLOSED_FIGURES.has(name) || (PATH_ADD.has(name) && !noCursor)) g.noCursor = false;
+    // the clip copied to the path leaves the cursor as it is (XL20 p. 118)
+    else if (name === 'SetCursor' || CLOSED_FIGURES.has(name) || (PATH_ADD.has(name) && name !== 'SetPathToClip' && !noCursor)) g.noCursor = false;
     // a null brush leaves out what a ROP using the paint would draw: images, text and fills have
     // no effect then (XL20 p. 125); with a ROP of the source alone they still print (XL20 p. 123);
     // ROP 170 (D) leaves the destination as it is (XL20 App. M)
@@ -1330,7 +1331,7 @@ export class XlIndexer {
     else if (a.MediaSize === undefined) media = this.lastMedia;
     if (!media) {
       const s = pageSize(d.pageSize ?? 26, d.customSize) ?? pageSize(26);
-      media = { code: s.code, name: s.name, width: s.width, length: s.length };
+      media = { code: s.code, name: s.name, width: s.width, length: s.length, custom: CUSTOM_PAGE_SIZES.includes(s.code) };
     }
     this.lastMedia = media;
     let orientation = a.Orientation !== undefined ? num(a.Orientation, 0) : this.lastOrientation ?? d.orientation ?? 0;

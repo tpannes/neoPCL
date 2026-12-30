@@ -648,7 +648,7 @@ export class AppShell extends HTMLElement {
   // ---------------------------------------------------------------- navigation and view
 
   /**
-   * Shows a page.
+   * Shows a page, in place of the compare view or the inspector if one of them is open.
    * @param {number} n Page number.
    * @param {boolean} [smooth] Smooth scrolling.
    * @returns {void}
@@ -657,6 +657,7 @@ export class AppShell extends HTMLElement {
     const job = this.#job();
     if (!job || !job.pages.length) return;
     const k = Math.max(1, Math.min(job.pages.length, Math.trunc(n) || 1));
+    if (!this.compare.element.hidden) this.toggleCompare(false);
     if (!this.inspector.element.hidden) this.toggleInspector(false);
     this.pageView.goTo(k, smooth);
     this.#onPageChange(k);

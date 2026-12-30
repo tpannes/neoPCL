@@ -520,9 +520,10 @@ export class Interpreter {
   }
 
   /**
-   * Font for HP-GL/2 labels (TRM 23-15): a downloaded TrueType font chosen by FI/FN, otherwise the
-   * printer font the definition (SD/AD) describes, replaced by a substitute like PCL text fonts
-   * (the Stick font by a fixed-pitch font).
+   * Font for HP-GL/2 labels (TRM 23-15): a downloaded TrueType font or a printer font with an ID
+   * (`Esc*c6F`) chosen by FI/FN (TRM 23-54), otherwise the printer font the definition (SD/AD)
+   * describes. Printer fonts are replaced by a substitute like PCL text fonts (the Stick font by
+   * a fixed-pitch font).
    * @param {number|null} id Font ID from FI/FN, or null.
    * @param {object} def Font definition (symbolSet, spacing, pitch, height, style, weight,
    *   typeface).
@@ -530,23 +531,28 @@ export class Interpreter {
    * @returns {object|null} Text font with `ttf`, `fixed` and `gid(code, at)`, or null.
    */
   hpglFont(id, def, at) {
-    const sel = { id: null, ...def };
+    let sel = { id: null, ...def };
     if (id !== null && id !== undefined) {
       const soft = this.#font(id, at);
-      if (soft && (soft.header.format === 15 || soft.header.format === 16)) {
+      const ref = soft ? null : this.store.get('fontRef', id, this.resourceOffset(at));
+      if (ref) {
+        // the size is that of the definition, since printer fonts are scalable (TRM 23-54)
+        const { typeface, spacing, style, weight } = ref.sel;
+        sel = { ...sel, typeface, spacing: residentCandidate(ref.sel).spacing, style, weight };
+      } else if (soft && (soft.header.format === 15 || soft.header.format === 16)) {
         const f = this.#softTextFont(soft, { ...sel, id }, at);
         if (f) return f;
       } else {
         this.report('hpglUnsupported', `HP-GL/2 FI/FN: font ID ${id} is ${soft ? 'not a TrueType font' : 'not downloaded'}; the font definition is used`, at, { key: `glfont${id}`, params: { command: 'FI' } });
       }
     }
-    const key = `${def.typeface}|${def.spacing}|${def.symbolSet}|${def.style}|${def.weight}`;
-    let f = this.labelFonts.get(key);
-    if (!f || (!f.ttf && !this.indexing)) {
-      f = this.#residentFont(sel, { typeface: def.typeface, spacing: def.spacing === 0 ? 0 : 1 }, at);
-      this.labelFonts.set(key, f);
-    }
-    return f;
+    const key = `${sel.typeface}|${sel.spacing}|${sel.symbolSet}|${sel.style}|${sel.weight}`;
+    // a downloaded symbol set may have changed since (`fontGen`)
+    const cached = this.labelFonts.get(key);
+    if (cached && cached.gen === this.fontGen && (cached.font.ttf || this.indexing)) return cached.font;
+    const font = this.#residentFont(sel, { typeface: sel.typeface, spacing: sel.spacing === 0 ? 0 : 1 }, at);
+    this.labelFonts.set(key, { gen: this.fontGen, font });
+    return font;
   }
 
   /**
@@ -990,10 +996,11 @@ export class Interpreter {
       case '*bV': this.#rasterData(t, false); break;
       case '*bW': this.#rasterData(t, true); break;
       // ---- rectangles and patterns (IG 16)
-      case '*cA': s.rectW = Math.max(0, v) * s.unit; break;
-      case '*cB': s.rectH = Math.max(0, v) * s.unit; break;
-      case '*cH': s.rectW = Math.max(0, v) * 10; break;
-      case '*cV': s.rectH = Math.max(0, v) * 10; break;
+      // a negative size is out of range (IG 16-22, 16-23) and leaves the last one
+      case '*cA': if (v >= 0) s.rectW = v * s.unit; break;
+      case '*cB': if (v >= 0) s.rectH = v * s.unit; break;
+      case '*cH': if (v >= 0) s.rectW = v * 10; break;
+      case '*cV': if (v >= 0) s.rectH = v * 10; break;
       case '*cG': s.areaPattern = iv; break;
       case '*cP': this.#fillRect(iv, t.offset); break;
       case '*vT':
@@ -1435,6 +1442,7 @@ export class Interpreter {
   #fontControl(v, at) {
     // the font selected by characteristics is chosen again, also when drawing
     this.fontGen++;
+    if (v === 3) this.#spaceChanges();
     if (!this.#defines()) return;
     const s = this.s;
     const st = this.store;
@@ -1457,7 +1465,11 @@ export class Interpreter {
         // has this ID already (IG 10-39)
         const current = this.#currentFont(at);
         const sel = s.fontSel[s.activeFont];
-        if (!current || (current.source === 'soft' ? current.id : sel.refId) === s.fontId) break;
+        if (!current) break;
+        const ref = (sel.refId ?? null) === null ? null : st.get('fontRef', sel.refId, where);
+        // a printer font loses its ID when the ID is deleted or given to another font
+        const hasRef = ref && ['typeface', 'spacing', 'style', 'weight'].every((k) => ref.sel[k] === sel[k]);
+        if ((current.source === 'soft' ? current.id : hasRef ? sel.refId : null) === s.fontId) break;
         if (current.source === 'soft') {
           const f = st.get('font', current.id, where);
           if (!f) break;
@@ -1474,6 +1486,16 @@ export class Interpreter {
       }
       default: break;
     }
+  }
+
+  /**
+   * A character is downloaded or deleted: if it is the space, the HMI follows the width it has now
+   * (IG 7-14), unless `Esc&k#H` set it.
+   * @returns {void}
+   */
+  #spaceChanges() {
+    const s = this.s;
+    if (s.charCode === 0x20 && s.hmiFont !== HMI_SET) s.hmiFont = null;
   }
 
   /**
@@ -1510,6 +1532,7 @@ export class Interpreter {
    * @returns {void}
    */
   #charDescriptor(t) {
+    this.#spaceChanges();
     if (!this.#defines()) return;
     if (!t.data || t.truncated) {
       this.report('truncated', 'Character data is cut off', t.offset);
@@ -1543,12 +1566,12 @@ export class Interpreter {
    */
   #text(bytes, start, length, offset, transparent = false, advances = null, single = false) {
     const s = this.s;
-    if (length > 0) s.capFloating = false;
     const font = this.#currentFont(offset);
     this.#notePageFont(font, offset);
     const at = this.resourceOffset(offset);
     if (!font) {
       const sel = s.fontSel[s.activeFont];
+      if (length > 0) s.capFloating = false;
       this.report('missingFont', sel.id !== null ? `Text printed with font ID ${sel.id}, which cannot be used` : 'Text printed with a font that cannot be used', offset, { key: `nofont${sel.id}`, params: { id: sel.id } });
       for (let i = 0; i < length; i++) {
         if (bytes[start + i] !== 0x20) this.marked = true;
@@ -1567,6 +1590,8 @@ export class Interpreter {
     for (let i = 0; i < count; i++) {
       const c = multi ? multi.codes[i] : bytes[start + i];
       if (!transparent && !font.printable(c)) continue;
+      // only a character that prints fixes the cursor (IG 5-18, 8-6)
+      s.capFloating = false;
       let dx = font.advanceU(c, at);
       // the space of a proportional font has the width of the HMI, unless it is downloaded (IG 7-14)
       if (c === 0x20 && dx !== null && !font.fixed && s.hmiFont === HMI_SET && !font.ownSpace(at)) dx = s.hmi;
@@ -1949,10 +1974,9 @@ export class Interpreter {
       // the pattern turns with the orientation, and with the print direction when `Esc*p0R`
       // asked for it (IG 16-21): device dots per pattern dot along its rows and columns
       const map = s.patternRef.rotate ? (x, y) => this.toDevice(x, y) : (x, y) => this.orientedToDevice(x, y);
-      const d = U / (image.resolution || 300);
       const [ox, oy] = map(0, 0);
-      const [ux, uy] = map(d, 0);
-      const [vx, vy] = map(0, d);
+      const [ux, uy] = map(U / (image.resolution || 300), 0);
+      const [vx, vy] = map(0, U / (image.resolutionY || image.resolution || 300));
       p.axes = [ux - ox, uy - oy, vx - ox, vy - oy];
     }
     if (type !== 4) this.paintCache.set(key, p);

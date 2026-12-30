@@ -23,7 +23,7 @@ export class WorkerClient {
     /** @type {Map<string, Set<Function>>} */
     this.listeners = new Map();
     this.worker.addEventListener('message', (e) => this.#onMessage(e.data));
-    this.worker.addEventListener('error', (e) => this.#onError(e.message ?? 'worker error'));
+    this.worker.addEventListener('error', (e) => this.#onError(e.message || 'worker error')); // the text is empty if the script did not load
   }
 
   /**
@@ -86,7 +86,7 @@ export class WorkerClient {
   request({ method, args = [], priority = 'normal' }) {
     const id = this.nextId++;
     const promise = new Promise((resolve, reject) => {
-      if (this.failed) {
+      if (this.failed !== null) {
         reject(Object.assign(new Error(this.failed), { name: 'WorkerError' }));
         return;
       }

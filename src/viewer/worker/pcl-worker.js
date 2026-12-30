@@ -169,7 +169,7 @@ async function finish(jobId, job, det, flushDiagnostics) {
   // page texts decoded while indexing used a provisional code page choice
   job.textCache.clear();
   // user fonts that changed while indexing may move page breaks
-  const relaid = job.layoutStale ? await job.relayout() : null;
+  const relaid = state !== 'rejected' && job.layoutStale ? await job.relayout() : null;
   flushDiagnostics();
   if (relaid?.pagesChanged) post({ event: 'pagesChanged', jobId, pages: job.pages() });
   post({ event: 'ready', jobId, summary: job.summary() });

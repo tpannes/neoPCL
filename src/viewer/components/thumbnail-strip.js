@@ -267,7 +267,9 @@ export class ThumbnailStrip {
     }
     const first = present[0];
     const last = present[present.length - 1];
-    item.append(el('span', { className: 'caption', text: sheet ? t('thumbs.sheetLabel', { sheet: sheet.number, pages: first === last ? first : `${first}–${last}` }) : String(first) }));
+    item.append(el('span', { className: 'caption', ...(sheet
+      ? { i18n: 'thumbs.sheetLabel', params: { sheet: sheet.number, pages: first === last ? first : `${first}–${last}` } }
+      : { text: String(first) }) }));
     this.rows.push(item);
     this.list.append(item);
     this.observer.observe(item);
