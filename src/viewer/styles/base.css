@@ -2511,7 +2511,8 @@ button.settings-button {
   gap: 2px;
 }
 
-button.settings-link {
+button.settings-link,
+a.settings-link {
   display: flex;
   align-items: center;
   justify-content: flex-start;
@@ -2523,6 +2524,18 @@ button.settings-link {
 
 button.settings-link:hover {
   border-color: transparent;
+  background: var(--surface-alt);
+}
+
+/* The manual is a link among buttons. */
+a.settings-link {
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--text);
+  text-decoration: none;
+}
+
+a.settings-link:hover {
   background: var(--surface-alt);
 }
 

@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Like the viewer: only files of this site, no inline scripts or styles. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'">
+  <title>neoPCL Manual</title>
+  <link rel="icon" href="../src/viewer/assets/icons/neopcl-favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="de" href="de.html">
+  <!-- Specification and rules for changes: specs/003-manual. b[data-ui] is a text of the interface
+       (key of src/viewer/locales), data-icon an icon of src/viewer/icons.js; tests/unit/manual.test.js
+       checks both, and that the two languages have the same sections, pictures and buttons. -->
+  <script src="../src/viewer/theme-init.js"></script>
+  <script type="module" src="manual.js"></script>
+  <link rel="stylesheet" href="manual.css">
+</head>
+<body>
+  <header class="top">
+    <picture>
+      <source srcset="../src/viewer/assets/logos/neopcl-logo-dark.svg" media="(prefers-color-scheme: dark)">
+      <img src="../src/viewer/assets/logos/neopcl-logo.svg" alt="neoPCL">
+    </picture>
+    <strong>Manual</strong>
+    <span class="version"></span>
+    <nav>
+      <a href="de.html" hreflang="de" lang="de">Deutsch</a>
+      <a href="../">Open neoPCL</a>
+    </nav>
+  </header>
+  <div class="page">
+  <nav class="contents" aria-label="Contents">
+    <ol>
+      <li><a href="#start">Getting started</a>
+        <ol>
+          <li><a href="#what">What neoPCL does</a></li>
+          <li><a href="#open">Opening files</a></li>
+          <li><a href="#window">The window</a></li>
+          <li><a href="#menu">Menu</a></li>
+          <li><a href="#install">Installing as an app</a></li>
+          <li><a href="#privacy">Privacy</a></li>
+        </ol></li>
+      <li><a href="#pages">Viewing pages</a>
+        <ol>
+          <li><a href="#navigate">Navigation and zoom</a></li>
+          <li><a href="#sheets">Simplex and duplex</a></li>
+          <li><a href="#thumbnails">Thumbnails</a></li>
+          <li><a href="#details">Details about job and page</a></li>
+          <li><a href="#search">Searching text</a></li>
+          <li><a href="#inspect">From a mark to its command</a></li>
+          <li><a href="#grid">Millimetre grid</a></li>
+          <li><a href="#measure">Measuring objects</a></li>
+          <li><a href="#test-print">Hiding a test print</a></li>
+        </ol></li>
+      <li><a href="#commands">Inspecting commands</a>
+        <ol>
+          <li><a href="#command-list">The list</a></li>
+          <li><a href="#command-details">One command in detail</a></li>
+        </ol></li>
+      <li><a href="#fonts">Fonts</a>
+        <ol>
+          <li><a href="#printer-fonts">Printer fonts</a></li>
+          <li><a href="#own-fonts">Using your own fonts</a></li>
+          <li><a href="#encoding">Text encoding</a></li>
+        </ol></li>
+      <li><a href="#compare">Comparing jobs</a>
+        <ol>
+          <li><a href="#compare-pages">Comparing pages</a></li>
+          <li><a href="#compare-basis">By image or by text</a></li>
+          <li><a href="#compare-areas">Leaving areas out</a></li>
+        </ol></li>
+      <li><a href="#export">Exporting</a></li>
+      <li><a href="#log">Log</a></li>
+      <li><a href="#keys">Keyboard</a></li>
+      <li><a href="#help">Questions and problems</a>
+        <ol>
+          <li><a href="#formats">Supported formats</a></li>
+        </ol></li>
+      <li><a href="#terms">Terms</a></li>
+    </ol>
+  </nav>
+  <main>
+    <header>
+      <h1>Using neoPCL</h1>
+      <p class="lead">Every view and tool of neoPCL, from opening a print job to comparing two versions of it. The pictures show invented sample data; click one to enlarge it.</p>
+    </header>
+    <section id="start">
+      <h2>Getting started</h2>
+    <section id="what">
+      <h3>What neoPCL does</h3>
+      <p>neoPCL shows PCL print jobs in the browser, the way the printer prints them. Use it to see what is in a job and which command puts what on the page, to compare two versions, to measure objects and to pass pages on as images or PDF.</p>
+      <p>It shows jobs in PCL 5e, PCL 5c and PCL XL (also called PCL 6), even if one job switches between them. What exactly is possible is listed under <a href="#formats">Supported formats</a>.</p>
+      <p>Everything runs on your device. The files are not uploaded, and neoPCL never changes them.</p>
+    </section>
+    <section id="open">
+      <h3>Opening files</h3>
+      <figure>
+        <a href="../assets/screenshots/start-page.webp"><img src="../assets/screenshots/start-page.webp" width="3360" height="2100" loading="lazy" alt="Start page of neoPCL with the drop area for files and an overview of the features"></a>
+        <figcaption>The start page: drag files onto the dashed area or open them at the top.</figcaption>
+      </figure>
+      <div class="table"><table class="tools">
+        <tbody>
+          <tr><td><span data-icon="open"></span></td><td><b data-ui="toolbar.openTitle">Open PCL files</b></td><td>Opens one or more files. The button at the top right just says <b data-ui="toolbar.open">Open</b>.</td></tr>
+        </tbody>
+      </table></div>
+      <p>You can also drag files anywhere onto the window. Add more jobs at any time; the ones you have stay open. With several jobs open, a list appears beside the views where you choose the job on screen.</p>
+      <p>neoPCL recognises print jobs by their content, not by their extension: <code>.pcl</code>, <code>.prn</code> or no extension at all work equally well. If a file is not a PCL job, neoPCL says so and names the language if it can, for example PostScript or PDF.</p>
+      <p>To start over, reload the page. No job is kept, and no <a href="#measure">measurement</a> either.</p>
+    </section>
+    <section id="window">
+      <h3>The window</h3>
+      <figure>
+        <a href="../assets/screenshots/pages.webp"><img src="../assets/screenshots/pages.webp" width="3360" height="2100" loading="lazy" alt="Window of neoPCL with numbered areas"><span class="pin pin-1" aria-hidden="true">1</span><span class="pin pin-2" aria-hidden="true">2</span><span class="pin pin-3" aria-hidden="true">3</span><span class="pin pin-4" aria-hidden="true">4</span><span class="pin pin-5" aria-hidden="true">5</span><span class="pin pin-6" aria-hidden="true">6</span><span class="pin pin-7" aria-hidden="true">7</span><span class="pin pin-8" aria-hidden="true">8</span><span class="pin pin-9" aria-hidden="true">9</span><span class="pin pin-10" aria-hidden="true">10</span><span class="pin pin-11" aria-hidden="true">11</span></a>
+        <figcaption>The Pages view with a job printed on both sides.</figcaption>
+      </figure>
+      <ol class="pins">
+        <li><b>Views:</b> <b data-ui="toolbar.pages">Pages</b> shows the pages, <b data-ui="toolbar.inspector">Commands</b> the <a href="#commands">content of the job command by command</a>, <b data-ui="toolbar.compare">Compare</b> puts <a href="#compare">two jobs beside each other</a>.</li>
+        <li><b data-ui="toolbar.fonts">Fonts</b> opens an overview of all <a href="#fonts">fonts of the job</a>.</li>
+        <li><b data-ui="toolbar.open">Open</b> adds more jobs.</li>
+        <li><b data-ui="settings.menu">Menu</b>: language, theme, this manual.</li>
+        <li><b>Tools of the view:</b> for the pages these are <a href="#navigate">navigation and zoom</a>, <a href="#sheets">simplex or duplex</a>, <a href="#inspect">tracing</a> and <a href="#measure">measuring</a>.</li>
+        <li><b>Search</b> in the <a href="#search">text of the pages</a>.</li>
+        <li><b>Export</b> as <a href="#export">images or PDF</a>.</li>
+        <li><b>Thumbnails:</b> a click takes you to the page.</li>
+        <li><b>The pages</b> in one continuous sequence.</li>
+        <li><b>Details</b> about the <a href="#details">job and the current page</a>.</li>
+        <li><b>Status bar</b> with messages, the number of problems (a click opens the <a href="#log">log</a>) and the version.</li>
+      </ol>
+      <p>Hide the thumbnails and the details with the double arrows in their headers (<span data-icon="collapseLeft"></span> <b data-ui="panel.hideThumbnails">Hide thumbnails</b>, <span data-icon="collapseRight"></span> <b data-ui="panel.hideDetails">Hide details</b>). A click on the narrow strip at the edge brings them back (<b data-ui="panel.showThumbnails">Show thumbnails</b>, <b data-ui="panel.showDetails">Show details</b>).</p>
+    </section>
+    <section id="menu">
+      <h3>Menu</h3>
+      <figure>
+        <a href="../assets/screenshots/dark-mode.webp"><img src="../assets/screenshots/dark-mode.webp" width="3360" height="2100" loading="lazy" alt="The open menu with language, theme, manual, release notes and About neoPCL"></a>
+        <figcaption>The menu, here in the dark theme.</figcaption>
+      </figure>
+      <div class="table"><table class="tools">
+        <tbody>
+          <tr><td><span data-icon="settings"></span></td><td><b data-ui="settings.menu">Menu</b></td><td>Opens the menu at the top right.</td></tr>
+          <tr><td></td><td><b data-ui="toolbar.language">Language</b></td><td>Eight languages. Until you choose one, neoPCL uses the language of the browser.</td></tr>
+          <tr><td><span data-icon="themeSystem"></span></td><td><b data-ui="theme.title">Theme</b></td><td><b data-ui="theme.system">System</b> follows the setting of your device, <b data-ui="theme.light">Light</b> and <b data-ui="theme.dark">Dark</b> stay as they are.</td></tr>
+          <tr><td><span data-icon="book"></span></td><td><b data-ui="manual.open">Manual</b></td><td>Opens this manual.</td></tr>
+          <tr><td><span data-icon="sparkle"></span></td><td><b data-ui="releaseNotes.title">Release notes</b></td><td>What was new in each version.</td></tr>
+          <tr><td><span data-icon="info"></span></td><td><b data-ui="about.open">About neoPCL</b></td><td>Version, contact and licenses.</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+    <section id="install">
+      <h3>Installing as an app</h3>
+      <p>In Chrome, Edge and Brave on a computer, you can install neoPCL as an app: open neoPCL in the browser and click the install icon in the address bar, or choose the entry for installing in the browser's menu.</p>
+      <p>neoPCL then has a window of its own and opens files with the extension <code>.pcl</code> on a double-click, each time in a new window. The first time, the browser asks whether it may do so. Safari and Firefox cannot link file extensions to web apps; there, drag the files onto the window.</p>
+    </section>
+    <section id="privacy">
+      <h3>Privacy</h3>
+      <p>neoPCL reads the files in the browser and sends them nowhere. Images and PDFs are made on your device too. The browser only remembers settings: language, theme, views, filters of the log, chosen code pages with the names of their fonts, the position of areas left out, and the font files you added.</p>
+    </section>
+    </section>
+    <section id="pages">
+      <h2>Viewing pages</h2>
+      <p>The <b data-ui="toolbar.pages">Pages</b> view shows all pages one below the other. Only what you are looking at is drawn, so jobs of 100 MB and more stay fast.</p>
+    <section id="navigate">
+      <h3>Navigation and zoom</h3>
+      <div class="table"><table class="tools">
+        <tbody>
+          <tr><td><span data-icon="first"></span></td><td><b data-ui="toolbar.first">First page</b></td><td>Go to the first page.</td></tr>
+          <tr><td><span data-icon="previous"></span></td><td><b data-ui="toolbar.prev">Previous page</b></td><td>Go back one page.</td></tr>
+          <tr><td><span data-icon="next"></span></td><td><b data-ui="toolbar.next">Next page</b></td><td>Go forward one page.</td></tr>
+          <tr><td><span data-icon="last"></span></td><td><b data-ui="toolbar.last">Last page</b></td><td>Go to the last page.</td></tr>
+          <tr><td><span data-icon="fitPage"></span></td><td><b data-ui="toolbar.fitPage">Fit page</b></td><td>The whole page fits into the window.</td></tr>
+          <tr><td><span data-icon="fitWidth"></span></td><td><b data-ui="toolbar.fitWidth">Fit width</b></td><td>The pages become as wide as the window.</td></tr>
+          <tr><td><span data-icon="actualSize"></span></td><td><b data-ui="toolbar.actualSize">Actual size (100%)</b></td><td>Zoom to 100%.</td></tr>
+          <tr><td><span data-icon="zoomOut"></span></td><td><b data-ui="toolbar.zoomOut">Zoom out</b></td><td>One step smaller, down to 10%.</td></tr>
+          <tr><td><span data-icon="zoomIn"></span></td><td><b data-ui="toolbar.zoomIn">Zoom in</b></td><td>One step larger, up to 800%.</td></tr>
+        </tbody>
+      </table></div>
+      <p>You can also type a page number into the field and confirm it with <kbd>Enter</kbd>. At high zoom you see the single dots, exactly as the printer sets them.</p>
+    </section>
+    <section id="sheets">
+      <h3>Simplex and duplex</h3>
+      <div class="table"><table class="tools">
+        <tbody>
+          <tr><td><span data-icon="sheetSides"></span></td><td><b data-ui="toolbar.viewDuplex">Duplex</b></td><td>Shows the pages as printed, front and back of a sheet side by side. This is the default. If the job prints on one side only, every page stands on its own.</td></tr>
+          <tr><td><span data-icon="page"></span></td><td><b data-ui="toolbar.viewSimplex">Simplex</b></td><td>Always shows every page on its own, even if the job prints on both sides.</td></tr>
+        </tbody>
+      </table></div>
+      <p>Below every page you see which sheet it belongs to. neoPCL reads from the job whether it prints on both sides and at which edge it is bound.</p>
+      <figure>
+        <a href="../assets/screenshots/pcl-xl.webp"><img src="../assets/screenshots/pcl-xl.webp" width="3360" height="2100" loading="lazy" alt="A poster with a picture, colored circles and hills, beside it the thumbnail of the second page"></a>
+        <figcaption>A one-sided job in PCL XL, shown as a whole page.</figcaption>
+      </figure>
+    </section>
+    <section id="thumbnails">
+      <h3>Thumbnails</h3>
+      <div class="table"><table class="tools">
+        <tbody>
+          <tr><td><span data-icon="page"></span></td><td><b data-ui="thumbs.modePages">One thumbnail per page</b></td><td>Every page on its own.</td></tr>
+          <tr><td><span data-icon="sheetSides"></span></td><td><b data-ui="thumbs.modeSheets">One thumbnail per sheet (front and back)</b></td><td>Whole sheets with front and back.</td></tr>
+        </tbody>
+      </table></div>
+      <p>Drag the right edge of the panel to make the thumbnails larger or smaller. The panel stays visible in the <b data-ui="toolbar.inspector">Commands</b> view: there, a click selects the first command of the page.</p>
+    </section>
+    <section id="details">
+      <h3>Details about job and page</h3>
+      <p>The <b data-ui="details.job">Job</b> tab describes the whole print job:</p>
+      <ul>
+        <li>name, size and language of the file, number of pages, sheets, copies and commands</li>
+        <li>number of <b data-ui="details.diagnostics">Problems</b>; a click on it opens the <a href="#log">log</a></li>
+        <li><b data-ui="details.pjl">PJL settings</b> such as job name, duplex, resolution and paper, and all PJL lines as written</li>
+        <li><b data-ui="details.fonts">Downloaded fonts</b> and the number of printer fonts that are not in the job; <b data-ui="banner.showFonts">Fonts</b> opens the <a href="#fonts">overview</a></li>
+        <li><b data-ui="details.macros">Macros</b> with their size and the pages that use them</li>
+        <li><b data-ui="encoding.title">Text encoding</b>: how the characters of each font are <a href="#encoding">read for the search</a></li>
+      </ul>
+      <p>The <b data-ui="details.page">Page</b> tab describes the current page: size, orientation, paper source, sheet and side, copies, resolution, problems, and the fonts and macros it uses.</p>
+    </section>
+    <section id="search">
+      <h3>Searching text</h3>
+      <figure>
+        <a href="../assets/screenshots/search.webp"><img src="../assets/screenshots/search.webp" width="3360" height="2100" loading="lazy" alt="Search field with the term “power”, the hits are marked on the pages"></a>
+        <figcaption>Every hit is marked, the current one in orange.</figcaption>
+      </figure>
+      <p>Type the term into the field <b data-ui="search.placeholder">Search text</b>. The search ignores case and accents and finds every word that contains the term: “4711” also finds “K4711”. If you enter several words, each of them is searched on its own.</p>
+      <div class="table"><table class="tools">
+        <tbody>
+          <tr><td><span data-icon="up"></span></td><td><b data-ui="search.previous">Previous hit (Shift+Enter)</b></td><td>Go to the previous hit.</td></tr>
+          <tr><td><span data-icon="down"></span></td><td><b data-ui="search.next">Next hit (Enter)</b></td><td>Go to the next hit.</td></tr>
+        </tbody>
+      </table></div>
+      <p>Beside the field you see which hit is shown, for example “2 / 7”. If you have moved to another page in the meantime, the search goes on from there. <kbd>Esc</kbd> clears the field.</p>
+      <p>Some fonts contain only numbers for their characters and no letters. Their text cannot be searched; the tooltip of the hit count names them. If neoPCL does not find accented letters, another <a href="#encoding">text encoding</a> usually helps.</p>
+    </section>
+    <section id="inspect">
+      <h3>From a mark to its command</h3>
+      <div class="table"><table class="tools">
+        <tbody>
+          <tr><td><span data-icon="inspect" data-ui="toolbar.pickTitle"></span></td><td><b>Trace</b></td><td>A click on text, a line or an image of a page opens the <a href="#commands">Commands</a> view at the place that printed it.</td></tr>
+        </tbody>
+      </table></div>
+      <figure>
+        <a href="../assets/screenshots/commands.webp"><img src="../assets/screenshots/commands.webp" width="3360" height="2100" loading="lazy" alt="The command list with a raster image selected, beside it its facts and a preview of the picture"></a>
+        <figcaption>After a click on the picture of the page: the command that draws it.</figcaption>
+      </figure>
+      <p>The tool stays on until you click its button again. If the mark comes from a macro, neoPCL also names the call of the macro.</p>
+    </section>
+    <section id="grid">
+      <h3>Millimetre grid</h3>
+      <div class="table"><table class="tools">
+        <tbody>
+          <tr><td><span data-icon="grid"></span></td><td><b data-ui="toolbar.gridTitle">Millimetre grid</b></td><td>Lays graph paper with lines every 1, 5 and 10 mm over the pages. Beside the mouse pointer you see the distance from the top left corner of the sheet.</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+    <section id="measure">
+      <h3>Measuring objects</h3>
+      <figure>
+        <a href="../assets/screenshots/measure.webp"><img src="../assets/screenshots/measure.webp" width="3360" height="2100" loading="lazy" alt="Page with the millimetre grid; two rectangles around a chart and its legend show their size"></a>
+        <figcaption>Two measurements over the millimetre grid.</figcaption>
+      </figure>
+      <div class="table"><table class="tools">
+        <tbody>
+          <tr><td><span data-icon="measure"></span></td><td><b data-ui="toolbar.measureTitle">Measure</b></td><td>Drag a rectangle around an object. It shows its width and height in millimetres.</td></tr>
+          <tr><td><span data-icon="close"></span></td><td><b data-ui="measure.remove">Remove measurement</b></td><td>Removes this rectangle.</td></tr>
+          <tr><td><span data-icon="measureClear"></span></td><td><b data-ui="measure.removeAll">Remove all measurements of this job</b></td><td>Removes all rectangles. The button appears as soon as there is one.</td></tr>
+        </tbody>
+      </table></div>
+      <p>A rectangle stays on the page and can be changed later: drag it to move it, drag an edge or a corner to resize it. The arrow keys are more precise: they move it by 0.1 mm, and with <kbd>Shift</kbd> they change its size. <kbd>Delete</kbd> removes it. Click the button again for every further rectangle; <kbd>Esc</kbd> cancels.</p>
+      <p>Measurements stay as long as the job is open. They do not appear in exported pages or in a comparison.</p>
+    </section>
+    <section id="test-print">
+      <h3>Hiding a test print</h3>
+      <div class="table"><table class="tools">
+        <tbody>
+          <tr><td><span data-icon="testPrint" data-ui="toolbar.hideTestPrintTitle"></span></td><td><b>Test print</b></td><td>Hides the word “TEST” that some systems draw across the pages with lines. Text, images and other words always stay.</td></tr>
+        </tbody>
+      </table></div>
+      <p>The setting applies to all open jobs, and to thumbnails, export and comparison as well. If a line of the page crosses the word and has the same width and color, the word stays.</p>
+    </section>
+    </section>
+    <section id="commands">
+      <h2>Inspecting commands</h2>
+      <p>A PCL job is a long sequence of commands. The <b data-ui="toolbar.inspector">Commands</b> view lists all of them: every PJL line, every escape sequence, every PCL XL operator.</p>
+    <section id="command-list">
+      <h3>The list</h3>
+      <figure>
+        <a href="../assets/screenshots/command-list.webp"><img src="../assets/screenshots/command-list.webp" width="3360" height="2100" loading="lazy" alt="The command list with the letter W of a downloaded font selected, beside it fields, preview and bytes"></a>
+        <figcaption>A character of a downloaded font with its fields, its preview and its bytes.</figcaption>
+      </figure>
+      <p>Every row gives its number, the position in the file (offset), the sequence, the meaning and the page. Commands that belong together form groups, which you open and close with a click: PJL, every page, every downloaded font, every macro definition, every raster image and every HP-GL/2 block.</p>
+      <p>Above the list you narrow down what is shown:</p>
+      <ul>
+        <li><b data-ui="inspector.filter">Search name or sequence</b>: for example <code>raster</code> or <code>Esc*b</code></li>
+        <li><b data-ui="inspector.allGroups">All groups</b>: only commands of one kind</li>
+        <li><b data-ui="inspector.page">Page</b>: only commands of one page</li>
+        <li><b data-ui="inspector.offset">Offset</b>: a position such as <code>0x1A00</code> or a range such as <code>0x1A00-0x2000</code>. A single position jumps to the command at that place.</li>
+      </ul>
+    </section>
+    <section id="command-details">
+      <h3>One command in detail</h3>
+      <p>On the right you see everything neoPCL knows about the selected command:</p>
+      <ul>
+        <li>position, length, group and page, and the <b data-ui="inspector.reference">Reference</b>, the chapter in HP's PCL manual</li>
+        <li>all values decoded, such as the fields of a font header</li>
+        <li>links to commands that belong to it, for example from a character to its font</li>
+        <li>a preview of characters, raster images and patterns</li>
+        <li>the <b data-ui="inspector.hex">Bytes</b> in hexadecimal and as text; choose the code page of the text column above them</li>
+      </ul>
+      <p><b data-ui="inspector.showOnPage">Show on page</b> takes you back to the page and frames what the command has drawn there.</p>
+    </section>
+    </section>
+    <section id="fonts">
+      <h2>Fonts</h2>
+      <p>A job brings its fonts along, or it asks for fonts built into the printer. <b data-ui="toolbar.fonts">Fonts</b> shows both.</p>
+    <section id="printer-fonts">
+      <h3>Printer fonts</h3>
+      <figure>
+        <a href="../assets/screenshots/fonts.webp"><img src="../assets/screenshots/fonts.webp" width="3360" height="2100" loading="lazy" alt="The Fonts dialog with the requested printer fonts, the substitute of each and buttons to replace it"></a>
+        <figcaption>A job that uses printer fonts only.</figcaption>
+      </figure>
+      <p>neoPCL cannot know the fonts built into a printer. It draws them with a freely licensed substitute and tells you so: a notice appears above the pages, and <b data-ui="banner.showFonts">Fonts</b> opens the overview. For common fonts such as Arial, Times New Roman and Courier New, the characters are as wide as the originals; for others, the text may run a little differently from the printout.</p>
+    </section>
+    <section id="own-fonts">
+      <h3>Using your own fonts</h3>
+      <p>If you have the right font, assign it under <b data-ui="fonts.requested">Printer fonts not in the job</b>:</p>
+      <div class="table"><table class="tools">
+        <tbody>
+          <tr><td></td><td><b data-ui="fonts.addFile">Add font file</b></td><td>Takes a TrueType or OpenType file from your device. neoPCL cannot use OpenType fonts with PostScript outlines (usually <code>.otf</code>).</td></tr>
+          <tr><td></td><td><b data-ui="fonts.useInstalled">Use installed font</b></td><td>Chooses a font installed on your device; <b data-ui="fonts.use">Use</b> applies it. This works only in browsers that allow access, such as Chrome and Edge.</td></tr>
+          <tr><td></td><td><b data-ui="fonts.remove">Remove</b></td><td>Goes back to the substitute.</td></tr>
+        </tbody>
+      </table></div>
+      <p>The assignment also applies to other jobs and is kept in your browser.</p>
+    </section>
+    <section id="encoding">
+      <h3>Text encoding</h3>
+      <p>For the search, neoPCL has to know which letter a character code stands for. Usually this follows from the font or from the text of the job. In the details, on the <b data-ui="details.job">Job</b> tab under <b data-ui="encoding.title">Text encoding</b>, you see for every font what applies and why. If it is wrong, choose another code page. neoPCL remembers your choice for all fonts of that name.</p>
+      <p>This does not change how the pages look, only the search and the <a href="#compare-basis">comparison by text</a>.</p>
+    </section>
+    </section>
+    <section id="compare">
+      <h2>Comparing jobs</h2>
+      <p>Open two jobs and click <span data-icon="compare"></span> <b data-ui="toolbar.compare">Compare</b>. neoPCL matches the pages by their content. If one job lacks a page, the pages after it are still paired correctly.</p>
+    <section id="compare-pages">
+      <h3>Comparing pages</h3>
+      <figure>
+        <a href="../assets/screenshots/compare.webp"><img src="../assets/screenshots/compare.webp" width="3360" height="2100" loading="lazy" alt="Two versions of a statement side by side with the differences marked, on the right the changed words"></a>
+        <figcaption>The same statement in two versions, left and right.</figcaption>
+      </figure>
+      <p>At the top you choose the left and the right job. The list on the left gives the result for every page: <b data-ui="compare.state.same">same</b>, <b data-ui="compare.state.changed">differs</b>, <b data-ui="compare.state.onlyLeft">left only</b> or <b data-ui="compare.state.onlyRight">right only</b>. On the right, <b data-ui="compare.changesTitle">Differences</b> lists the changed words; a click on one highlights the place. Below them you see the settings of both jobs. If a page says <b data-ui="compare.state.failed">not compared</b>, <b data-ui="compare.retry">Try again</b> compares it once more.</p>
+      <div class="table"><table class="tools">
+        <tbody>
+          <tr><td><span data-icon="swap"></span></td><td><b data-ui="compare.swap">Swap left and right</b></td><td>Swaps the two jobs.</td></tr>
+          <tr><td><span data-icon="sheetSides"></span></td><td><b data-ui="compare.sideBySide">Side by side</b></td><td>Both pages side by side, differences are framed.</td></tr>
+          <tr><td><span data-icon="overlay"></span></td><td><b data-ui="compare.overlay">Overlaid</b></td><td>Both pages on top of each other: red is on the left only, green on the right only, orange has changed.</td></tr>
+          <tr><td><span data-icon="diffUp"></span></td><td><b data-ui="compare.prevDiff">Previous page with differences</b></td><td>Go back to the last page with a difference.</td></tr>
+          <tr><td><span data-icon="diffDown"></span></td><td><b data-ui="compare.nextDiff">Next page with differences</b></td><td>Go on to the next page with a difference.</td></tr>
+          <tr><td><span data-icon="collapseRight"></span></td><td><b data-ui="compare.hideChanges">Hide differences</b></td><td>Makes room for the pages. <b data-ui="compare.showChanges">Show differences</b> at the right edge brings the list back.</td></tr>
+        </tbody>
+      </table></div>
+      <figure>
+        <a href="../assets/screenshots/compare-overlay.webp"><img src="../assets/screenshots/compare-overlay.webp" width="3360" height="2100" loading="lazy" alt="Overlaid page, changed amounts are highlighted in color"></a>
+        <figcaption>Overlaid: what is the same is gray, differences are in color.</figcaption>
+      </figure>
+    </section>
+    <section id="compare-basis">
+      <h3>By image or by text</h3>
+      <div class="table"><table class="tools">
+        <tbody>
+          <tr><td><span data-icon="page"></span></td><td><b data-ui="compare.basisPixels">Compare by image</b></td><td>Every difference in the look counts, even a line that moved slightly. This is the default.</td></tr>
+          <tr><td><span data-icon="textCompare"></span></td><td><b data-ui="compare.basisText">Compare by text</b></td><td>What counts are the words and the settings of the page, such as paper size and sheet side. Moved lines and changed graphics do not count.</td></tr>
+        </tbody>
+      </table></div>
+      <p>Comparing by text is worthwhile when the layout has changed a little and you only want to know whether the content is the same.</p>
+    </section>
+    <section id="compare-areas">
+      <h3>Leaving areas out</h3>
+      <figure>
+        <a href="../assets/screenshots/compare-areas.webp"><img src="../assets/screenshots/compare-areas.webp" width="3360" height="2100" loading="lazy" alt="A gray area over the statement date on both pages, on the right its position and size"></a>
+        <figcaption>The date does not count, the new prices do.</figcaption>
+      </figure>
+      <p>Print dates, times and page counters always differ. Leave them out: click <span data-icon="ignoreArea"></span> <b data-ui="compare.ignoreAdd">Leave an area out of the comparison</b> and drag a rectangle on a page. It applies to all pages and to both sides of the comparison, and to future jobs too, because neoPCL remembers it in the browser.</p>
+      <div class="table"><table class="tools">
+        <tbody>
+          <tr><td><span data-icon="close"></span></td><td><b data-ui="compare.ignoreRemove">Compare this area again</b></td><td>Removes an area, on the page or in the list on the right.</td></tr>
+          <tr><td></td><td><b data-ui="compare.ignoreRemoveAll">Remove all</b></td><td>Removes all areas, once there are several.</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+    </section>
+    <section id="export">
+      <h2>Exporting</h2>
+      <figure>
+        <a href="../assets/screenshots/export.webp"><img src="../assets/screenshots/export.webp" width="3360" height="2100" loading="lazy" alt="The Export pages dialog with pages, format, resolution and the box for blank pages"></a>
+        <figcaption>All pages as PDF, without blank back sides.</figcaption>
+      </figure>
+      <p><span data-icon="download"></span> <b data-ui="toolbar.export">Export</b> in the <b data-ui="toolbar.pages">Pages</b> view opens a dialog. There you choose:</p>
+      <ul>
+        <li>the pages: <b data-ui="export.current">Current page</b>, <b data-ui="export.all">All pages</b> or <b data-ui="export.range">Page selection</b>, for example <code>1-3, 5</code></li>
+        <li>the format: <b data-ui="export.png">PNG images</b> with one file per page, or one <b data-ui="export.pdf">PDF document</b> with all pages</li>
+        <li>the <b data-ui="export.dpi">Resolution (dpi)</b> from 96 to 600</li>
+        <li><b data-ui="export.skipBlank">Leave out blank pages</b>: useful for two-sided jobs with blank back sides</li>
+      </ul>
+      <p><b data-ui="export.start">Export</b> starts it, <b data-ui="export.cancel">Cancel</b> also stops a running export. The files go to your downloads folder.</p>
+      <p class="note">In the PDF, every page is an image. Its text cannot be searched or selected.</p>
+      <p>The export shows the pages as neoPCL does, including substitute fonts. A hidden <a href="#test-print">test print</a> is missing; grid and measurements are left out.</p>
+    </section>
+    <section id="log">
+      <h2>Log</h2>
+      <figure>
+        <a href="../assets/screenshots/problems.webp"><img src="../assets/screenshots/problems.webp" width="3360" height="2100" loading="lazy" alt="A damaged job, below it the log with errors, warnings and notes"></a>
+        <figcaption>The job ends in the middle of the picture. The log names the place.</figcaption>
+      </figure>
+      <p>The <b data-ui="log.title">Log</b> collects what neoPCL noticed while reading: unknown commands, missing fonts and macros, damaged or truncated data. Everything else is still drawn.</p>
+      <p>Open it with a click on the button “<b data-ui="status.diagnostics">… errors, … warnings, … notes</b>” in the status bar or in the details. You can hide <b data-ui="severity.error">Error</b>, <b data-ui="severity.warning">Warning</b> and <b data-ui="severity.info">Note</b> one by one. A click on a row opens the command at that place, a click on the page number shows the page.</p>
+    </section>
+    <section id="keys">
+      <h2>Keyboard</h2>
+      <p>On a Mac, <kbd>Delete</kbd> is the key <kbd>⌫</kbd>.</p>
+      <h3>Pages</h3>
+      <div class="table"><table class="keys">
+        <tbody>
+          <tr><th scope="row"><kbd>Enter</kbd> in the page number field</th><td>Go to the page you typed</td></tr>
+          <tr><th scope="row"><kbd>Enter</kbd>, <kbd>Shift</kbd> + <kbd>Enter</kbd> in the search field</th><td>Next or previous hit</td></tr>
+          <tr><th scope="row"><kbd>Esc</kbd> in the search field</th><td>Clear the search</td></tr>
+          <tr><th scope="row"><kbd>←</kbd>, <kbd>→</kbd>, <kbd>Home</kbd>, <kbd>End</kbd> on the right edge of the thumbnails</th><td>Change the width of the thumbnails</td></tr>
+        </tbody>
+      </table></div>
+      <h3>Measuring</h3>
+      <div class="table"><table class="keys">
+        <tbody>
+          <tr><th scope="row"><kbd>Arrow keys</kbd> on a rectangle</th><td>Move by 0.1 mm, with <kbd>Shift</kbd> change the size</td></tr>
+          <tr><th scope="row"><kbd>Delete</kbd></th><td>Remove the rectangle</td></tr>
+          <tr><th scope="row"><kbd>Esc</kbd></th><td>Cancel the drag or end the tool</td></tr>
+        </tbody>
+      </table></div>
+      <h3>Commands, comparison and menu</h3>
+      <div class="table"><table class="keys">
+        <tbody>
+          <tr><th scope="row"><kbd>↑</kbd>, <kbd>↓</kbd> in the command list</th><td>Previous or next command</td></tr>
+          <tr><th scope="row"><kbd>Esc</kbd> while leaving an area out</th><td>End the tool</td></tr>
+          <tr><th scope="row"><kbd>Esc</kbd></th><td>Close the menu or a dialog</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+    <section id="help">
+      <h2>Questions and problems</h2>
+      <details><summary>Where do I get a PCL file?</summary><p>From any program that can print: choose a printer with a PCL driver and send the output to a file. Windows offers “Print to file” in the print dialog and creates a file with the extension <code>.prn</code>.</p></details>
+      <details><summary>neoPCL says: This file cannot be shown.</summary><p>The job is written in another printer language, for example PostScript. The message names it if neoPCL recognises it. Create the job again with a PCL driver.</p></details>
+      <details><summary>The text looks different from the printout.</summary><p>The job uses fonts built into the printer, and neoPCL draws them with substitutes. <b data-ui="toolbar.fonts">Fonts</b> shows which ones they are and lets you <a href="#own-fonts">assign your own</a>.</p></details>
+      <details><summary>The search does not find a word that is on the page.</summary><p>neoPCL may be reading the characters with the wrong code page; choose another <a href="#encoding">text encoding</a>. Fonts without a mapping to letters cannot be searched, and neither can text that is only a picture in the job.</p></details>
+      <details><summary>A picture or a page stops halfway.</summary><p>The file is probably incomplete. The <a href="#log">log</a> names the place. Transfer the file once more, in binary mode.</p></details>
+      <details><summary>The comparison finds differences on every page.</summary><p>Often it is a date or a page counter. <a href="#compare-areas">Leave these areas out</a>, or compare <a href="#compare-basis">by text</a>.</p></details>
+      <details><summary>“Use installed font” is missing.</summary><p>Your browser gives web apps no access to installed fonts. Take a font file instead.</p></details>
+      <details><summary>My settings or fonts are gone.</summary><p>They are kept in the storage of the browser. They are not there in a private window, in another browser or after you delete the website data.</p></details>
+    <section id="formats">
+      <h3>Supported formats</h3>
+      <p>neoPCL shows PCL 5e and PCL 5c with downloaded fonts, raster images, patterns, macros, color and HP-GL/2 graphics, and PCL XL (PCL 6) up to class 3.0. PJL settings such as copies, duplex and paper are applied. Jobs that switch between PCL 5 and PCL XL are shown in the right order.</p>
+      <p>PCL XL in its ASCII notation and other printer languages such as PostScript are not possible. Settings that only concern the print quality are listed in the log. See the full list in the <a href="https://github.com/tpannes/neoPCL#supported-formats" target="_blank" rel="noopener">project description on GitHub</a>.</p>
+    </section>
+    </section>
+    <section id="terms">
+      <h2>Terms</h2>
+      <div class="table"><table class="terms">
+        <tbody>
+          <tr><th scope="row">Print job</th><td>Everything that is sent to the printer for one printout. neoPCL reads a job from a file.</td></tr>
+          <tr><th scope="row">PCL 5</th><td>Printer Command Language, a printer language by HP. PCL 5e prints black and white, PCL 5c color as well.</td></tr>
+          <tr><th scope="row">PCL XL, PCL 6</th><td>The successor of PCL 5, built differently and common in today's printer drivers.</td></tr>
+          <tr><th scope="row">PJL</th><td>Printer Job Language. Lines before and after the actual job that set copies, duplex, paper and the like.</td></tr>
+          <tr><th scope="row">HP-GL/2</th><td>A language for lines and areas, used for graphics in PCL 5 jobs.</td></tr>
+          <tr><th scope="row">Escape sequence</th><td>A command in PCL 5. It begins with the character Escape, which neoPCL writes as <code>Esc</code>.</td></tr>
+          <tr><th scope="row">Operator</th><td>A command in PCL XL.</td></tr>
+          <tr><th scope="row">Offset</th><td>Position in the file, counted in bytes from the start.</td></tr>
+          <tr><th scope="row">Soft font, downloaded font</th><td>A font the job itself sends to the printer.</td></tr>
+          <tr><th scope="row">Printer font</th><td>A font built into the printer. The job only names the one it wants.</td></tr>
+          <tr><th scope="row">Symbol set, code page</th><td>Maps character codes to letters.</td></tr>
+          <tr><th scope="row">EBCDIC</th><td>Character encoding of IBM mainframes.</td></tr>
+          <tr><th scope="row">Macro</th><td>Commands the job stores once and calls several times, for example for a letterhead.</td></tr>
+          <tr><th scope="row">Raster image</th><td>A picture made of single dots.</td></tr>
+          <tr><th scope="row">Simplex, duplex</th><td>Printing on one side and on both sides.</td></tr>
+          <tr><th scope="row">dpi</th><td>Dots per inch, the measure of resolution.</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+  </main>
+  </div>
+</body>
+</html>

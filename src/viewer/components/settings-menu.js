@@ -4,19 +4,24 @@
  * - Language: every interface language by its own name with a small flag (local image files: flag
  *   emoji are not drawn on every system);
  * - Theme: system, light or dark (theme.js);
+ * - Manual: opens the manual (manual/) in the language of the interface in a new tab;
  * - Release notes and About neoPCL: each opens its dialog and closes the panel.
  * Language and theme are radio buttons, so the arrow keys work as everywhere. A choice applies at
  * once and the panel stays open; Escape (focus back on the button), a click outside or the
  * button closes it.
  */
 
-import { applyTranslations, availableLanguages, setLanguage, currentLanguage } from '../i18n/i18n.js';
+import { applyTranslations, availableLanguages, setLanguage, currentLanguage, onLanguageChange } from '../i18n/i18n.js';
 import { icon, iconButton } from '../icons.js';
 import { storedTheme, setTheme } from '../theme.js';
 
 /** Flag file (in assets/flags/) per language tag; languages without an entry show no flag. */
 const FLAGS = { en: 'gb', de: 'de', fr: 'fr', es: 'es', it: 'it', nl: 'nl', 'zh-Hans': 'cn', ja: 'jp' };
 const FLAG_DIR = new URL('../assets/flags/', import.meta.url);
+
+/** The manual; it exists in German and English, the other interface languages open the English one. */
+const MANUAL_DIR = new URL('../../../manual/', import.meta.url);
+const MANUAL_LANGUAGES = ['de', 'en'];
 
 /** The themes (value, icon, text key); '' follows the system. */
 const THEMES = [['', 'themeSystem', 'theme.system'], ['light', 'sun', 'theme.light'], ['dark', 'moon', 'theme.dark']];
@@ -115,12 +120,13 @@ export class SettingsMenu extends HTMLElement {
   }
 
   /**
-   * Builds the section with the items that open a dialog.
+   * Builds the section with the manual and the items that open a dialog.
    * @returns {HTMLElement} Section.
    */
   #dialogSection() {
     const section = document.createElement('section');
     section.className = 'settings-links';
+    section.append(this.#manualLink());
     for (const [iconName, key, dialog] of [['sparkle', 'releaseNotes.title', this.app.releaseNotes], ['info', 'about.open', this.app.about]]) {
       const item = iconButton(iconName, key, { className: 'settings-link' });
       item.setAttribute('aria-haspopup', 'dialog');
@@ -133,6 +139,28 @@ export class SettingsMenu extends HTMLElement {
       section.append(item);
     }
     return section;
+  }
+
+  /**
+   * Builds the link to the manual; it follows the language of the interface.
+   * @returns {HTMLAnchorElement} Link.
+   */
+  #manualLink() {
+    const link = document.createElement('a');
+    link.className = 'settings-link with-icon';
+    link.target = '_blank';
+    link.rel = 'noopener';
+    const label = document.createElement('span');
+    label.dataset.i18n = 'manual.open';
+    link.append(icon('book'), label);
+    link.addEventListener('click', () => this.toggle(false));
+    const follow = () => {
+      const language = currentLanguage();
+      link.href = new URL(`${MANUAL_LANGUAGES.includes(language) ? language : 'en'}.html`, MANUAL_DIR).href;
+    };
+    follow();
+    onLanguageChange(follow);
+    return link;
   }
 
   /**
